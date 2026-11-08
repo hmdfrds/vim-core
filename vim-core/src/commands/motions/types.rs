@@ -57,10 +57,13 @@ pub enum MotionResult {
 pub struct ViewportInfo {
     /// First visible line (0-indexed).
     pub first_line: usize,
-    /// Number of visible lines.
+    /// Number of screen rows.
     pub height: usize,
     /// Screen width in columns (for gm motion).
     pub width: usize,
+    /// The last fully visible document line (0-indexed), when the host knows
+    /// it. Without it the engine counts `height` rows from `first_line`.
+    pub last_line: Option<usize>,
 }
 
 impl ViewportInfo {
@@ -72,7 +75,16 @@ impl ViewportInfo {
             first_line,
             height,
             width,
+            last_line: None,
         }
+    }
+
+    /// The same viewport with `line` (0-indexed) as its last fully visible
+    /// line.
+    #[must_use]
+    pub const fn with_last_line(mut self, line: usize) -> Self {
+        self.last_line = Some(line);
+        self
     }
 }
 
