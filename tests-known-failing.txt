@@ -3,9 +3,6 @@
 #
 # These fail identically on the upstream v0.7.1 tag this repository is
 # cut from. They are pinned rather than silenced -- see README.md.
-auto_pairs_tests::dot_repeat_reproduces_auto_pair_bracket
-auto_pairs_tests::dot_repeat_reproduces_auto_pair_paren
-auto_pairs_tests::dot_repeat_reproduces_auto_pair_with_content
 block_visual_undo_bug::block_visual_s_dot_repeat_replays_full_operation
 edge_case_tests::test_tabs_outdent
 engine_property_tests::engine_closed_loop_invariants
