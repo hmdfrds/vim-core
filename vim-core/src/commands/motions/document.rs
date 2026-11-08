@@ -184,6 +184,72 @@ pub fn L(ctx: &MotionContext<'_>) -> MotionResult {
     goto_line_preserve_column(ctx.text, target, ctx.cursor.get())
 }
 
+/// The line `H`, `M` or `L` put the cursor on, moved inside `'scrolloff'`
+/// rows of the window's edges where the buffer goes on past them (Vim
+/// `move.c` `cursor_correct`). The column is kept as `goto_line` would.
+#[must_use]
+pub fn keep_scrolloff(ctx: &MotionContext<'_>, target: Offset) -> Offset {
+    let Some(viewport) = ctx.viewport else {
+        return target;
+    };
+    let Some(screen) = Screen::new(ctx) else {
+        return target;
+    };
+    let so = ctx.options.scrolloff();
+    let top = screen.top(viewport);
+    let bottom = screen.bottom(viewport);
+    let at_start = screen.up(top).is_none();
+    let at_end = screen.down(bottom).is_none();
+    let height = viewport.height.max(1);
+    let (mut above_wanted, mut below_wanted) = (so, so);
+    if at_start {
+        above_wanted = 0;
+        below_wanted = below_wanted.min(height / 2);
+    }
+    if at_end {
+        below_wanted = 0;
+        above_wanted = above_wanted.min((height - 1) / 2);
+    }
+    let cln = line_of(ctx.text, target.get());
+
+    let (mut first, mut last) = (top, bottom);
+    let (mut above, mut below) = (0, 0);
+    while (above < above_wanted || below < below_wanted) && first < last {
+        if below < below_wanted && (below <= above || above >= above_wanted) {
+            below += screen.rows(last);
+            match screen.up(last) {
+                Some(prev) => last = prev,
+                None => break,
+            }
+        }
+        if above < above_wanted && (above < below || below >= below_wanted) {
+            above += screen.rows(first);
+            match screen.down(first) {
+                Some(next) => first = next,
+                None => break,
+            }
+        }
+    }
+    let line = if first == last {
+        first
+    } else if first > last {
+        last
+    } else if cln < first && !at_start {
+        first
+    } else if cln > last && !at_end {
+        last
+    } else {
+        cln
+    };
+    if line == cln {
+        return target;
+    }
+    match goto_line_preserve_column(ctx.text, line, ctx.cursor.get()) {
+        MotionResult::Position(offset) => offset,
+        _ => target,
+    }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Scroll Motions
 // ─────────────────────────────────────────────────────────────────────────────

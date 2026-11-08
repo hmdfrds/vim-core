@@ -496,6 +496,15 @@ pub fn dispatch_motion_with_effects(
         }
         None => dispatch_motion(ctx.motion, &ctx.motion_ctx),
     };
+    // Operators skip this: Vim's nv_scroll calls cursor_correct only with no
+    // operator pending.
+    let result = match (ctx.motion, result) {
+        (
+            Motion::ScreenHigh | Motion::ScreenMiddle | Motion::ScreenLow,
+            MotionResult::Position(target),
+        ) => MotionResult::Position(document::keep_scrolloff(&ctx.motion_ctx, target)),
+        (_, result) => result,
+    };
 
     match result {
         MotionResult::Position(new_offset) => {
