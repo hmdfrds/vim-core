@@ -292,6 +292,8 @@ fn dispatch_insert_key_motion(motion: Motion, ctx: &MotionContext<'_>) -> Motion
     match motion {
         Motion::Left => char::insert_left(ctx),
         Motion::Right => char::insert_right(ctx),
+        Motion::Up => line::insert_up(ctx),
+        Motion::Down => line::insert_down(ctx),
         _ => dispatch_motion(motion, ctx),
     }
 }

@@ -603,3 +603,38 @@ mod tests {
         assert_eq!(gj_result, j_result);
     }
 }
+
+/// Insert and Replace `<Down>`: `j` that may end past the last character.
+///
+/// A curswant at or past the end of the target line puts the cursor after
+/// its last character, where Insert mode may stand (Vim edit.c
+/// `ins_down()`, move.c `coladvance()`).
+pub fn insert_down(ctx: &MotionContext<'_>) -> MotionResult {
+    past_end_when_wanted(ctx, j(ctx))
+}
+
+/// Insert and Replace `<Up>`: `k` with the same end of line rule as
+/// [`insert_down`] (Vim edit.c `ins_up()`).
+pub fn insert_up(ctx: &MotionContext<'_>) -> MotionResult {
+    past_end_when_wanted(ctx, k(ctx))
+}
+
+fn past_end_when_wanted(ctx: &MotionContext<'_>, result: MotionResult) -> MotionResult {
+    let MotionResult::Position(pos) = result else {
+        return result;
+    };
+    let tabstop = ctx.options.tabstop();
+    let want = ctx.sticky_column.map_or_else(
+        || curswant_of(ctx.text, ctx.cursor.get(), tabstop),
+        crate::primitives::VirtualColumn::get,
+    );
+    let line = line_of(ctx.text, pos.get());
+    let start = line_start(ctx.text, line).unwrap_or(0);
+    let end = line_end(ctx.text, line).unwrap_or(ctx.text.len());
+    let width = crate::commands::helpers::byte_to_vcol(&ctx.text[start..end], end - start, tabstop);
+    if want >= width {
+        MotionResult::Position(Offset::new(end))
+    } else {
+        result
+    }
+}

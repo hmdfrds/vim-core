@@ -442,3 +442,16 @@ neovim_test!(insert, ww_bracket_right_wraps, "abc\ndef", cursor(0, 2), ":set ww=
 neovim_test!(insert, ww_l_right_does_not_wrap, "abc\ndef", cursor(0, 2), ":set ww=l<CR>A<Right>X<Esc>");
 neovim_test!(insert, ww_bracket_left_replace, "abc\ndef", cursor(1, 0), ":set ww+=[<CR>R<Left>X<Esc>");
 neovim_test!(insert, ww_full_list_wraps_both_ways, "abc\ndef", cursor(1, 0), ":set ww=b,s,<,>,[,]<CR>i<Left><Right><Right>X<Esc>");
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// INSERT UP AND DOWN PAST THE LAST CHARACTER
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// Expected from Vim, not recorded: edit.c ins_up() and ins_down() move by
+// cursor_up() and cursor_down(), which go to the curswant through move.c
+// coladvance(); in Insert mode a curswant at or past the end of the line
+// puts the cursor past its last character, not on it.
+
+neovim_test!(insert, down_keeps_curswant_past_end, "abc\nx\nxyzw", cursor(0, 2), "apri<Down><Down>Z<Esc>");
+neovim_test!(insert, down_down_up_keeps_curswant, "ab\nabcd\nx", "Acd<Down><Down><Up>Z<Esc>");
+neovim_test!(insert, down_to_shorter_line_end, "abc\nxy", cursor(0, 2), "a<Down>Z<Esc>");
