@@ -43,6 +43,7 @@ mod source;
 #[cfg(test)]
 mod source_seam_tests;
 mod substitute_confirm;
+mod typed_edit;
 mod undo;
 
 pub mod buffer_state;

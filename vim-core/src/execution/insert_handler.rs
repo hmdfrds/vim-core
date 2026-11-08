@@ -56,8 +56,9 @@ pub(crate) fn handle_insert_exit(
         mark_dot_override_pos,
         min_change_start,
         arrow_used,
-        newline_indent_lens,
+        mut newline_indent_lens,
         insert_start,
+        trailing,
     ) = if let Some(insert_state) = state.insert_state() {
         (
             insert_state.count().get(),
@@ -72,6 +73,16 @@ pub(crate) fn handle_insert_exit(
             insert_state.arrow_used(),
             insert_state.newline_indent_lens().to_vec(),
             insert_state.insert_start(),
+            // An engine edit (`<Del>`) can have changed the text after the
+            // cursor since a host-typed edit left it.
+            text.get(cursor..cursor + insert_state.trailing_text().len())
+                .filter(|after| *after == insert_state.trailing_text())
+                .map(|after| {
+                    (
+                        VimString::from(after),
+                        insert_state.trailing_indent_lens().to_vec(),
+                    )
+                }),
         )
     } else {
         (
@@ -87,13 +98,30 @@ pub(crate) fn handle_insert_exit(
             false,
             Vec::new(),
             None,
+            None,
         )
+    };
+
+    // Text a host-typed edit left after the cursor (an auto-closed bracket)
+    // belongs to the repeat text. A count repeats all of it, after it.
+    let (repeat_text, exit_text, exit_cursor) = match trailing {
+        Some((after, lens)) if !after.is_empty() => {
+            let mut whole = accumulated_text.clone();
+            whole.push_str(&after);
+            newline_indent_lens.extend(lens);
+            if count > 1 {
+                (whole.clone(), whole, cursor + after.len())
+            } else {
+                (whole, accumulated_text, cursor)
+            }
+        }
+        _ => (accumulated_text.clone(), accumulated_text, cursor),
     };
 
     let (all_effects, final_insert_offset) = build_insert_exit_effects(&InsertExitParams {
         text,
-        accumulated_text: &accumulated_text,
-        cursor: crate::primitives::Offset::new(cursor),
+        accumulated_text: &exit_text,
+        cursor: crate::primitives::Offset::new(exit_cursor),
         count,
         entry_type,
         auto_indent_len,
@@ -110,7 +138,7 @@ pub(crate) fn handle_insert_exit(
         .insert_state()
         .is_some_and(crate::state::InsertState::arrow_pending)
     {
-        state.store_last_inserted_text(&accumulated_text);
+        state.store_last_inserted_text(&repeat_text);
         state.store_last_insert_entry_type(entry_type);
         state.store_last_insert_indent_lens(&newline_indent_lens);
     }
@@ -122,7 +150,7 @@ pub(crate) fn handle_insert_exit(
 
     state.take_insert();
 
-    if accumulated_text.is_empty() {
+    if repeat_text.is_empty() {
         // Neovim's ins_esc: when arrow_used is true AND the C-o command
         // mutated text, stop_insert is NOT called and marks `[`/`]` from
         // the one-shot command are preserved.
@@ -170,7 +198,7 @@ pub(crate) fn handle_insert_exit(
     }
 
     let info = InsertExitInfo {
-        had_accumulated_text: !accumulated_text.is_empty(),
+        had_accumulated_text: !repeat_text.is_empty(),
         is_block_insert: block_insert.is_some(),
         end_insert_pos: final_insert_offset,
     };

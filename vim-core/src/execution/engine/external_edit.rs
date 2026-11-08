@@ -31,6 +31,11 @@ impl VimEngine {
     /// autocomplete acceptance, etc.).
     pub fn apply_external_edit(&mut self, edit: ExternalEdit) -> Response {
         debug!(target: "vim::engine::external", "applying external edit (kind={:?}, deleted={}, inserted={})", edit.kind, edit.deleted.len(), edit.inserted.len());
+        if edit.kind == crate::execution::ExternalEditKind::Typed
+            && self.typed_edit_reaches_session()
+        {
+            return self.apply_typed_edit(&edit, None);
+        }
         self.state.clear_transient();
 
         let ExternalEdit {
@@ -116,8 +121,44 @@ impl VimEngine {
         // ④½ Invalidate syntax selection history (byte offsets are now stale)
         self.state.syntax_selection_mut().clear();
 
-        // ⑤ Insert-mode position adjustment
-        if let Some(insert_state) = self.state.insert_state_mut() {
+        // ⑤ Insert-mode position adjustment. Text recorded for `.` joins the
+        // session text where the cursor is.
+        if kind.recorded_for_repeat()
+            && self.state.mode() == crate::primitives::Mode::Insert
+            && (old_len > 0 || !inserted_text.is_empty())
+        {
+            if let Some(pre) = shadow_text {
+                Self::restart_record_after_arrow(
+                    &mut self.state,
+                    &mut self.parser,
+                    crate::mode::InsertMode::Insert,
+                    pre,
+                    super::typed_edit::caret_before_edit(offset, old_len, None),
+                );
+            }
+        }
+        let joined = kind.recorded_for_repeat()
+            && self.state.mode() == crate::primitives::Mode::Insert
+            && !self.state.multi_cursor().is_active()
+            && self
+                .state
+                .insert_state()
+                .is_some_and(|is| is.block_insert().is_none())
+            && shadow_text.is_some_and(|pre| {
+                super::typed_edit::reconcile_session_text(
+                    &mut self.state,
+                    pre,
+                    &super::typed_edit::SessionEdit {
+                        offset,
+                        old_len,
+                        inserted: inserted_text.as_str(),
+                        caret_after: caret_after.get(),
+                        key: None,
+                    },
+                    self.resolved_options.tabstop(),
+                )
+            });
+        if let Some(insert_state) = self.state.insert_state_mut().filter(|_| !joined) {
             let entry = insert_state.entry_offset().map_or(0, Offset::get);
             let cursor = entry + insert_state.accumulated_text().len();
 

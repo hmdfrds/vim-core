@@ -1443,6 +1443,28 @@ impl VimSession<SessionHost> {
         &mut self,
         edit: crate::execution::ExternalEdit,
     ) -> crate::execution::host_api::ProcessResult {
+        self.host_edit(edit, None)
+    }
+
+    /// Report an edit the host typed for `key` in Insert mode, after the
+    /// document was mutated, as [`VimEngine::reconcile_typed_edit`] does,
+    /// and record its undo snapshot like
+    /// [`notify_external_edit_host`](Self::notify_external_edit_host).
+    ///
+    /// [`VimEngine::reconcile_typed_edit`]: crate::execution::VimEngine::reconcile_typed_edit
+    pub fn reconcile_typed_edit_host(
+        &mut self,
+        edit: crate::execution::ExternalEdit,
+        key: KeyEvent,
+    ) -> crate::execution::host_api::ProcessResult {
+        self.host_edit(edit, Some(key))
+    }
+
+    fn host_edit(
+        &mut self,
+        edit: crate::execution::ExternalEdit,
+        typed_key: Option<KeyEvent>,
+    ) -> crate::execution::host_api::ProcessResult {
         // Capture pre-edit text from the engine's SHADOW (not host document).
         // The host document is already mutated by the time the host calls this,
         // so self.host().document.text() is post-edit. The shadow still holds
@@ -1453,7 +1475,10 @@ impl VimSession<SessionHost> {
             .map_or_else(|| self.host().document.text().to_owned(), str::to_owned);
         let cursor_before = Offset::new(self.host().cursor_offset);
 
-        let response = self.engine_mut().apply_external_edit(edit);
+        let response = match typed_key {
+            Some(key) => self.engine_mut().reconcile_typed_edit(edit, key),
+            None => self.engine_mut().apply_external_edit(edit),
+        };
         let consumed = response.consumed();
 
         let fc_node = self.engine_mut().take_last_force_committed_node();

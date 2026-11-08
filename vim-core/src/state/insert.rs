@@ -204,6 +204,12 @@ pub struct InsertState {
     /// Where the last insert command left the primary cursor itself, when
     /// several cursors formatted. The host cursor can end on another cursor.
     primary_head: Option<Offset>,
+    /// Text of this session right after the cursor, which a host-typed
+    /// edit left there (an auto-closed bracket). Part of the repeat text.
+    trailing_text: VimString,
+    /// `newline_indent_lens` for the line breaks of `trailing_text`.
+    #[default(Vec::new())]
+    trailing_indent_lens: Vec<usize>,
 }
 
 impl InsertState {
@@ -240,6 +246,8 @@ impl InsertState {
             insert_start_cursor: None,
             cursor_starts: Vec::new(),
             primary_head: None,
+            trailing_text: VimString::default(),
+            trailing_indent_lens: Vec::new(),
         }
     }
 
@@ -393,7 +401,46 @@ impl InsertState {
     pub fn reset_accumulated_text(&mut self) {
         self.accumulated_text.clear();
         self.newline_indent_lens.clear();
+        self.trailing_text.clear();
+        self.trailing_indent_lens.clear();
         self.mark_dot_override_pos = None;
+    }
+
+    /// Text of this session right after the cursor, left by a host-typed
+    /// edit (an auto-closed bracket). `.` repeats it after the accumulated
+    /// text.
+    #[inline]
+    #[must_use]
+    pub fn trailing_text(&self) -> &str {
+        &self.trailing_text
+    }
+
+    /// `newline_indent_lens` for the line breaks of the trailing text.
+    #[inline]
+    #[must_use]
+    pub fn trailing_indent_lens(&self) -> &[usize] {
+        &self.trailing_indent_lens
+    }
+
+    /// Replace the session text around the cursor after a host-typed edit:
+    /// `before` the cursor and `after` it, each with the autoindent length
+    /// of its line breaks.
+    pub fn set_session_text(&mut self, before: (&str, Vec<usize>), after: (&str, Vec<usize>)) {
+        debug_assert_eq!(before.0.matches('\n').count(), before.1.len());
+        debug_assert_eq!(after.0.matches('\n').count(), after.1.len());
+        self.accumulated_text = VimString::from(before.0);
+        self.newline_indent_lens = before.1;
+        self.trailing_text = VimString::from(after.0);
+        self.trailing_indent_lens = after.1;
+        self.mark_dot_override_pos = None;
+        self.had_text_mutation = true;
+    }
+
+    /// Drop the trailing text, keeping the text before the cursor.
+    #[inline]
+    pub fn clear_trailing_text(&mut self) {
+        self.trailing_text.clear();
+        self.trailing_indent_lens.clear();
     }
 
     /// Get the accumulated text.
@@ -430,6 +477,8 @@ impl InsertState {
     /// Clear state for reuse.
     pub fn clear(&mut self) {
         self.accumulated_text.clear();
+        self.trailing_text.clear();
+        self.trailing_indent_lens.clear();
         self.entry_offset = None;
         self.replaced_chars.clear();
         self.newline_indent_lens.clear();

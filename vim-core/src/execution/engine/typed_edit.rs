@@ -1,0 +1,382 @@
+//! Edits the host typed itself in Insert mode, reconciled as if the engine
+//! had typed them.
+
+use super::{Response, VimEngine};
+use crate::document::Document;
+use crate::effects::Effect;
+use crate::execution::{ExternalEdit, ExternalEditKind};
+use crate::keymap::{Key, KeyEvent};
+use crate::primitives::{Mode, Offset, Range};
+use crate::state::InsertState;
+
+/// A host edit inside the Insert session, in pre-edit byte offsets.
+pub(super) struct SessionEdit<'a> {
+    pub offset: usize,
+    pub old_len: usize,
+    pub inserted: &'a str,
+    pub caret_after: usize,
+    /// The key the host typed, for a typed edit.
+    pub key: Option<KeyEvent>,
+}
+
+impl SessionEdit<'_> {
+    /// The whitespace after an inserted line break is autoindent, which `.`
+    /// computes again, when the host typed `<CR>`.
+    fn newline_indents(&self) -> bool {
+        self.key.is_some_and(|k| k.key() == Key::Enter)
+    }
+
+    /// Where in the session text mark `.` goes for a key the engine marks
+    /// apart from Vim's batched typing (`insertchar()`): the last space of
+    /// an expanded `<Tab>`, the deleted character of `<BS>`.
+    fn mark_dot(&self, rel: usize) -> Option<usize> {
+        match self.key?.key() {
+            Key::Tab if !self.inserted.is_empty() && self.inserted.bytes().all(|b| b == b' ') => {
+                Some(rel + self.inserted.len() - 1)
+            }
+            Key::Backspace if self.old_len > 0 && self.inserted.is_empty() => Some(rel),
+            _ => None,
+        }
+    }
+}
+
+impl VimEngine {
+    /// Reconcile an edit the host made for `key` in Insert mode.
+    ///
+    /// The host typed `key` itself (`NativeInsert`) and reports the edit it
+    /// made with the caret it left. The engine does not run the key: it
+    /// updates marks, the change list, the undo group and the Insert session
+    /// as if it had typed it, and `.` repeats it. The edit's kind is taken as
+    /// [`ExternalEditKind::Typed`].
+    ///
+    /// Outside a single-cursor Insert session (Replace, Visual-block insert,
+    /// several cursors) the edit is applied like any other external edit.
+    pub fn reconcile_typed_edit(&mut self, edit: ExternalEdit, key: KeyEvent) -> Response {
+        let edit = ExternalEdit {
+            kind: ExternalEditKind::Typed,
+            ..edit
+        };
+        debug!(target: "vim::engine::external", "typed edit for {key:?}");
+        if !self.typed_edit_reaches_session() {
+            return self.apply_external_edit(edit);
+        }
+        self.apply_typed_edit(&edit, Some(key))
+    }
+
+    /// Whether a typed edit can be applied as engine typing: a single-cursor
+    /// Insert session with an open undo group and a shadow to diff against.
+    pub(super) fn typed_edit_reaches_session(&self) -> bool {
+        self.state.mode() == Mode::Insert
+            && self.shadow.is_some()
+            && !self.state.multi_cursor().is_active()
+            && self.state.undo_tree().has_pending_group()
+            && self
+                .state
+                .insert_state()
+                .is_some_and(|is| is.block_insert().is_none() && is.entry_offset().is_some())
+    }
+
+    pub(super) fn apply_typed_edit(
+        &mut self,
+        edit: &ExternalEdit,
+        key: Option<KeyEvent>,
+    ) -> Response {
+        self.state.clear_transient();
+        let Some(shadow) = self.shadow.as_ref() else {
+            return Response::ignored();
+        };
+        let pre = shadow.text();
+        let offset = edit.deleted.start().get().min(pre.len());
+        let old_len = edit.deleted.len().min(pre.len() - offset);
+        let inserted = edit.inserted.as_str();
+        let caret_after = edit.caret_after;
+
+        // The engine's own typing path: marks, change list and undo extents
+        // follow the effect, and curswant the caret.
+        let range = Range::new(Offset::new(offset), Offset::new(offset + old_len));
+        let mutation = match (old_len, inserted.is_empty()) {
+            (0, true) => None,
+            (0, false) => Some(Effect::Insert {
+                offset: Offset::new(offset),
+                text: inserted.into(),
+            }),
+            (_, true) => Some(Effect::Delete { range }),
+            (_, false) => Some(Effect::Replace {
+                range,
+                text: inserted.into(),
+            }),
+        };
+        if mutation.is_some() {
+            Self::restart_record_after_arrow(
+                &mut self.state,
+                &mut self.parser,
+                crate::mode::InsertMode::Insert,
+                pre,
+                caret_before_edit(offset, old_len, key),
+            );
+        }
+        let mut response = Response::consumed_empty();
+        response.effects.extend(mutation);
+        response.effects.push(Effect::SetCursor {
+            offset: caret_after,
+        });
+        super::super::effect_processor::process_effects_with_text(
+            &mut self.state,
+            &mut self.parser,
+            false,
+            &mut response,
+            Some(pre),
+            None,
+            self.options.tabstop(),
+            self.options.undo_auto_group_ms(),
+            self.resolved_options.cursor_shape_overrides(),
+        );
+        // The host made these already.
+        response.effects.retain(|e| {
+            !matches!(
+                e,
+                Effect::Insert { .. }
+                    | Effect::Delete { .. }
+                    | Effect::Replace { .. }
+                    | Effect::SetCursor { .. }
+            )
+        });
+
+        let changeset = crate::primitives::changeset::ChangeSet::from_edit_len(
+            pre.len(),
+            offset,
+            old_len,
+            inserted.len(),
+        );
+        let remapped = self
+            .state
+            .multi_cursor()
+            .selections()
+            .map_through_batched_directed(&changeset);
+        self.state.multi_cursor_mut().set_selections(remapped);
+
+        let session_edit = SessionEdit {
+            offset,
+            old_len,
+            inserted,
+            caret_after: caret_after.get(),
+            key,
+        };
+        let tabstop = self.resolved_options.tabstop();
+        if !reconcile_session_text(&mut self.state, pre, &session_edit, tabstop) {
+            // An edit reaching before the session start, as a backspace past
+            // the insert start: the entry moves with the text before it.
+            if let Some(is) = self.state.insert_state_mut() {
+                let entry = is.entry_offset().map_or(0, Offset::get);
+                if offset + old_len <= entry {
+                    let delta = crate::primitives::byte_delta::delta(inserted.len(), old_len);
+                    is.set_entry_offset(Offset::new(entry.saturating_add_signed(delta)));
+                }
+                is.set_insert_start_cursor(caret_after);
+            }
+        }
+
+        if let Some(shadow) = &mut self.shadow {
+            match (old_len, inserted.is_empty()) {
+                (0, true) => {}
+                (0, false) => shadow.apply_insert(offset, inserted),
+                (_, true) => shadow.apply_delete(offset, offset + old_len),
+                (_, false) => shadow.apply_replace(offset, offset + old_len, inserted),
+            }
+        }
+        response
+    }
+}
+
+/// Apply a host edit to the session text around the cursor (the text before
+/// it, then the trailing text) and split it again at the caret the host
+/// left. The session text sits at the cursor the last insert command or
+/// typed edit left, not at the insert start, which engine edits before it
+/// (`<C-t>`) do not move. An edit away from that text means the caret moved
+/// unreported: the session starts again at the edit, as after an arrow key
+/// (Vim's `stop_arrow()`, edit.c). `false` when the edit reaches from before
+/// the session text into it; the caller adjusts the entry instead.
+pub(super) fn reconcile_session_text(
+    state: &mut crate::state::VimState,
+    pre_text: &str,
+    edit: &SessionEdit<'_>,
+    tabstop: usize,
+) -> bool {
+    let Some(is) = state.insert_state_mut() else {
+        return false;
+    };
+    let Some(entry) = is.entry_offset().map(Offset::get) else {
+        return false;
+    };
+    let anchor = session_cursor(is, entry);
+    resync_session_text(is, pre_text, anchor);
+    let mut start = anchor.saturating_sub(is.accumulated_text().len());
+    let region_len = is.accumulated_text().len() + is.trailing_text().len();
+    let edit_end = edit.offset + edit.old_len;
+    if edit.offset > start + region_len || edit_end < start {
+        is.reset_accumulated_text();
+        is.set_entry_offset(Offset::new(edit.offset));
+        is.set_insert_start(crate::commands::insert::wrap::insert_start_at(
+            pre_text,
+            edit.offset,
+            tabstop,
+            None,
+        ));
+        start = edit.offset;
+    } else if edit.offset < start {
+        return false;
+    }
+
+    let mut region = crate::VimString::with_capacity(region_len + edit.inserted.len());
+    region.push_str(is.accumulated_text());
+    region.push_str(is.trailing_text());
+    let breaks = session_breaks(is);
+    let rel = edit.offset - start;
+    // Deleted text past the session is not repeatable, as a typed <Del>.
+    let rel_end = (rel + edit.old_len).min(region.len());
+    if !region.is_char_boundary(rel) || !region.is_char_boundary(rel_end) {
+        return false;
+    }
+    if rel == rel_end && edit.inserted.is_empty() {
+        is.set_insert_start_cursor(Offset::new(edit.caret_after));
+        return true;
+    }
+    region.replace_range(rel..rel_end, edit.inserted);
+    let breaks = splice_breaks(&region, &breaks, rel, rel_end, edit);
+
+    let mut split = edit.caret_after.saturating_sub(start).min(region.len());
+    while !region.is_char_boundary(split) {
+        split -= 1;
+    }
+    if is.insert_start().is_none() {
+        is.set_insert_start(crate::commands::insert::wrap::insert_start_at(
+            pre_text, entry, tabstop, None,
+        ));
+    }
+    let (before, after): (Vec<_>, Vec<_>) = breaks.into_iter().partition(|&(at, _)| at < split);
+    is.set_session_text(
+        (
+            &region[..split],
+            before.into_iter().map(|(_, len)| len).collect(),
+        ),
+        (
+            &region[split..],
+            after.into_iter().map(|(_, len)| len).collect(),
+        ),
+    );
+    if let Some(dot) = edit.mark_dot(rel).filter(|&dot| dot <= split) {
+        is.set_mark_dot_override(dot);
+    }
+    is.set_insert_start_cursor(Offset::new(edit.caret_after));
+    true
+}
+
+/// The caret before an edit at `offset` that deleted `old_len` bytes: at
+/// the end of the deleted text, except for `<Del>`.
+pub(super) fn caret_before_edit(offset: usize, old_len: usize, key: Option<KeyEvent>) -> usize {
+    if key.is_some_and(|k| k.key() == Key::Delete) {
+        offset
+    } else {
+        offset + old_len
+    }
+}
+
+/// Where the engine has the cursor of the session: where the last insert
+/// command or typed edit left it.
+pub(super) fn session_cursor(is: &InsertState, entry: usize) -> usize {
+    is.insert_start_cursor()
+        .map_or_else(|| entry + is.accumulated_text().len(), Offset::get)
+}
+
+/// Bring the session text back in line with the document `text` when an
+/// engine edit (`<C-u>`, `<C-w>`, `<Del>`, a format) changed it without
+/// updating it. The session text must sit right before and after `cursor`;
+/// when the text before does not, the text from the entry to `cursor` is
+/// what this session typed, and with the cursor before the entry, the
+/// session starts again at the cursor.
+pub(super) fn resync_session_text(is: &mut InsertState, text: &str, cursor: usize) {
+    let acc_len = is.accumulated_text().len();
+    let before_ok = cursor
+        .checked_sub(acc_len)
+        .is_some_and(|st| text.get(st..cursor) == Some(is.accumulated_text()));
+    let after_ok = text.get(cursor..cursor + is.trailing_text().len()) == Some(is.trailing_text());
+    if before_ok {
+        if !after_ok {
+            is.clear_trailing_text();
+        }
+        return;
+    }
+    let entry = is.entry_offset().map_or(cursor, Offset::get);
+    match text.get(entry..cursor) {
+        Some(typed) if entry <= cursor => {
+            let lens = vec![0; typed.matches('\n').count()];
+            let typed = crate::VimString::from(typed);
+            is.set_session_text((&typed, lens), ("", Vec::new()));
+        }
+        _ => {
+            is.reset_accumulated_text();
+            is.set_entry_offset(Offset::new(cursor.min(text.len())));
+        }
+    }
+}
+
+/// The line breaks of the session text, each as (byte in the session text,
+/// autoindent length).
+fn session_breaks(is: &InsertState) -> Vec<(usize, usize)> {
+    let acc = is.accumulated_text();
+    let with_lens = |text: &str, lens: &[usize], base: usize| -> Vec<(usize, usize)> {
+        let at = text.match_indices('\n').map(|(i, _)| base + i);
+        if lens.len() == text.matches('\n').count() {
+            at.zip(lens.iter().copied()).collect()
+        } else {
+            at.map(|i| (i, 0)).collect()
+        }
+    };
+    let mut breaks = with_lens(acc, is.newline_indent_lens(), 0);
+    breaks.extend(with_lens(
+        is.trailing_text(),
+        is.trailing_indent_lens(),
+        acc.len(),
+    ));
+    breaks
+}
+
+/// The line breaks of `region` after `edit` replaced `rel..rel_end` of the
+/// old session text, whose breaks were `old`.
+fn splice_breaks(
+    region: &str,
+    old: &[(usize, usize)],
+    rel: usize,
+    rel_end: usize,
+    edit: &SessionEdit<'_>,
+) -> Vec<(usize, usize)> {
+    let blank_after = |at: usize| {
+        region[at + 1..]
+            .bytes()
+            .take_while(|b| *b == b' ' || *b == b'\t')
+            .count()
+    };
+    let shift = |at: usize| at - rel_end + rel + edit.inserted.len();
+    let kept_before = old.iter().filter(|&&(at, _)| at < rel).copied();
+    let typed = edit.inserted.match_indices('\n').map(|(i, _)| {
+        let at = rel + i;
+        let indent = if edit.newline_indents() {
+            edit.inserted[i + 1..]
+                .bytes()
+                .take_while(|b| *b == b' ' || *b == b'\t')
+                .count()
+        } else {
+            0
+        };
+        (at, indent)
+    });
+    let kept_after = old
+        .iter()
+        .filter(|&&(at, _)| at >= rel_end)
+        .map(|&(at, len)| (shift(at), len));
+    kept_before
+        .chain(typed)
+        .chain(kept_after)
+        .map(|(at, len)| (at, len.min(blank_after(at))))
+        .collect()
+}

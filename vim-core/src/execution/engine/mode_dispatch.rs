@@ -1587,7 +1587,7 @@ impl VimEngine {
 
     /// The first change after an arrow key starts a new insert at the cursor
     /// that `.` repeats as `1i` (Vim edit.c `stop_arrow()`).
-    fn restart_record_after_arrow(
+    pub(super) fn restart_record_after_arrow(
         state: &mut crate::state::VimState,
         parser: &mut crate::grammar::Parser,
         insert_mode: InsertMode,
