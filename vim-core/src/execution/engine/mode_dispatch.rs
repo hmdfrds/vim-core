@@ -311,6 +311,17 @@ impl VimEngine {
     }
 
     fn maybe_return_to_mode(&mut self, response: &mut Response, text: Option<&str>) {
+        // Vim normal.c normal_end(): Insert restarts only once Visual has
+        // ended, so `<C-o>v` stays in Visual until an operator or `<Esc>`.
+        if self.state.mode().is_visual_or_select()
+            && self
+                .state
+                .return_to()
+                .target_mode()
+                .is_some_and(|m| m.is_insert() || m.is_replace())
+        {
+            return;
+        }
         // After executing in Normal mode, check if return_to is set (Ctrl-O flow).
         let return_to = self.state.take_return_to();
         if let Some(target_mode) = return_to.target_mode() {
