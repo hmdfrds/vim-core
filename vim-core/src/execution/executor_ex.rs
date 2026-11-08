@@ -1638,7 +1638,8 @@ fn validate_string_value(id: OptionId, value: &str) -> Result<VimString, String>
 }
 
 /// Apply a `:set` operator to an option that has no [`OptionId`] and lives
-/// only in the global layer (`langmap`, `multilinefindrange`, 'belloff').
+/// only in the global layer (`langmap`, `foldopen`, `multilinefindrange`,
+/// 'belloff').
 /// Returns Vim's message without the argument.
 fn apply_operator_by_name(
     options: &mut crate::primitives::VimOptions,
@@ -1785,6 +1786,7 @@ pub(crate) fn option_value(
             Signed(options.undo_auto_group_ms().map_or(-1, i64::from)),
         ),
         "multilinefind" | "mlf" => ("multilinefind", Bool(options.multiline_find())),
+        "foldopen" | "fdo" => ("foldopen", text(options.foldopen())),
         "multilinefindrange" | "mlfr" => (
             "multilinefindrange",
             Unsigned(options.multiline_find_range()),
@@ -1871,6 +1873,7 @@ fn assign_option(
         "iskeyword" | "isk" => options.set_iskeyword(value),
         "inccommand" | "icm" => options.set_inccommand(value),
         "langmap" | "lmap" => options.set_langmap(value),
+        "foldopen" | "fdo" => options.set_foldopen(value),
         "multilinefindrange" | "mlfr" => options.set_multiline_find_range(number()?),
         "softtabstop" | "sts" => {
             options.set_softtabstop(value.parse::<i32>().map_err(|_| NUMBER_REQUIRED)?);

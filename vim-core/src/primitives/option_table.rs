@@ -33,7 +33,7 @@ const fn row(
 
 /// Every option `:set` can name in vim-core, by full name.
 #[rustfmt::skip]
-pub(crate) static KNOWN_OPTIONS: [KnownOption; 37] = {
+pub(crate) static KNOWN_OPTIONS: [KnownOption; 38] = {
     use OptionId as I;
     [
         row("autoindent", &["ai"], Some(I::AutoIndent), false),
@@ -43,6 +43,7 @@ pub(crate) static KNOWN_OPTIONS: [KnownOption; 37] = {
         row("comments", &["com"], Some(I::Comments), false),
         row("commentstring", &["cms"], Some(I::CommentString), false),
         row("expandtab", &["et"], Some(I::ExpandTab), false),
+        row("foldopen", &["fdo"], None, false),
         row("formatoptions", &["fo"], Some(I::FormatOptions), false),
         row("gdefault", &["gd"], Some(I::GDefault), false),
         row("hlsearch", &["hls"], Some(I::HlSearch), false),
