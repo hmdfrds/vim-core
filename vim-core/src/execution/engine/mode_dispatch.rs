@@ -591,11 +591,16 @@ impl VimEngine {
                         .begin_undo()
                         .into_raw_closed();
                 let mut r = Response::with_effects(undo_break);
-                super::super::effect_processor::process_effects(
+                super::super::effect_processor::process_effects_with_text(
                     &mut self.state,
                     &mut self.parser,
                     false,
                     &mut r,
+                    Some(ctx.doc().text()),
+                    self.options.undolevels(),
+                    self.options.tabstop(),
+                    self.options.undo_auto_group_ms(),
+                    self.resolved_options.cursor_shape_overrides(),
                 );
                 r
             };
