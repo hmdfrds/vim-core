@@ -43,7 +43,16 @@ impl VimEngine {
             ModeAction::InsertExit => {
                 let cursor = ctx.cursor_offset().get();
                 let text = ctx.doc().text();
-                match self.expand_abbreviation_on_esc(mode, key, text, cursor) {
+                let ctrl_c = key == crate::keymap::KeyEvent::ctrl('c');
+                if ctrl_c {
+                    // A typed Ctrl-C sets got_int: no count repeat, no block
+                    // copy (ops.c op_insert()) and no InsertLeave.
+                    if let Some(is) = self.state.insert_state_mut() {
+                        is.drop_count();
+                        let _ = is.take_block_insert();
+                    }
+                }
+                let mut response = match self.expand_abbreviation_on_esc(mode, key, text, cursor) {
                     Some((mut effects, expanded, cursor)) => {
                         let mut response = self.handle_insert_exit(cursor, &expanded);
                         effects.extend(std::mem::take(&mut response.effects));
@@ -51,7 +60,18 @@ impl VimEngine {
                         response
                     }
                     None => self.handle_insert_exit(cursor, text),
+                };
+                if ctrl_c {
+                    response.effects.retain(|e| {
+                        !matches!(
+                            e,
+                            Effect::Event {
+                                kind: crate::primitives::VimEvent::InsertLeave
+                            }
+                        )
+                    });
                 }
+                response
             }
             ModeAction::InsertCommand {
                 command,

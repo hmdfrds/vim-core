@@ -257,6 +257,13 @@ impl InsertState {
         self.count
     }
 
+    /// Drop the repeat count, as a typed Ctrl-C does (Vim edit.c
+    /// `ins_esc()` clears it on `got_int`).
+    #[inline]
+    pub const fn drop_count(&mut self) {
+        self.count = NonZeroU32::MIN;
+    }
+
     /// Get the auto-indent length (for o/O commands).
     #[inline]
     #[must_use]

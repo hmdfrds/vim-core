@@ -522,3 +522,16 @@ neovim_test!(insert, abbrev_on_esc_dot_repeats_expansion, "x\ny", ":iab foo barb
 neovim_test!(insert, abbrev_on_esc_with_count, "", ":iab foo bar<CR>3ifoo<Esc>");
 neovim_test!(insert, abbrev_on_esc_not_after_arrow, "", ":iab foo bar<CR>ifoo<Left><Esc>");
 neovim_test!(insert, abbrev_on_esc_undone_with_insert, "", ":iab foo bar<CR>ifoo<Esc>u");
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// CTRL-C LEAVES INSERT
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// Expected from Vim, not recorded: a typed Ctrl-C sets got_int, so edit.c
+// ins_esc() drops the count and ops.c op_insert() and op_change() skip the
+// block copy; edit.c edit() checks no abbreviation for Ctrl-C.
+
+neovim_test!(insert, ctrl_c_drops_count, "hello", "3ix<C-c>");
+neovim_test!(insert, ctrl_c_skips_abbreviation, "", ":iab foo bar<CR>ifoo<C-c>");
+neovim_test!(insert, ctrl_c_block_insert_not_copied, "abc\nabc", "<C-v>jIx<C-c>");
+neovim_test!(insert, ctrl_c_block_change_not_copied, "abc\nabc", "<C-v>jcx<C-c>");

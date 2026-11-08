@@ -2,7 +2,12 @@
 //! fidelity goldens cannot state: a viewport scrolled before the key, a
 //! message that must stay absent, and the events a key emits.
 
-use vim_core::execution::{parse_keys_from_string, HostSession, ViewportInfo};
+use vim_core::effects::Effect;
+use vim_core::execution::{
+    parse_keys_from_string, HostSession, InputContext, ViewportInfo, VimEngine, VimTextDocument,
+};
+use vim_core::keymap::KeyEvent;
+use vim_core::primitives::VimEvent;
 
 fn feed(session: &mut HostSession, keys: &str) {
     for key in parse_keys_from_string(keys) {
@@ -27,4 +32,44 @@ fn insert_page_up_keeps_column() {
         (col, session.text().lines().nth(line)),
         (2, Some("abXcdef"))
     );
+}
+
+/// The InsertLeave events that leaving Insert with `exit` emits.
+fn insert_leave_events(exit: KeyEvent) -> usize {
+    let mut engine = VimEngine::new();
+    let doc = VimTextDocument::new("hello");
+    let mut press = |key| {
+        let ctx = InputContext::new(&doc, 0).validate_clamped();
+        engine.process(key, ctx)
+    };
+    let _ = press(KeyEvent::char('i'));
+    press(exit)
+        .effects()
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                Effect::Event {
+                    kind: VimEvent::InsertLeave
+                }
+            )
+        })
+        .count()
+}
+
+/// A typed Ctrl-C leaves Insert without InsertLeave: Vim edit.c `edit()`
+/// skips `ins_apply_autocmds(EVENT_INSERTLEAVE)` for Ctrl-C, and
+/// `:help i_CTRL-C` says so. Esc still triggers it.
+#[test]
+fn insert_ctrl_c_skips_insert_leave() {
+    assert_eq!(insert_leave_events(KeyEvent::escape()), 1);
+    assert_eq!(insert_leave_events(KeyEvent::ctrl('c')), 0);
+}
+
+/// A typed Ctrl-C leaves Insert with no message.
+#[test]
+fn insert_ctrl_c_shows_no_message() {
+    let mut session = HostSession::new("hello");
+    feed(&mut session, "iab<C-c>");
+    assert_eq!((session.text(), session.errmsg()), ("abhello", None));
 }
