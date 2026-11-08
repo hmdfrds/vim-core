@@ -55,3 +55,14 @@ fn motions_after_ctrl_o_v_do_not_panic() {
         assert!(session.cursor_offset() <= session.text().len(), "{keys}");
     }
 }
+
+/// A key that names no register ends the `<C-r>` wait (Vim edit.c
+/// `ins_reg()` beeps and goes on), so the next key is typed.
+#[test]
+fn ctrl_r_ends_on_a_key_that_names_no_register() {
+    for bad in ["<Left>", "<F5>", "<C-z>", "<Del>"] {
+        let session = run("abc\n", "", &format!("a<C-r>{bad}x"));
+        assert_eq!(session.text(), "axbc\n", "{bad}");
+        assert_eq!(session.mode(), Mode::Insert, "{bad}");
+    }
+}
