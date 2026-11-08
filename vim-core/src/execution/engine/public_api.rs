@@ -1769,6 +1769,20 @@ impl VimEngine {
 
     // ─── Shadow Execution API ────────────────────────────────────────
 
+    /// Declare the options the host owns, replacing those declared before:
+    /// `:set` then skips an argument that would change one, with a warning.
+    #[inline]
+    pub fn set_host_owned_options(&mut self, owned: crate::execution::HostOwnedOptions) {
+        self.host_owned = owned;
+    }
+
+    /// The options the host owns.
+    #[inline]
+    #[must_use]
+    pub const fn host_owned_options(&self) -> &crate::execution::HostOwnedOptions {
+        &self.host_owned
+    }
+
     /// Enable or disable shadow execution for macro replays.
     ///
     /// When enabled, executing a macro (`@q`) processes all pending keys
@@ -2522,6 +2536,7 @@ impl From<VimState> for VimEngine {
             options: VimOptions::default(),
             buffer_overrides: OptionOverrides::default(),
             window_overrides: OptionOverrides::default(),
+            host_owned: crate::execution::HostOwnedOptions::new(),
             resolved_options: VimOptions::default(),
             options_dirty: false,
             digraph_registry: crate::primitives::DigraphRegistry::new(),

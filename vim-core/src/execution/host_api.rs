@@ -612,6 +612,13 @@ impl<H: VimHost> VimSession<H> {
         &mut self.engine
     }
 
+    /// Declare the options the host owns; see
+    /// [`VimEngine::set_host_owned_options`].
+    #[inline]
+    pub fn set_host_owned_options(&mut self, owned: crate::execution::HostOwnedOptions) {
+        self.engine.set_host_owned_options(owned);
+    }
+
     /// Direct access to the host.
     #[inline]
     pub const fn host(&self) -> &H {

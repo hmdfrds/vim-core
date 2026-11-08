@@ -124,6 +124,9 @@ pub struct VimEngine {
     /// Applied on top of `options` in the local-override → global cascade.
     window_overrides: OptionOverrides,
 
+    /// The options the host owns, which `:set` skips.
+    host_owned: crate::execution::HostOwnedOptions,
+
     /// Pre-resolved cache of effective options.
     ///
     /// Result of `VimOptions::resolve_all(&options, &buffer_overrides, &window_overrides)`.

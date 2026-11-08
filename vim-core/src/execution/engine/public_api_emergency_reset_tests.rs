@@ -860,6 +860,7 @@ fn emergency_reset_field_inventory() {
         ref options,
         ref buffer_overrides,
         ref window_overrides,
+        ref host_owned,
         ref resolved_options,
         ref options_dirty,
         ref digraph_registry,
@@ -1050,6 +1051,7 @@ fn emergency_reset_field_inventory() {
     let _ = options; // User's global Vim options (tabstop, etc.).
     let _ = buffer_overrides; // Buffer-local option overrides.
     let _ = window_overrides; // Window-local option overrides.
+    let _ = host_owned; // The host's declaration.
     let _ = resolved_options; // Derived cache — rebuilt lazily via options_dirty.
     let _ = options_dirty; // Cache dirty flag — harmless if stale.
     let _ = engine_providers; // Registered providers (motions, syntax, etc.).
