@@ -20,8 +20,8 @@ use crate::primitives::RegisterName;
 ///
 /// | Flag           | Suppressed effects                                        |
 /// |----------------|----------------------------------------------------------|
-/// | `SILENT`       | `ShowInfo`                                                |
-/// | `SILENT_BANG`  | `ShowInfo`, `ShowError`                                   |
+/// | `SILENT`       | `ShowInfo`, `ShowWarning`                                 |
+/// | `SILENT_BANG`  | `ShowInfo`, `ShowWarning`, `ShowError`                    |
 /// | `KEEPJUMPS`    | `PushJumpList`                                            |
 /// | `KEEPPATTERNS` | `SetSearchPattern`, `SetSubstitutePattern`                |
 /// | `LOCKMARKS`    | `SetMark`                                                 |
@@ -43,8 +43,11 @@ pub(crate) fn apply_modifiers(effects: &mut Effects, flags: ModifierFlags) {
 /// Returns `true` if the given effect should be removed under `flags`.
 fn is_suppressed(effect: &Effect, flags: ModifierFlags) -> bool {
     match effect {
-        // SILENT suppresses informational messages.
-        Effect::ShowInfo { .. } => flags.intersects(ModifierFlags::SILENT),
+        // SILENT suppresses informational messages, and warnings as
+        // message.c give_warning_with_source() skips them.
+        Effect::ShowInfo { .. } | Effect::ShowWarning { .. } => {
+            flags.intersects(ModifierFlags::SILENT)
+        }
 
         // SILENT_BANG also suppresses errors.
         Effect::ShowError { .. } => flags.contains(ModifierFlags::SILENT_BANG),
@@ -157,6 +160,15 @@ mod tests {
         assert_eq!(v.len(), 2);
         assert!(matches!(v[0], Effect::SetCursor { .. }));
         assert!(matches!(v[1], Effect::ShowError { .. }));
+    }
+
+    #[test]
+    fn silent_removes_show_warning() {
+        let mut effects = effects_from(vec![Effect::show_warning("w"), make_set_cursor()]);
+        apply_modifiers(&mut effects, ModifierFlags::SILENT);
+        let v = effects.into_vec();
+        assert_eq!(v.len(), 1);
+        assert!(matches!(v[0], Effect::SetCursor { .. }));
     }
 
     #[test]

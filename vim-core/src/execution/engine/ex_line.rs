@@ -581,12 +581,16 @@ impl VimEngine {
         }
         // What a tagged line defines keeps its tag, so its keys are judged.
         let trust = run.tags.strictest();
-        let applied = self.apply_ex_output(&mut output, run.text(), trust);
+        let mut applied = self.apply_ex_output(&mut output, run.text(), trust);
         let error = output
             .effects
             .iter()
             .chain(applied.iter())
             .any(|effect| matches!(effect, Effect::ShowError { .. }));
+        crate::execution::modifier_filter::apply_modifiers(
+            &mut applied,
+            output.modifiers | run.modifiers,
+        );
         run.follow(output.effects.as_slice());
         run.follow(applied.as_slice());
         run.effects.extend(output.effects);
