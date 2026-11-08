@@ -621,7 +621,7 @@ fn a_host_typed_change_on_a_hidden_line_opens_its_fold() {
             Range::from_raw(4, 4),
             "Z",
             Offset::new(5),
-            ExternalEditKind::Insert,
+            ExternalEditKind::Typed,
         ));
         let want: Vec<usize> = if keep { vec![2] } else { Vec::new() };
         assert_eq!(s.host().unfolded, want, "keep: {keep}");

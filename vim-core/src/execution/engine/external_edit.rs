@@ -180,7 +180,7 @@ impl VimEngine {
 
         // ⑥ Create undo entry (marks_snapshot captured before remapping above)
         //
-        // Merging kinds (Insert, Replace, Completion, Snippet, PasteOrIme,
+        // Merging kinds (Typed, Completion, Snippet, PasteOrIme,
         // AutoPair, HostNotified, CaretOnly) merge into an existing open undo
         // group when one is pending — so `u` undoes the entire insert session
         // (including completions/snippets) in one step.
