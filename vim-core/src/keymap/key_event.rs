@@ -421,6 +421,24 @@ impl KeyEvent {
         self.modifiers.contains(Modifiers::CTRL) && matches!(self.key, Key::Char('c' | 'C'))
     }
 
+    /// The character of a Ctrl key held with exactly Ctrl, or with Ctrl and
+    /// Shift on a character that is not a letter (`<C-@>`, `<C-^>`, which
+    /// keyboards type with Shift).
+    #[must_use]
+    pub(crate) const fn exact_ctrl_char(&self) -> Option<char> {
+        let Key::Char(c) = self.key else {
+            return None;
+        };
+        let bits = self.modifiers.bits();
+        if bits == Modifiers::CTRL.bits()
+            || (bits == Modifiers::CTRL.union(Modifiers::SHIFT).bits() && !c.is_ascii_alphabetic())
+        {
+            Some(c)
+        } else {
+            None
+        }
+    }
+
     /// Get the character if this is a simple char event.
     #[must_use]
     pub const fn as_char(&self) -> Option<char> {
@@ -456,6 +474,17 @@ impl From<Key> for KeyEvent {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exact_ctrl_char_needs_exactly_ctrl_on_a_letter() {
+        assert_eq!(KeyEvent::ctrl('p').exact_ctrl_char(), Some('p'));
+        let shifted = KeyEvent::new(Key::Char('p'), Modifiers::CTRL | Modifiers::SHIFT);
+        assert_eq!(shifted.exact_ctrl_char(), None);
+        let alt = KeyEvent::new(Key::Char('p'), Modifiers::CTRL | Modifiers::ALT);
+        assert_eq!(alt.exact_ctrl_char(), None);
+        let at = KeyEvent::new(Key::Char('@'), Modifiers::CTRL | Modifiers::SHIFT);
+        assert_eq!(at.exact_ctrl_char(), Some('@'));
+    }
+
     use super::*;
 
     #[test]

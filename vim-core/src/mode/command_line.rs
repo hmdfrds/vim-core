@@ -95,21 +95,15 @@ pub(crate) fn handle_key(key: KeyEvent) -> CommandLineAction {
     match key.key() {
         Key::Backspace => CommandLineAction::Edit(CommandLineEdit::Backspace),
         Key::Delete => CommandLineAction::Edit(CommandLineEdit::Delete),
-        Key::Left
-            if key.modifiers().contains(Modifiers::CTRL)
-                || key.modifiers().contains(Modifiers::SHIFT) =>
-        {
-            CommandLineAction::Edit(CommandLineEdit::MoveWordLeft)
-        }
-        Key::Right
-            if key.modifiers().contains(Modifiers::CTRL)
-                || key.modifiers().contains(Modifiers::SHIFT) =>
-        {
-            CommandLineAction::Edit(CommandLineEdit::MoveWordRight)
-        }
-        // Left/Right with Alt/Meta (but not Ctrl/Shift, handled above) → ignore.
+        // Left/Right with Alt/Meta → ignore.
         Key::Left | Key::Right if key.modifiers().intersects(Modifiers::ALT | Modifiers::META) => {
             CommandLineAction::Ignore
+        }
+        Key::Left if !key.modifiers().is_empty() => {
+            CommandLineAction::Edit(CommandLineEdit::MoveWordLeft)
+        }
+        Key::Right if !key.modifiers().is_empty() => {
+            CommandLineAction::Edit(CommandLineEdit::MoveWordRight)
         }
         Key::Left => CommandLineAction::Edit(CommandLineEdit::MoveLeft),
         Key::Right => CommandLineAction::Edit(CommandLineEdit::MoveRight),
@@ -126,9 +120,10 @@ pub(crate) fn handle_key(key: KeyEvent) -> CommandLineAction {
         Key::End => CommandLineAction::Edit(CommandLineEdit::MoveToEnd),
         Key::Up => CommandLineAction::Edit(CommandLineEdit::HistoryPrev),
         Key::Down => CommandLineAction::Edit(CommandLineEdit::HistoryNext),
-        Key::Char(ch) if key.modifiers().contains(Modifiers::CTRL) => {
-            apply_ctrl_action(ch).unwrap_or(CommandLineAction::Ignore)
-        }
+        Key::Char(_) if key.modifiers().contains(Modifiers::CTRL) => key
+            .exact_ctrl_char()
+            .and_then(apply_ctrl_action)
+            .unwrap_or(CommandLineAction::Ignore),
         Key::Tab if key.modifiers().contains(Modifiers::SHIFT) => {
             CommandLineAction::Edit(CommandLineEdit::CompletePrev)
         }
@@ -237,14 +232,9 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_shift_w_triggers_delete_word() {
+    fn ctrl_shift_w_is_not_ctrl_w() {
         let key = KeyEvent::new(Key::Char('w'), Modifiers::CTRL | Modifiers::SHIFT);
-        let action = handle_key(key);
-        assert!(
-            matches!(action, CommandLineAction::Edit(CommandLineEdit::DeleteWord)),
-            "Ctrl+Shift+W should trigger DeleteWord, got {:?}",
-            action
-        );
+        assert_eq!(handle_key(key), CommandLineAction::Ignore);
     }
 
     #[test]
