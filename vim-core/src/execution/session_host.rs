@@ -812,6 +812,35 @@ impl VimSession<SessionHost> {
         Self::build_host_response_impl(engine, host, consumed, host_requests)
     }
 
+    /// Move the host caret to `pos` for `cause` and tell the engine, as
+    /// [`VimEngine::apply_host_cursor`] does.
+    ///
+    /// [`VimEngine::apply_host_cursor`]: crate::execution::VimEngine::apply_host_cursor
+    pub fn apply_host_cursor_host(
+        &mut self,
+        pos: usize,
+        cause: crate::execution::HostCursorCause,
+    ) -> HostResponse {
+        self.host_mut().frame_id += 1;
+        self.host_mut().clipboard_dirty = false;
+        let pos = pos.min(self.host().document.len());
+        self.host_mut().cursor_offset = pos;
+
+        let response = {
+            let (engine, host, safety) = self.engine_host_safety();
+            let ctx = Self::build_context(host, safety);
+            engine.apply_host_cursor(Offset::new(pos), cause, &ctx)
+        };
+        let consumed = response.consumed();
+        self.deliver_effects(response.effects());
+
+        let mut host_requests = Vec::new();
+        self.handle_sync_requests(response.host_requests(), &mut host_requests, 0);
+
+        let (engine, host) = self.engine_and_host_mut();
+        Self::build_host_response_impl(engine, host, consumed, host_requests)
+    }
+
     /// Process a mouse selection at the given anchor and head byte offsets.
     pub fn process_mouse_selection_host(
         &mut self,

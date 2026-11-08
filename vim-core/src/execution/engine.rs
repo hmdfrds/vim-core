@@ -28,6 +28,7 @@ mod ex_line;
 mod external_edit;
 pub(crate) mod hooks;
 mod host_completion;
+mod host_cursor;
 mod insert;
 mod key_claim;
 mod macro_replay;
@@ -50,6 +51,7 @@ pub mod buffer_state;
 mod key_interest;
 
 pub use hooks::{HookAction, HookContext, HookHandler, HookId, HookPoint};
+pub use host_cursor::HostCursorCause;
 pub use key_interest::KeyInterestSet;
 pub use macro_replay::{parse_keys_from_string, MacroOutput};
 pub use public_api::HostMapping;

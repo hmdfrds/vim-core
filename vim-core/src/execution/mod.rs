@@ -124,8 +124,8 @@ pub use context::{
 pub use engine::buffer_state::BufferLocalState;
 pub use engine::fork::{ForkError, ScopedFork};
 pub use engine::{
-    parse_keys_from_string, HookAction, HookContext, HookHandler, HookId, HookPoint, HostMapping,
-    KeyInterestSet, MacroOutput, VimEngine,
+    parse_keys_from_string, HookAction, HookContext, HookHandler, HookId, HookPoint,
+    HostCursorCause, HostMapping, KeyInterestSet, MacroOutput, VimEngine,
 };
 pub use external_edit::{ExternalEdit, ExternalEditKind};
 pub use host::{

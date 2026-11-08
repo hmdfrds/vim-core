@@ -1571,7 +1571,7 @@ impl VimEngine {
     /// An arrow key ends the change: Vim edit.c `start_arrow()` stops the
     /// insert, so `.` and Ctrl-A get what was typed before it, unless an
     /// arrow already did since the last change.
-    fn finish_record_at_arrow(&mut self) {
+    pub(super) fn finish_record_at_arrow(&mut self) {
         let Some(is) = self
             .state
             .insert_state()

@@ -815,6 +815,32 @@ impl<H: VimHost> VimSession<H> {
         }
     }
 
+    /// Tell the engine the host moved its caret to `pos` itself, and why.
+    ///
+    /// See [`VimEngine::apply_host_cursor`]. Unlike
+    /// [`process_click`](Self::process_click) it keeps the mode, the
+    /// jumplist and pending keys; it delivers the effects (a caret the
+    /// engine keeps elsewhere, an undo break in Insert mode).
+    pub fn apply_host_cursor(
+        &mut self,
+        pos: Offset,
+        cause: crate::execution::HostCursorCause,
+    ) -> ProcessResult {
+        let ctx = Self::build_context(&self.host, &self.safety);
+        let response = self.engine.apply_host_cursor(pos, cause, &ctx);
+        let consumed = response.consumed();
+        self.deliver_effects(response.effects());
+
+        let mut host_requests = Vec::new();
+        self.handle_sync_requests(response.host_requests(), &mut host_requests, 0);
+
+        ProcessResult {
+            consumed,
+            host_requests,
+            deferred_actions: std::mem::take(&mut self.pending_deferred),
+        }
+    }
+
     /// Process a mouse selection (drag) at the given anchor and head byte offsets.
     ///
     /// Enters Visual mode with a selection spanning `anchor_offset..head_offset`.
