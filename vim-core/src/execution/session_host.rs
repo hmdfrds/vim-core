@@ -783,6 +783,7 @@ impl VimSession<SessionHost> {
         self.handle_sync_requests(response.host_requests(), &mut host_requests, 0);
         let drain_requests = self.drain_pending();
         host_requests.extend(drain_requests);
+        self.unfold_hidden_cursor();
 
         let (engine, host) = self.engine_and_host_mut();
         Self::build_host_response_impl(engine, host, consumed, host_requests)
@@ -846,6 +847,7 @@ impl VimSession<SessionHost> {
 
         self.engine_mut().resolve_timeout();
         let host_requests = self.drain_pending();
+        self.unfold_hidden_cursor();
 
         let (engine, host) = self.engine_and_host_mut();
         Self::build_host_response_impl(engine, host, true, host_requests)
@@ -876,6 +878,7 @@ impl VimSession<SessionHost> {
         self.handle_sync_requests(response.host_requests(), &mut host_requests, 0);
         let drain_requests = self.drain_pending();
         host_requests.extend(drain_requests);
+        self.unfold_hidden_cursor();
 
         let (engine, host) = self.engine_and_host_mut();
         Self::build_host_response_impl(engine, host, consumed, host_requests)
@@ -1470,6 +1473,9 @@ impl VimSession<SessionHost> {
 
         let mut host_requests = Vec::new();
         self.handle_sync_requests(response.host_requests(), &mut host_requests, 0);
+        if self.engine().mode().is_insert() {
+            self.unfold_hidden_cursor();
+        }
 
         crate::execution::host_api::ProcessResult {
             consumed,
