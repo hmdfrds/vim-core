@@ -138,9 +138,20 @@ pub(crate) fn handle_insert_exit(
         .insert_state()
         .is_some_and(crate::state::InsertState::arrow_pending)
     {
-        state.store_last_inserted_text(&repeat_text);
+        // A counted insert typed its rounds into the session; `".` holds one.
+        let first_round = state
+            .insert_state()
+            .and_then(crate::state::InsertState::first_round_text)
+            .map(|t| VimString::from(&**t));
+        state.store_last_inserted_text(first_round.as_deref().unwrap_or(&repeat_text));
         state.store_last_insert_entry_type(entry_type);
         state.store_last_insert_indent_lens(&newline_indent_lens);
+    }
+    if let Some(is) = state.insert_state_mut() {
+        let replaying = is.is_replaying();
+        if let (Some(strokes), false) = (is.record_mut().finish(), replaying) {
+            state.store_last_insert_strokes(strokes);
+        }
     }
     // INSERT_STOP mark (^) is set via Effect in exit_finalize — no direct mutation needed.
 

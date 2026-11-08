@@ -30,6 +30,7 @@ pub(crate) mod hooks;
 mod host_completion;
 mod host_cursor;
 mod insert;
+mod insert_redo;
 mod key_claim;
 mod macro_replay;
 mod mapping;
@@ -637,6 +638,9 @@ impl VimEngine {
         // A `:normal` of a tagged line was routed by the call that ran it.
         self.run_tags.norm_line = crate::primitives::Tags::new();
         let is_typed_key = drained_flags.is_none_or(|f| f.contains(TypeaheadFlags::TYPED));
+        self.typeahead.key_flags = drained_flags.unwrap_or_else(TypeaheadFlags::user_typed);
+        self.typeahead.stroke_note = None;
+        let drained_stroke = self.typeahead.last_drained_stroke.take();
 
         // ── Shadow text snapshot ─────────────────────────────────
         // Capture document state for shadow execution BEFORE any processing.
@@ -657,6 +661,15 @@ impl VimEngine {
         let was_recording = self.recording.buffer.is_some();
 
         let mode = self.state.mode();
+
+        // A stroke of an Insert record that is not a key.
+        if let Some(stroke) = drained_stroke {
+            if !mode.is_insert() && !mode.is_replace() {
+                return Response::consumed_empty();
+            }
+            let flags = self.typeahead.key_flags;
+            return self.replay_stroke(*stroke, flags, ctx.doc().text(), ctx.cursor_offset().get());
+        }
 
         // ── sethandler delegation ─────────────────────────────────
         // If this key is delegated to the host in the current mode,
@@ -1073,7 +1086,12 @@ impl VimEngine {
             self.typeahead.buffer.inject_front_noremap(reprocess, tags);
         }
 
+        let pre_doc = ctx.doc();
+        let pre_caret = ctx.cursor_offset().get();
         let mut response = self.execute_mode_action(action, mode, resolved_key, ctx);
+        if !self.fork_active {
+            self.record_insert_key(mode, resolved_key, &response, pre_doc.text(), pre_caret);
+        }
         if response
             .effects
             .iter()

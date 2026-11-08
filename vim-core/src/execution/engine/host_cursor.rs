@@ -170,6 +170,18 @@ impl VimEngine {
                 let after_lens = is.trailing_indent_lens().to_vec();
                 is.set_session_text((&before, before_lens), (&after, after_lens));
                 is.set_insert_start_cursor(Offset::new(pos));
+                let typed = crate::VimString::from(&text[at..pos]);
+                let n = u32::try_from(typed.chars().count()).unwrap_or(u32::MAX);
+                super::insert_redo::record_insert_stroke(
+                    &mut self.state,
+                    &mut self.parser,
+                    crate::state::InsertStroke::Edit {
+                        back: 0,
+                        forward: n,
+                        text: typed,
+                        cursor: n,
+                    },
+                );
                 return;
             }
             // <C-g>U: a following move left or right keeps the session and
@@ -178,16 +190,24 @@ impl VimEngine {
             // then lands inside the session text.
             if std::mem::take(&mut is.dont_sync_undo) && matches!(key.key(), Key::Left | Key::Right)
             {
+                super::insert_redo::record_insert_stroke(
+                    &mut self.state,
+                    &mut self.parser,
+                    crate::state::InsertStroke::Key(key),
+                );
                 return;
             }
         }
         is.dont_sync_undo = false;
         self.finish_record_at_arrow();
+        if let Some(is) = self.state.insert_state_mut() {
+            is.reset_accumulated_text();
+            is.set_arrow_used();
+        }
+        super::insert_redo::close_insert_record(&mut self.state);
         let Some(is) = self.state.insert_state_mut() else {
             return;
         };
-        is.reset_accumulated_text();
-        is.set_arrow_used();
         // Vim moves `Insstart` at the next change (`stop_arrow()`), so the
         // entry stays for the marks of a session that ends here; the
         // session text and formatting start at the caret.

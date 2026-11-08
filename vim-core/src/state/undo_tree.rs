@@ -477,6 +477,8 @@ struct PendingGroup {
     /// in the post-edit text, which differs from the T0-based `undo_mark_end`.
     /// When set, `redo()` uses this instead of `undo_mark_end`.
     precomputed_redo_mark_end: Option<Offset>,
+    /// Where the Insert session of this group started.
+    entry_cursor: Option<Offset>,
 }
 
 // ---------------------------------------------------------------------------
@@ -831,6 +833,7 @@ impl UndoTree {
             precomputed_undo_mark_end: None,
             precomputed_redo_mark_dot: None,
             precomputed_redo_mark_end: None,
+            entry_cursor: None,
         });
     }
 
@@ -1032,6 +1035,33 @@ impl UndoTree {
             p.edit_delta = p
                 .edit_delta
                 .saturating_add(byte_delta::delta_i32(new_len, old_len));
+        }
+    }
+
+    /// Note where the Insert session of the pending group started.
+    pub const fn note_pending_entry_cursor(&mut self, offset: Offset) {
+        if let Some(p) = self.pending.as_mut() {
+            if p.entry_cursor.is_none() {
+                p.entry_cursor = Some(offset);
+            }
+        }
+    }
+
+    /// Make undo and redo of the pending group put the cursor where its
+    /// Insert session started, not at its first edit. A replay types the
+    /// session again and a line break it makes edits text before that start;
+    /// Vim's undo goes back to the cursor it saved (undo.c `u_undoredo()`,
+    /// `uh_cursor`). A group with its own entry cursor, or with more than
+    /// one cursor, keeps it.
+    pub fn restore_pending_entry_cursor(&mut self) {
+        if let Some(p) = self.pending.as_mut() {
+            if p.cursor_strategy != crate::primitives::UndoCursorStrategy::FirstEdit {
+                return;
+            }
+            if let (Some(entry), [cursor]) = (p.entry_cursor, p.cursors_before.as_mut_slice()) {
+                *cursor = entry;
+                p.cursor_strategy = crate::primitives::UndoCursorStrategy::EntryPosition;
+            }
         }
     }
 

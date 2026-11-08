@@ -499,8 +499,10 @@ fn process_one_effect(
         }
         Effect::BeginInsert { count, .. } if is_repeating => {
             let c = *count;
-            sync_begin_insert(state, effect);
-            state.set_return_to(ReturnTo::None);
+            // `<C-o>.` returns to the session it came from.
+            if state.return_to().is_none() {
+                sync_begin_insert(state, effect);
+            }
             EffectDisposition::InterceptRepeatBeginInsert(c)
         }
 
@@ -2064,6 +2066,18 @@ fn sync_begin_insert(state: &mut VimState, effect: &Effect) {
     ) {
         state.undo_tree_mut().mark_edit();
     }
+    if matches!(
+        entry_type,
+        InsertEntryType::BeforeCursor
+            | InsertEntryType::FirstNonBlank
+            | InsertEntryType::AfterCursor
+            | InsertEntryType::EndOfLine
+            | InsertEntryType::ReplaceMode
+    ) {
+        state
+            .undo_tree_mut()
+            .note_pending_entry_cursor(*entry_offset);
+    }
     let insert_count = std::num::NonZeroU32::new(*count).unwrap_or(std::num::NonZeroU32::MIN);
     let mut insert_state = InsertState::with_count(*entry_type, insert_count);
     insert_state.set_auto_indent_len(*auto_indent_len);
@@ -2337,26 +2351,11 @@ fn reindent_for_repeat(
     crate::VimString::from(result)
 }
 
-/// The offset of the last `SetCursor` in `effects`.
-fn last_cursor_offset_in(effects: &[Effect]) -> Option<usize> {
-    effects.iter().rev().find_map(|e| match e {
-        Effect::SetCursor { offset } => Some(offset.get()),
-        _ => None,
-    })
-}
-
-/// Inject saved text for dot-repeat after all other effects have been processed.
-///
-/// `last_cursor_offset` comes from the single-pass `ProcessResult`, avoiding
-/// a separate linear scan of effects.
-///
-/// `doc_text` is the document text, needed for Replace mode dot-repeat to
-/// know which characters to overwrite.
 /// The description of a dot-repeat text injection: how many times, where the
 /// cursor was, and the indent settings the replay has to reproduce.
 ///
-/// `inject_repeat_text` and `build_repeat_positional_effects` both need exactly
-/// this set, so it travels as one value instead of eight positional arguments.
+/// `build_repeat_positional_effects` needs exactly this set, so it travels as
+/// one value instead of eight positional arguments.
 pub(crate) struct RepeatText<'a> {
     /// Repeat count from the intercepted command (`3.` -> 3).
     pub count: u32,
@@ -2375,399 +2374,6 @@ pub(crate) struct RepeatText<'a> {
     /// Effective formatting options. Vim replays the inserted text as typed,
     /// so the replay breaks lines like typing does.
     pub format: crate::commands::insert::wrap::FormatPolicy<'a>,
-}
-
-pub(crate) fn inject_repeat_text(
-    state: &mut VimState,
-    parser: &mut Parser,
-    response: &mut Response,
-    undolevels_max: Option<usize>,
-    repeat: &RepeatText<'_>,
-) {
-    use unicode_segmentation::UnicodeSegmentation;
-
-    let &RepeatText {
-        count,
-        input_cursor_offset,
-        last_cursor_offset,
-        doc_text,
-        indent_provider,
-        tabstop,
-        autoindent,
-        ref format,
-    } = repeat;
-    let saved_text = state.last_inserted_text();
-    if saved_text.is_empty() {
-        close_textless_repeat_group(state, parser, response, doc_text, undolevels_max);
-        return;
-    }
-
-    let is_replace =
-        state.last_insert_entry_type() == crate::primitives::InsertEntryType::ReplaceMode;
-
-    // ── Indent-aware dot-repeat: recompute auto-indent for replay context ──
-    let indent_lens = state.last_insert_indent_lens();
-    let should_reindent = !indent_lens.is_empty()
-        && saved_text.contains('\n')
-        && (indent_provider.is_some() || autoindent);
-
-    let insert_pos_for_reindent =
-        last_cursor_offset.map_or_else(|| input_cursor_offset.get(), Offset::get);
-
-    let effective_text = if should_reindent {
-        reindent_for_repeat(
-            saved_text,
-            indent_lens,
-            indent_provider,
-            doc_text.unwrap_or(""),
-            insert_pos_for_reindent,
-            tabstop,
-            autoindent,
-        )
-    } else {
-        crate::VimString::from(saved_text)
-    };
-
-    // Build repeated text (for counted inserts like 3iX<Esc>)
-    let text_clone = if count > 1 {
-        crate::VimString::from(effective_text.repeat(count as usize))
-    } else {
-        effective_text
-    };
-
-    // Use pre-tracked cursor position (last SetCursor wins)
-    let insert_pos = last_cursor_offset.map_or_else(|| input_cursor_offset.get(), Offset::get);
-
-    // Calculate last grapheme length for cursor positioning
-    let last_grapheme_len = text_clone.graphemes(true).next_back().map_or(0, str::len);
-
-    // Track the byte offset where the LAST Insert effect starts (needed
-    // for mark '.' and mark ']' corrections for block insert).
-    let mut last_insert_offset = insert_pos;
-    // Where the cursor ends when formatting broke the replayed text.
-    let mut formatted_cursor: Option<usize> = None;
-
-    if is_replace {
-        // Replace mode dot-repeat: delete existing chars then insert. Vim
-        // retypes the text in Replace mode, so the part that runs past the
-        // end of the line breaks like typed text.
-        let mut effects = insert_effects::repeat_replace(
-            insert_pos,
-            text_clone.clone(),
-            last_grapheme_len,
-            doc_text.unwrap_or(""),
-        );
-        if let Some(text) = doc_text {
-            let typed = insert_pos..insert_pos + text_clone.len();
-            let overwritten = crate::commands::insert::wrap::overwritten_chars(
-                effects.as_slice(),
-                text,
-                insert_pos,
-            );
-            if crate::commands::insert::wrap::format_inserted_text(
-                &mut effects,
-                text,
-                response.effects.as_slice(),
-                typed,
-                format,
-                None,
-                overwritten,
-            )
-            .is_some()
-            {
-                formatted_cursor = last_cursor_offset_in(effects.as_slice());
-            }
-        }
-        for mut effect in effects.into_inner() {
-            sync_effect_mut(state, parser, &mut effect, doc_text, undolevels_max);
-            response.effects.push(effect);
-        }
-    } else {
-        // Normal insert dot-repeat
-        let mut effects =
-            insert_effects::repeat_insert(insert_pos, text_clone.clone(), last_grapheme_len);
-        let is_block = state
-            .insert_state()
-            .is_some_and(|is| is.block_insert().is_some());
-        if let (Some(text), false) = (doc_text, is_block) {
-            let typed = insert_pos..insert_pos + text_clone.len();
-            if crate::commands::insert::wrap::format_inserted_text(
-                &mut effects,
-                text,
-                response.effects.as_slice(),
-                typed,
-                format,
-                None,
-                0,
-            )
-            .is_some()
-            {
-                formatted_cursor = last_cursor_offset_in(effects.as_slice());
-            }
-        }
-        for mut effect in effects.into_inner() {
-            sync_effect_mut(state, parser, &mut effect, doc_text, undolevels_max);
-            response.effects.push(effect);
-        }
-    }
-
-    // Block insert replication: if this was a block visual insert/append
-    // (InsertState has block_insert context), replicate the text on each
-    // secondary line, bottom-to-top so byte offsets stay valid.
-    //
-    // Extract block context data before the loop to avoid holding an
-    // immutable borrow on `state` across `sync_effect_mut` calls.
-    let block_info = state.insert_state().and_then(|is| {
-        is.block_insert().map(|bc| {
-            (
-                bc.grapheme_col(),
-                bc.lines_below(),
-                bc.cursor_return_offset(),
-            )
-        })
-    });
-    if let Some((gcol, lines_below, return_offset)) = block_info {
-        if let Some(text) = doc_text {
-            use crate::commands::helpers::{line_end, line_of, line_start};
-            let primary_line = line_of(text, insert_pos.min(text.len()));
-            // The primary insert added text_clone.len() bytes on the primary
-            // line. All offsets on subsequent lines must be shifted by this
-            // amount because effects are applied sequentially by the host.
-            let primary_shift = text_clone.len();
-            // Replicate from bottom to top so offsets stay valid
-            for line_idx in (primary_line + 1..=primary_line + lines_below).rev() {
-                if let (Some(ls), Some(le)) = (line_start(text, line_idx), line_end(text, line_idx))
-                {
-                    let line_text = &text[ls..le];
-                    let graphemes: Vec<&str> = line_text.graphemes(true).collect();
-                    let col = gcol.min(graphemes.len());
-                    let byte_offset: usize = graphemes
-                        .get(..col)
-                        .unwrap_or(&[])
-                        .iter()
-                        .map(|g| g.len())
-                        .sum::<usize>()
-                        + ls
-                        + primary_shift;
-                    last_insert_offset = byte_offset;
-                    let block_effects = insert_effects::repeat_insert(
-                        byte_offset,
-                        text_clone.clone(),
-                        0, // cursor positioning not needed for secondary lines
-                    );
-                    for mut effect in block_effects.into_inner() {
-                        sync_effect_mut(state, parser, &mut effect, doc_text, undolevels_max);
-                        response.effects.push(effect);
-                    }
-                }
-            }
-            // Restore cursor to block's return position (top-left corner)
-            response.effects.push(crate::effects::Effect::SetCursor {
-                offset: return_offset,
-            });
-
-            // ── Precompute undo/redo marks for block insert groups ─────────
-            //
-            // Block insert inserts text on multiple lines. The undo tree
-            // needs T0 (pre-edit) line-start offsets for undo marks, but at
-            // end_group() time only T1 text is available. Compute the correct
-            // values here where we know the block geometry.
-            //
-            // Undo `']`: line-start of the bottom affected line in T0.
-            // T1 text has primary_shift extra bytes on the primary line,
-            // so T0 line starts are T1 line starts minus primary_shift.
-            let bottom_line = primary_line + lines_below;
-            if let Some(t1_bottom_ls) = line_start(text, bottom_line) {
-                let t0_bottom_ls = t1_bottom_ls.saturating_sub(primary_shift);
-                state
-                    .undo_tree_mut()
-                    .set_precomputed_undo_mark_end(Offset::new(t0_bottom_ls));
-            }
-
-            // Redo `']`: line-start of the bottom affected line in T1
-            // (post-all-edits). Each secondary insert adds primary_shift
-            // bytes, so the bottom line start in the final text is:
-            // t1_bottom_ls + lines_below * primary_shift.
-            if let Some(t1_bottom_ls) = line_start(text, bottom_line) {
-                let post_all_edits_bottom_ls = t1_bottom_ls + lines_below * primary_shift;
-                // Redo `'.'`: line-start of the first secondary line in T1
-                // (the line below the primary). In T1, this is already the
-                // correct offset; after all block inserts it shifts by
-                // primary_shift (the primary insert's added bytes).
-                let secondary_line = primary_line + 1;
-                let redo_dot = line_start(text, secondary_line).map(|ls| ls + primary_shift);
-                state.undo_tree_mut().set_precomputed_redo_marks(
-                    redo_dot.map(Offset::new),
-                    Some(Offset::new(post_all_edits_bottom_ls)),
-                );
-            }
-        }
-    }
-
-    // ── Mark '.' correction ────────────────────────────────────────────
-    //
-    // Replace mode: Neovim does NOT batch, so mark '.' = last replaced
-    // position = insert_pos + text_len - last_grapheme_len.
-    //
-    // Insert mode: Neovim batches consecutive ASCII chars, so apply
-    // `compute_mark_dot_for_repeat`.
-    //
-    // For block insert during dot-repeat, apply the same line-start
-    // correction as the initial block insert (exit.rs step 6).
-    {
-        let mark_dot_offset = if block_info.is_some() {
-            if let Some(text) = doc_text {
-                let primary_line =
-                    crate::commands::helpers::line_of(text, insert_pos.min(text.len()));
-                let secondary_line = primary_line + 1;
-                let line_start = crate::commands::helpers::line_start(text, secondary_line)
-                    .unwrap_or(insert_pos);
-                line_start + text_clone.len()
-            } else {
-                last_insert_offset
-            }
-        } else if is_replace {
-            last_insert_offset + text_clone.len() - last_grapheme_len
-        } else if let Some(cursor) = formatted_cursor {
-            // The replay was broken into lines: the last change is the
-            // last character, where the cursor ends.
-            cursor
-        } else if count > 1 {
-            // Counted insert (e.g., 3iX<Esc>.): mark '.' = last character
-            // position, matching exit_finalize's `new_offset.saturating_sub(1)`.
-            last_insert_offset + text_clone.len().saturating_sub(1)
-        } else {
-            compute_mark_dot_for_repeat(&text_clone, last_insert_offset)
-        };
-        let mut set_mark_dot = Effect::SetMark {
-            name: crate::primitives::MarkName::LAST_CHANGE,
-            offset: Offset::new(mark_dot_offset),
-            topline_offset: None,
-        };
-        sync_effect_mut(state, parser, &mut set_mark_dot, doc_text, undolevels_max);
-        response.effects.push(set_mark_dot);
-    }
-
-    // ── Mark ']' correction for block insert ───────────────────────────
-    //
-    // Neovim sets mark `]` to the end of the **primary** line's insert,
-    // not the bottommost secondary line.  `insert_pos + text_clone.len()`
-    // For block change (c), mark `]` = end of primary line insert.
-    // For block insert/append (I/A), mark `]` = end of bottommost insert.
-    if let Some((_, lines_below, _)) = block_info {
-        let is_block_change =
-            state.last_insert_entry_type() == crate::primitives::InsertEntryType::ChangeOperator;
-        let bracket_offset = if is_block_change {
-            insert_pos + text_clone.len()
-        } else if let Some(text) = doc_text {
-            // Bottommost line insert end in post-all-edits coordinates:
-            // each secondary insert adds text_clone.len() bytes.
-            let primary_line = crate::commands::helpers::line_of(text, insert_pos.min(text.len()));
-            let bottom_line = primary_line + lines_below;
-            let bottom_ls =
-                crate::commands::helpers::line_start(text, bottom_line).unwrap_or(insert_pos);
-            // Account for primary shift + all prior block inserts
-            bottom_ls + text_clone.len() * (lines_below + 1)
-        } else {
-            insert_pos + text_clone.len()
-        };
-        let mut set_mark_bracket = Effect::SetMark {
-            name: crate::primitives::MarkName::CHANGE_END,
-            offset: Offset::new(bracket_offset),
-            topline_offset: None,
-        };
-        sync_effect_mut(
-            state,
-            parser,
-            &mut set_mark_bracket,
-            doc_text,
-            undolevels_max,
-        );
-        response.effects.push(set_mark_bracket);
-    }
-
-    // SetMark('^') — mirrors exit_finalize. The '^' mark records where
-    // the cursor was during insert mode (one past the last inserted
-    // character), which is what `gi` uses to return. For dot-repeat,
-    // this is insert_pos + text_len (the end of the injected text),
-    // NOT the backed-up SetCursor position.
-    let mark_offset = insert_pos + text_clone.len();
-    let mut set_mark = Effect::SetMark {
-        name: crate::primitives::MarkName::INSERT_STOP,
-        offset: Offset::new(mark_offset),
-        topline_offset: None,
-    };
-    sync_effect_mut(state, parser, &mut set_mark, doc_text, undolevels_max);
-    response.effects.push(set_mark);
-
-    // SetStickyColumn — ensures curswant reflects the post-repeat cursor
-    // column, so subsequent j/k use the correct target.
-    //
-    // For o/O repeat, the `o` command already inserted a newline BEFORE
-    // inject_repeat_text was called, so the cursor is on a fresh line.
-    // The final cursor column = bytes of inserted text minus the backed-up
-    // grapheme (the cursor position relative to the new line start).
-    //
-    // For regular insert repeat, compute from doc_text + cursor offset.
-    {
-        let entry_type = state.last_insert_entry_type();
-        let is_open_line = matches!(
-            entry_type,
-            crate::primitives::InsertEntryType::NewLineBelow
-                | crate::primitives::InsertEntryType::NewLineAbove
-        );
-        // Compute virtual column (curswant) for the post-repeat cursor.
-        // We build the post-insert line text and use `byte_to_vcol` to get
-        // the correct display-width-based column for multi-byte / ZWJ emoji.
-        //
-        // The default tabstop is 8; inject_repeat_text doesn't receive the
-        // host tabstop, but for text that was just inserted by the user it
-        // is extremely rare to contain literal tabs.
-        let default_tabstop = 8;
-        let cursor_column = if is_open_line || text_clone.contains('\n') {
-            // o/O repeat or text with newlines: cursor is on a new line.
-            // The line content is the text after the last newline.
-            let after_last_nl = if let Some(nl_pos) = text_clone.rfind('\n') {
-                &text_clone[nl_pos + 1..]
-            } else {
-                &text_clone[..]
-            };
-            let cursor_byte_in_line = after_last_nl.len().saturating_sub(last_grapheme_len);
-            crate::commands::helpers::byte_to_vcol(
-                after_last_nl,
-                cursor_byte_in_line,
-                default_tabstop,
-            )
-        } else if let Some(text) = doc_text {
-            // Single-line insert on existing line.
-            // Build the post-insert line: prefix (from line start to insert pos)
-            // + inserted text + suffix.
-            let ls =
-                crate::commands::helpers::line_start_for_offset(text, insert_pos.min(text.len()));
-            let le =
-                crate::commands::helpers::line_end_for_offset(text, insert_pos.min(text.len()));
-            let prefix = &text[ls..insert_pos.min(text.len())];
-            let suffix = &text[insert_pos.min(text.len())..le];
-            let post_line = format!("{}{}{}", prefix, &*text_clone, suffix);
-            let cursor_byte_in_line =
-                prefix.len() + text_clone.len().saturating_sub(last_grapheme_len);
-            crate::commands::helpers::byte_to_vcol(&post_line, cursor_byte_in_line, default_tabstop)
-        } else {
-            0
-        };
-        let mut sticky = Effect::SetStickyColumn {
-            column: Some(crate::primitives::VirtualColumn::new(cursor_column)),
-        };
-        sync_effect_mut(state, parser, &mut sticky, doc_text, undolevels_max);
-        response.effects.push(sticky);
-    }
-
-    // Emit a single EndUndoGroup for the entire dot-repeat operation.
-    // This commits the pending undo group opened by the original command's
-    // BeginUndoGroup, giving the host a valid node_id for undo navigation.
-    let mut end_undo = Effect::EndUndoGroup { node_id: None };
-    sync_effect_mut(state, parser, &mut end_undo, doc_text, undolevels_max);
-    response.effects.push(end_undo);
 }
 
 /// Close the group of a dot-repeat that has no text to retype.

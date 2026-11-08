@@ -1481,6 +1481,7 @@ impl VimEngine {
         if let Some(entry) = self.typeahead.buffer.pop_front() {
             self.typeahead.last_drained_flags = entry.flags;
             self.typeahead.last_drained_tags = entry.tags;
+            self.typeahead.last_drained_stroke = entry.stroke;
             return Some(MacroOutput::Key(entry.key));
         }
         // Priority 2: Macro frame stack

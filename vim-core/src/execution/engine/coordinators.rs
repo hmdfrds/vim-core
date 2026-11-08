@@ -65,6 +65,13 @@ pub(super) struct TypeaheadCoordinator {
     /// The tags of the key the last `drain_next_key()` gave, taken with
     /// its flags.
     pub(in crate::execution::engine) last_drained_tags: crate::primitives::Tags,
+    /// The Insert record stroke the last drained key stands for.
+    pub(in crate::execution::engine) last_drained_stroke: Option<Box<crate::state::InsertStroke>>,
+    /// The origin of the key being processed.
+    pub(in crate::execution::engine) key_flags: super::typeahead::TypeaheadFlags,
+    /// What the key being processed records instead of itself (an
+    /// abbreviation's expansion).
+    pub(in crate::execution::engine) stroke_note: Option<crate::state::InsertStroke>,
     /// Running count of macro entries pumped during the current replay.
     pub(in crate::execution::engine) macro_effect_counter: usize,
 }
@@ -76,6 +83,9 @@ impl TypeaheadCoordinator {
             macro_stack: Vec::new(),
             last_drained_flags: TypeaheadFlags::empty(),
             last_drained_tags: crate::primitives::Tags::new(),
+            last_drained_stroke: None,
+            key_flags: TypeaheadFlags::empty(),
+            stroke_note: None,
             macro_effect_counter: 0,
         }
     }

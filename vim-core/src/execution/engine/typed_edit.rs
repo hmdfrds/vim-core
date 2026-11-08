@@ -60,7 +60,38 @@ impl VimEngine {
         if !self.typed_edit_reaches_session() {
             return self.apply_external_edit(edit);
         }
-        self.apply_typed_edit(&edit, Some(key))
+        self.apply_typed_edit(&edit, Some(key), true)
+    }
+
+    /// Reconcile an edit the host made for `key` typed over a selection.
+    ///
+    /// As [`Self::reconcile_typed_edit`], with `edit` deleting the selection
+    /// from the caret to its other end. `.` deletes as many characters from
+    /// the caret again and types `key`.
+    pub fn reconcile_selected_edit(&mut self, edit: ExternalEdit, key: KeyEvent) -> Response {
+        let edit = ExternalEdit {
+            kind: ExternalEditKind::Typed,
+            ..edit
+        };
+        if !self.typed_edit_reaches_session() {
+            return self.apply_external_edit(edit);
+        }
+        let caret = self.state.insert_state().and_then(session_caret);
+        let start = edit.deleted.start().get();
+        let selected = self.shadow.as_ref().map_or(0, |shadow| {
+            let end = edit.deleted.end().get().min(shadow.text().len());
+            shadow
+                .text()
+                .get(start.min(end)..end)
+                .map_or(0, |s| u32::try_from(s.chars().count()).unwrap_or(u32::MAX))
+        });
+        let other_end = if caret == Some(start) {
+            crate::state::SelectionEnd::After(selected)
+        } else {
+            crate::state::SelectionEnd::Before(selected)
+        };
+        self.typeahead.stroke_note = Some(crate::state::InsertStroke::Selected { other_end, key });
+        self.apply_typed_edit(&edit, Some(key), true)
     }
 
     /// Whether a typed edit can be applied as engine typing: a single-cursor
@@ -76,10 +107,14 @@ impl VimEngine {
                 .is_some_and(|is| is.block_insert().is_none() && is.entry_offset().is_some())
     }
 
+    /// Apply an edit at the caret as engine typing. `host_applied` when
+    /// the host made it already: the engine records it, without emitting
+    /// it.
     pub(super) fn apply_typed_edit(
         &mut self,
         edit: &ExternalEdit,
         key: Option<KeyEvent>,
+        host_applied: bool,
     ) -> Response {
         self.state.clear_transient();
         let Some(shadow) = self.shadow.as_ref() else {
@@ -90,6 +125,27 @@ impl VimEngine {
         let old_len = edit.deleted.len().min(pre.len() - offset);
         let inserted = edit.inserted.as_str();
         let caret_after = edit.caret_after;
+        let selected = self.typeahead.stroke_note.take();
+        let stroke = host_applied.then(|| {
+            if let Some(stroke) = selected {
+                return (stroke, true);
+            }
+            let caret = self.state.insert_state().and_then(session_caret);
+            match key {
+                Some(key) => super::insert_redo::typed_key_stroke(key, pre, caret, edit),
+                None => super::insert_redo::edit_stroke(
+                    pre,
+                    caret,
+                    offset,
+                    old_len,
+                    inserted,
+                    caret_after.get(),
+                ),
+            }
+        });
+        if let Some((_, false)) = stroke {
+            super::insert_redo::close_insert_record(&mut self.state);
+        }
 
         // The engine's own typing path: marks, change list and undo extents
         // follow the effect, and curswant the caret.
@@ -109,7 +165,6 @@ impl VimEngine {
         if mutation.is_some() {
             Self::restart_record_after_arrow(
                 &mut self.state,
-                &mut self.parser,
                 crate::mode::InsertMode::Insert,
                 pre,
                 caret_before_edit(offset, old_len, key),
@@ -131,16 +186,20 @@ impl VimEngine {
             self.options.undo_auto_group_ms(),
             self.resolved_options.cursor_shape_overrides(),
         );
-        // The host made these already.
-        response.effects.retain(|e| {
-            !matches!(
-                e,
-                Effect::Insert { .. }
-                    | Effect::Delete { .. }
-                    | Effect::Replace { .. }
-                    | Effect::SetCursor { .. }
-            )
-        });
+        if host_applied {
+            response.effects.retain(|e| {
+                !matches!(
+                    e,
+                    Effect::Insert { .. }
+                        | Effect::Delete { .. }
+                        | Effect::Replace { .. }
+                        | Effect::SetCursor { .. }
+                )
+            });
+        }
+        if let Some((stroke, _)) = stroke {
+            super::insert_redo::record_insert_stroke(&mut self.state, &mut self.parser, stroke);
+        }
 
         let changeset = crate::primitives::changeset::ChangeSet::from_edit_len(
             pre.len(),
@@ -279,6 +338,12 @@ pub(super) fn caret_before_edit(offset: usize, old_len: usize, key: Option<KeyEv
     } else {
         offset + old_len
     }
+}
+
+/// Where the engine has the caret of the session, when it has one.
+pub(super) fn session_caret(is: &InsertState) -> Option<usize> {
+    is.entry_offset()
+        .map(|entry| session_cursor(is, entry.get()))
 }
 
 /// Where the engine has the cursor of the session: where the last insert

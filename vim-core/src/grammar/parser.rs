@@ -53,6 +53,9 @@ pub struct Parser {
     /// During the Ctrl-O session, `.` replays `previous_command` instead of
     /// `last_command` (which would be the Ctrl-O command itself).
     previous_command: Option<Command>,
+    /// The command `last_command` replaced, which `<C-o>.` repeats inside
+    /// an Insert session (getchar.c `old_redobuff`).
+    old_command: Option<Command>,
     /// Macro recording state.
     /// Tracks which register is being recorded to.
     recording: Option<RegisterName>,
@@ -281,7 +284,19 @@ impl Parser {
     ///
     /// For a command the engine builds itself instead of the parser.
     pub(crate) fn record_for_repeat(&mut self, command: Command) {
-        self.last_command = Some(command);
+        self.set_last_command(command);
+    }
+
+    /// Make `command` the one `.` repeats; the one it replaces becomes the
+    /// old command.
+    fn set_last_command(&mut self, command: Command) {
+        self.old_command = self.last_command.replace(command);
+    }
+
+    /// Make `.` repeat the old command, for a `<C-o>` command inside an
+    /// Insert session whose record is still open.
+    pub(crate) fn repeat_old_command(&mut self) {
+        self.last_command.clone_from(&self.old_command);
     }
 
     /// Force the parser into a specific [`InputState`].
@@ -329,7 +344,7 @@ impl Parser {
                 target: grapheme.clone(),
             };
             if cmd.properties().repeat != crate::primitives::RepeatBehavior::Skip {
-                self.last_command = Some(cmd.clone());
+                self.set_last_command(cmd.clone());
             }
             self.state = InputState::default();
             Some(GrammarResult::Execute(cmd))
@@ -350,11 +365,6 @@ impl Parser {
     /// dot-repeat testing without processing real keystrokes.
     #[cfg(test)]
     pub fn set_last_command_for_test(&mut self, command: Command) {
-        self.last_command = Some(command);
-    }
-
-    /// Replace the command `.` repeats.
-    pub(crate) fn set_last_command(&mut self, command: Command) {
         self.last_command = Some(command);
     }
 
@@ -666,7 +676,7 @@ impl Parser {
             }
             GrammarResult::Execute(cmd) => {
                 if cmd.properties().repeat != crate::primitives::RepeatBehavior::Skip {
-                    self.last_command = Some(cmd.clone());
+                    self.set_last_command(cmd.clone());
                 }
                 // Preserve register after VisualTextObject so subsequent
                 // operator commands (e.g., `"aiwd`) can use it.
@@ -683,7 +693,7 @@ impl Parser {
                 // For Replace mode (R command), save a synthetic InsertEntry
                 // command so dot-repeat can replay the replace operation.
                 if matches!(mode, Mode::Replace | Mode::VirtualReplace) {
-                    self.last_command = Some(Command::InsertEntry {
+                    self.set_last_command(Command::InsertEntry {
                         count: count_or_default(*count),
                         entry_type: crate::primitives::InsertEntryType::ReplaceMode,
                         register: None,

@@ -5,7 +5,7 @@ use smallvec::SmallVec;
 use super::{Response, ResponseKind, VimEngine};
 use crate::document::Document;
 use crate::effects::Effect;
-use crate::execution::{ExternalEdit, HostRequest};
+use crate::execution::{ExternalEdit, ExternalEditKind, HostRequest};
 use crate::primitives::byte_delta;
 use crate::primitives::Offset;
 use crate::state::mark_snapshot::MarkSnapshot;
@@ -22,6 +22,16 @@ fn clamp_and_extract<'a>(doc_text: &'a str, range: &crate::primitives::Range) ->
     }
 }
 
+/// Whether an edit of `kind` in Insert mode is part of the Insert session:
+/// typed, a completion or a snippet. A host's own additions (auto-pairs,
+/// formatting) and notified edits are not.
+const fn joins_insert_record(kind: ExternalEditKind) -> bool {
+    matches!(
+        kind,
+        ExternalEditKind::Typed | ExternalEditKind::Completion | ExternalEditKind::Snippet
+    )
+}
+
 impl VimEngine {
     /// Reconcile an external host-owned edit back into core state.
     ///
@@ -34,7 +44,7 @@ impl VimEngine {
         if edit.kind == crate::execution::ExternalEditKind::Typed
             && self.typed_edit_reaches_session()
         {
-            return self.apply_typed_edit(&edit, None);
+            return self.apply_typed_edit(&edit, None, true);
         }
         self.state.clear_transient();
 
@@ -121,23 +131,45 @@ impl VimEngine {
         // ④½ Invalidate syntax selection history (byte offsets are now stale)
         self.state.syntax_selection_mut().clear();
 
+        // What the edit adds to the Insert session's record.
+        let stroke = (joins_insert_record(kind)
+            && self.state.mode() == crate::primitives::Mode::Insert
+            && !self.state.multi_cursor().is_active())
+        .then(|| {
+            let is = self.state.insert_state()?;
+            if is.block_insert().is_some() {
+                return None;
+            }
+            let caret = super::typed_edit::session_caret(is);
+            shadow_text.map(|pre| {
+                super::insert_redo::edit_stroke(
+                    pre,
+                    caret,
+                    offset,
+                    old_len,
+                    &inserted_text,
+                    caret_after.get(),
+                )
+            })
+        })
+        .flatten();
+
         // ⑤ Insert-mode position adjustment. Text recorded for `.` joins the
         // session text where the cursor is.
-        if kind.recorded_for_repeat()
+        if joins_insert_record(kind)
             && self.state.mode() == crate::primitives::Mode::Insert
             && (old_len > 0 || !inserted_text.is_empty())
         {
             if let Some(pre) = shadow_text {
                 Self::restart_record_after_arrow(
                     &mut self.state,
-                    &mut self.parser,
                     crate::mode::InsertMode::Insert,
                     pre,
                     super::typed_edit::caret_before_edit(offset, old_len, None),
                 );
             }
         }
-        let joined = kind.recorded_for_repeat()
+        let joined = joins_insert_record(kind)
             && self.state.mode() == crate::primitives::Mode::Insert
             && !self.state.multi_cursor().is_active()
             && self
@@ -181,7 +213,7 @@ impl VimEngine {
                 // Only record for dot-repeat if the kind says so (Completion,
                 // Snippet). Other kinds (FormatOnType, AutoPair, HostDrift, etc.)
                 // should not pollute accumulated_text.
-                if kind.recorded_for_repeat() {
+                if joins_insert_record(kind) {
                     insert_state.push_str(&inserted_text);
                 }
             } else if offset >= cursor {
@@ -217,6 +249,13 @@ impl VimEngine {
                     is.clear_mark_dot_override();
                 }
             }
+        }
+
+        if let Some((stroke, at_caret)) = stroke {
+            if !at_caret {
+                super::insert_redo::close_insert_record(&mut self.state);
+            }
+            super::insert_redo::record_insert_stroke(&mut self.state, &mut self.parser, stroke);
         }
 
         // ⑥ Create undo entry (marks_snapshot captured before remapping above)
@@ -1241,7 +1280,7 @@ mod tests {
         engine.state.start_insert(is);
 
         // HostNotified inserts "int" at cursor — should NOT extend accumulated_text
-        // because HostNotified.recorded_for_repeat() is false.
+        // because a HostNotified edit is not part of the Insert session.
         engine.apply_external_edit(insert_edit(8, "int"));
 
         let insert_state = engine.state().insert_state().expect("still in insert mode");

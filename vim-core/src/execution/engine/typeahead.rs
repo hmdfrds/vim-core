@@ -116,6 +116,12 @@ bitflags! {
         /// Key came from a `<silent>` mapping — `ShowMessage` effects are
         /// suppressed. Propagates through recursive mapping expansion.
         const SILENT     = 0b1000;
+        /// Key stuffed from an Insert record (`.`, a count, `<C-a>`): no
+        /// mapping, no abbreviation (getchar.c `start_redo()` stuffs it).
+        const STUFFED    = 0b1_0000;
+        /// Key replayed from the Insert record by `.` or a count: it is not
+        /// recorded again (getchar.c `block_redo`).
+        const REDO       = 0b10_0000;
     }
 }
 
@@ -188,6 +194,8 @@ pub(in crate::execution::engine) struct TypeaheadEntry {
     pub flags: TypeaheadFlags,
     /// The tags of the mappings the key came from.
     pub tags: Tags,
+    /// An Insert record stroke that is not a key, made instead of `key`.
+    pub stroke: Option<Box<crate::state::InsertStroke>>,
 }
 
 impl TypeaheadEntry {
@@ -200,6 +208,7 @@ impl TypeaheadEntry {
             key,
             flags,
             tags: Tags::new(),
+            stroke: None,
         }
     }
 
@@ -210,7 +219,37 @@ impl TypeaheadEntry {
         flags: TypeaheadFlags,
         tags: Tags,
     ) -> Self {
-        Self { key, flags, tags }
+        Self {
+            key,
+            flags,
+            tags,
+            stroke: None,
+        }
+    }
+
+    /// An entry that replays `stroke` of an Insert record.
+    #[must_use]
+    pub(in crate::execution::engine) fn stroke(
+        stroke: crate::state::InsertStroke,
+        flags: TypeaheadFlags,
+    ) -> Self {
+        let key = match &stroke {
+            crate::state::InsertStroke::Key(key)
+            | crate::state::InsertStroke::Selected { key, .. } => *key,
+            crate::state::InsertStroke::Edit { .. } => {
+                KeyEvent::new(Key::Insert, crate::keymap::Modifiers::NONE)
+            }
+        };
+        let stroke = match stroke {
+            crate::state::InsertStroke::Key(_) => None,
+            other => Some(Box::new(other)),
+        };
+        Self {
+            key,
+            flags: flags | TypeaheadFlags::NOREMAP | TypeaheadFlags::STUFFED,
+            tags: Tags::new(),
+            stroke,
+        }
     }
 }
 
