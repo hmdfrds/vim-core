@@ -1465,6 +1465,16 @@ impl VimEngine {
             }
             is.set_insert_start_cursor(final_cursor);
         }
+        if !self.state.multi_cursor().is_active()
+            && matches!(
+                command,
+                Command::Insert(
+                    InsertKind::Backspace | InsertKind::DeleteWord | InsertKind::DeleteToStart
+                )
+            )
+        {
+            self.move_entry_offset_on_delete(cursor, final_cursor.get());
+        }
 
         // 6. Tag provenance for insert commands.
         response.provenance = Some(EffectProvenance::new(command_name, keystroke_seq));
@@ -3161,6 +3171,28 @@ fn format_repeated_text(
         None,
         overwritten,
     );
+}
+
+impl VimEngine {
+    /// Vim edit.c `ins_bs()`: "If deleted before the insertion point, adjust
+    /// it". A delete from `cursor` back to `after` takes the bytes before the
+    /// entry offset with it.
+    fn move_entry_offset_on_delete(&mut self, cursor: usize, after: usize) {
+        let Some(is) = self.state.insert_state_mut() else {
+            return;
+        };
+        let Some(entry) = is.entry_offset().map(Offset::get) else {
+            return;
+        };
+        let moved = if cursor <= entry {
+            entry - cursor.saturating_sub(after)
+        } else {
+            entry.min(after)
+        };
+        if moved != entry {
+            is.set_entry_offset(Offset::new(moved));
+        }
+    }
 }
 
 /// Vim's ins_bs(): a backspace at the start of the line the insert started

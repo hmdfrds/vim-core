@@ -66,3 +66,16 @@ fn ctrl_r_ends_on_a_key_that_names_no_register() {
         assert_eq!(session.mode(), Mode::Insert, "{bad}");
     }
 }
+
+/// A delete back past where Insert started moves that start with it (Vim
+/// edit.c `ins_bs()`: "If deleted before the insertion point, adjust it"),
+/// so a later `<C-u>` stops at a character boundary.
+#[test]
+fn ctrl_u_after_deleting_before_the_insert_start() {
+    let session = run("abc def\n", "", "a<C-u>éx<C-u>");
+    assert_eq!(session.text(), "bc def\n");
+    assert_eq!(session.cursor_offset(), 0);
+    let rhs = "%<C-u><C-k><S-Left><C-o>s.uSV%";
+    let session = run("abc def\nghi jkl\n", "", &format!("a<C-r>{rhs}{rhs}"));
+    assert!(session.text().is_char_boundary(session.cursor_offset()));
+}
