@@ -79,3 +79,25 @@ fn ctrl_u_after_deleting_before_the_insert_start() {
     let session = run("abc def\nghi jkl\n", "", &format!("a<C-r>{rhs}{rhs}"));
     assert!(session.text().is_char_boundary(session.cursor_offset()));
 }
+
+/// An Insert command waiting for its argument does not complete from a key
+/// that `:normal` runs in Normal mode.
+#[test]
+fn insert_argument_wait_ends_with_insert_mode() {
+    for wait in [
+        "<C-r>",
+        "<C-r><C-r>",
+        "<C-k>",
+        "<C-k>a",
+        "<C-v>",
+        "<C-g>",
+        "<C-x>",
+    ] {
+        let session = run(
+            "abc def\nghi\n",
+            "inoremap <F3> <Cmd>normal! v<CR>",
+            &format!("a{wait}<F3>x"),
+        );
+        assert!(session.text().len() <= "abc def\nghi\n".len(), "{wait}");
+    }
+}
