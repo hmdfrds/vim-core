@@ -285,6 +285,17 @@ pub fn dispatch_motion(motion: Motion, ctx: &MotionContext<'_>) -> MotionResult 
     }
 }
 
+/// A motion typed as an Insert or Replace mode key, where the arrow keys
+/// follow Vim edit.c (`ins_left()` and its neighbours) rather than `h` and
+/// `l`.
+fn dispatch_insert_key_motion(motion: Motion, ctx: &MotionContext<'_>) -> MotionResult {
+    match motion {
+        Motion::Left => char::insert_left(ctx),
+        Motion::Right => char::insert_right(ctx),
+        _ => dispatch_motion(motion, ctx),
+    }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Full motion dispatch with effects
 // ─────────────────────────────────────────────────────────────────────────────
@@ -475,6 +486,9 @@ pub fn dispatch_motion_with_effects(
             // Always use NextMatch — it follows search_direction directly.
             // PrevMatch would reverse it, producing the wrong direction.
             SearchMotion::NextMatch.compute(&vs_ctx)
+        }
+        None if ctx.mode.is_insert() || ctx.mode.is_replace() => {
+            dispatch_insert_key_motion(ctx.motion, &ctx.motion_ctx)
         }
         None => dispatch_motion(ctx.motion, &ctx.motion_ctx),
     };

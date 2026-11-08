@@ -264,3 +264,42 @@ pub fn g_underscore(ctx: &MotionContext<'_>) -> MotionResult {
 #[cfg(test)]
 #[path = "char_tests.rs"]
 mod tests;
+
+/// Insert and Replace `<Left>`: one character left; at column 0 it goes past
+/// the end of the line above only when `'whichwrap'` holds `[` (Vim edit.c
+/// `ins_left()`).
+pub fn insert_left(ctx: &MotionContext<'_>) -> MotionResult {
+    let text = ctx.text;
+    let mut pos = ctx.cursor.get().min(text.len());
+    for _ in 0..ctx.count {
+        let line = line_of(text, pos);
+        if pos > line_start(text, line).unwrap_or(0) {
+            pos = move_left_on_line(text, pos, 1);
+        } else if line > 0 && ctx.options.whichwrap_has('[') {
+            pos = line_end(text, line - 1).unwrap_or(pos);
+        } else {
+            break;
+        }
+    }
+    MotionResult::Position(Offset::new(pos))
+}
+
+/// Insert and Replace `<Right>`: one character right, up to past the last
+/// one; from there it goes to the start of the next line only when
+/// `'whichwrap'` holds `]` (Vim edit.c `ins_right()`).
+pub fn insert_right(ctx: &MotionContext<'_>) -> MotionResult {
+    let text = ctx.text;
+    let mut pos = ctx.cursor.get().min(text.len());
+    for _ in 0..ctx.count {
+        let line = line_of(text, pos);
+        let end = line_end(text, line).unwrap_or(text.len());
+        if pos < end {
+            pos = move_right_on_line(text, pos, 1).min(end);
+        } else if line + 1 < line_count(text) && ctx.options.whichwrap_has(']') {
+            pos = line_start(text, line + 1).unwrap_or(pos);
+        } else {
+            break;
+        }
+    }
+    MotionResult::Position(Offset::new(pos))
+}

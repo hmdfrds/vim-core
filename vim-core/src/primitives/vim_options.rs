@@ -609,6 +609,15 @@ impl VimOptions {
         &self.whichwrap
     }
 
+    /// Whether `'whichwrap'` holds `flag` as one of its comma-separated
+    /// items (`b`, `s`, `h`, `l`, `<`, `>`, `~`, `[`, `]`).
+    #[must_use]
+    pub fn whichwrap_has(&self, flag: char) -> bool {
+        self.whichwrap
+            .split(',')
+            .any(|item| item.trim().chars().eq(std::iter::once(flag)))
+    }
+
     /// What backspace can delete over.
     #[inline]
     #[must_use]
@@ -2181,6 +2190,8 @@ mod tests {
         assert_eq!(opts.sidescrolloff(), 5);
         opts.set_whichwrap("b,s,<,>,[,]");
         assert_eq!(opts.whichwrap(), "b,s,<,>,[,]");
+        assert!(opts.whichwrap_has('[') && opts.whichwrap_has(']'));
+        assert!(!opts.whichwrap_has('h') && !opts.whichwrap_has(','));
         opts.set_backspace("2");
         assert_eq!(opts.backspace(), "2");
         opts.set_virtualedit("onemore");

@@ -425,3 +425,20 @@ neovim_test!(insert, O_noexpandtab_tab_and_spaces, "\t  hello", ":set noet ts=4 
 neovim_test!(insert, o_noexpandtab_spaces_become_tab, "        hello", ":set noet ts=8 sw=4<CR>onew<Esc>");
 neovim_test!(insert, o_noexpandtab_dot_repeat, "\thello", ":set noet ts=8 sw=4<CR>onew<Esc>.");
 neovim_test!(insert, o_noexpandtab_esc_curswant, "\thello", ":set noet ts=8 sw=4<CR>o<Esc>");
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// INSERT ARROWS AND 'WHICHWRAP'
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// Expected from Vim, not recorded: edit.c ins_left() wraps to past the end of
+// the line above only with '[' in 'whichwrap', ins_right() wraps from past
+// the end to the next line only with ']'. The 'h' and 'l' flags are for the
+// Normal mode keys (options.txt 'whichwrap'). Replace mode uses the same
+// functions.
+
+neovim_test!(insert, ww_bracket_left_wraps, "abc\ndef", cursor(1, 0), ":set ww=[<CR>i<Left>X<Esc>");
+neovim_test!(insert, ww_h_left_does_not_wrap, "abc\ndef", cursor(1, 0), ":set ww=h<CR>i<Left>X<Esc>");
+neovim_test!(insert, ww_bracket_right_wraps, "abc\ndef", cursor(0, 2), ":set ww=]<CR>A<Right>X<Esc>");
+neovim_test!(insert, ww_l_right_does_not_wrap, "abc\ndef", cursor(0, 2), ":set ww=l<CR>A<Right>X<Esc>");
+neovim_test!(insert, ww_bracket_left_replace, "abc\ndef", cursor(1, 0), ":set ww+=[<CR>R<Left>X<Esc>");
+neovim_test!(insert, ww_full_list_wraps_both_ways, "abc\ndef", cursor(1, 0), ":set ww=b,s,<,>,[,]<CR>i<Left><Right><Right>X<Esc>");
