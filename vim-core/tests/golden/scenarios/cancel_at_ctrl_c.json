@@ -26,7 +26,6 @@
       "height": 22,
       "width": 80
     },
-    "curswant": 0,
-    "errmsg": "E354: Invalid register name: '^C'"
+    "curswant": 0
   }
 }

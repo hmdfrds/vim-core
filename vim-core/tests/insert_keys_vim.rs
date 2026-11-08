@@ -73,3 +73,19 @@ fn insert_ctrl_c_shows_no_message() {
     feed(&mut session, "iab<C-c>");
     assert_eq!((session.text(), session.errmsg()), ("abhello", None));
 }
+
+/// A typed Ctrl-C cancels a pending Normal command with no message: it
+/// sets got_int, so normal.c `nv_at()` does not run a register and an
+/// operator is dropped quietly.
+#[test]
+fn normal_ctrl_c_cancels_without_message() {
+    for keys in ["<C-c>", "d<C-c>", "@<C-c>", "\"<C-c>"] {
+        let mut session = HostSession::new("hello");
+        feed(&mut session, keys);
+        assert_eq!(
+            (session.text(), session.errmsg()),
+            ("hello", None),
+            "{keys}"
+        );
+    }
+}

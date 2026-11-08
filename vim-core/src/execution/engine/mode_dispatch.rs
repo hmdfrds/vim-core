@@ -406,11 +406,10 @@ impl VimEngine {
             self.maybe_reenter_sticky();
         }
 
-        // Neovim emits E354 when @{register} is cancelled by Ctrl-C
-        // (the register name is effectively empty).
+        // A typed Ctrl-C cancels without a message: it sets got_int, so
+        // normal.c nv_at() does not run the register.
         if let PipelineError::Cancelled { key, .. } = err {
             if key.is_ctrl_c() {
-                // Also clear secondary cursors on Ctrl-C — same semantics as Escape.
                 if self.state.multi_cursor().is_active() {
                     let mc_ctx = crate::execution::multi_cursor_executor::MultiCursorContext {
                         text: "",
@@ -423,9 +422,7 @@ impl VimEngine {
                         &mc_ctx,
                     );
                 }
-                let effects = crate::effects::Effects::new()
-                    .show_error(crate::errors::VimError::InvalidRegisterName("^C".into()));
-                return Response::with_effects(effects);
+                return Response::with_effects(crate::effects::Effects::new().clear_message());
             }
         }
 
