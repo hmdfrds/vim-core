@@ -410,3 +410,18 @@ neovim_test!(insert, ctrl_o_breaks_repeat, "hello\nworld\n", "ihello<C-o>lX<Esc>
 
 // S on indented line + type + undo restores cursor to pre-S position
 neovim_test!(insert, S_type_undo, "    hello\n", "Snew<Esc>u");
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// OPEN LINE INDENT UNDER NOEXPANDTAB
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// Expected from Vim, not recorded: change.c open_line() gives the new line
+// the width of the line's indent through indent.c set_indent(), which writes
+// tabs per 'tabstop' when 'expandtab' is off. The curswant after o<Esc> stays
+// at the screen column after the removed indent (edit.c ins_esc()).
+
+neovim_test!(insert, o_noexpandtab_keeps_tab, "\thello", ":set noet ts=8 sw=4<CR>onew<Esc>");
+neovim_test!(insert, O_noexpandtab_tab_and_spaces, "\t  hello", ":set noet ts=4 sw=4<CR>Onew<Esc>");
+neovim_test!(insert, o_noexpandtab_spaces_become_tab, "        hello", ":set noet ts=8 sw=4<CR>onew<Esc>");
+neovim_test!(insert, o_noexpandtab_dot_repeat, "\thello", ":set noet ts=8 sw=4<CR>onew<Esc>.");
+neovim_test!(insert, o_noexpandtab_esc_curswant, "\thello", ":set noet ts=8 sw=4<CR>o<Esc>");

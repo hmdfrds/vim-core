@@ -50,6 +50,7 @@ pub fn dispatch_insert_entry(
     count: u32,
     register: Option<crate::primitives::RegisterName>,
     tabstop: usize,
+    expandtab: bool,
     autoindent: bool,
     indent_provider: Option<&dyn crate::document::IndentProvider>,
 ) -> CommandResult {
@@ -60,6 +61,7 @@ pub fn dispatch_insert_entry(
         count,
         register,
         tabstop,
+        expandtab,
         autoindent,
         indent_provider,
     )

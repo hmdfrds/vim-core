@@ -16,6 +16,7 @@
 //! | `S` | `substitute_line` | Substitute line |
 
 use super::autoindent::expand_tabs_to_spaces;
+use super::smartindent::build_indent_string;
 use crate::commands::helpers::{
     first_non_blank_in_line, line_content, line_end, line_of, line_start,
 };
@@ -41,6 +42,7 @@ pub fn execute(
     count: u32,
     register: Option<RegisterName>,
     tabstop: usize,
+    expandtab: bool,
     autoindent: bool,
     indent_provider: Option<&dyn IndentProvider>,
 ) -> CommandResult {
@@ -58,7 +60,8 @@ pub fn execute(
     let auto_indent_len = match entry_type {
         InsertEntryType::NewLineBelow | InsertEntryType::NewLineAbove => {
             let line = line_of(text, cursor);
-            get_line_indent(text, line, tabstop, autoindent, indent_provider).cursor_indent_len()
+            get_line_indent(text, line, tabstop, expandtab, autoindent, indent_provider)
+                .cursor_indent_len()
         }
         _ => 0,
     };
@@ -70,6 +73,7 @@ pub fn execute(
         cursor,
         entry_type,
         tabstop,
+        expandtab,
         autoindent,
         indent_provider,
     );
@@ -112,12 +116,22 @@ pub fn execute(
         | InsertEntryType::ReplaceMode => Effects::new(),
 
         // o / O: insert newline + indent (structural)
-        InsertEntryType::NewLineBelow => {
-            structural_new_line_below(text, cursor, tabstop, autoindent, indent_provider)
-        }
-        InsertEntryType::NewLineAbove => {
-            structural_new_line_above(text, cursor, tabstop, autoindent, indent_provider)
-        }
+        InsertEntryType::NewLineBelow => structural_new_line_below(
+            text,
+            cursor,
+            tabstop,
+            expandtab,
+            autoindent,
+            indent_provider,
+        ),
+        InsertEntryType::NewLineAbove => structural_new_line_above(
+            text,
+            cursor,
+            tabstop,
+            expandtab,
+            autoindent,
+            indent_provider,
+        ),
 
         // s: delete characters under cursor (structural)
         InsertEntryType::SubstituteChar => {
@@ -142,12 +156,13 @@ fn structural_new_line_below(
     text: &str,
     cursor: usize,
     tabstop: usize,
+    expandtab: bool,
     autoindent: bool,
     indent_provider: Option<&dyn IndentProvider>,
 ) -> Effects {
     let line = line_of(text, cursor);
     let eol = line_end(text, line).unwrap_or(text.len());
-    let result = get_line_indent(text, line, tabstop, autoindent, indent_provider);
+    let result = get_line_indent(text, line, tabstop, expandtab, autoindent, indent_provider);
     let text_to_insert = match &result {
         IndentResult::Simple { indent, append } => {
             let append_str = append.as_deref().unwrap_or("");
@@ -184,12 +199,13 @@ fn structural_new_line_above(
     text: &str,
     cursor: usize,
     tabstop: usize,
+    expandtab: bool,
     autoindent: bool,
     indent_provider: Option<&dyn IndentProvider>,
 ) -> Effects {
     let line = line_of(text, cursor);
     let line_start_offset = line_start(text, line).unwrap_or(0);
-    let result = get_line_indent(text, line, tabstop, autoindent, indent_provider);
+    let result = get_line_indent(text, line, tabstop, expandtab, autoindent, indent_provider);
     let text_to_insert = match &result {
         IndentResult::Simple { indent, append } => {
             let append_str = append.as_deref().unwrap_or("");
@@ -316,7 +332,7 @@ fn structural_substitute_line(
 /// to type, without the text changes the command makes first.
 #[must_use]
 pub(crate) fn entry_offset(text: &str, cursor: usize, entry_type: InsertEntryType) -> usize {
-    compute_entry_offset(text, cursor, entry_type, 8, false, None)
+    compute_entry_offset(text, cursor, entry_type, 8, true, false, None)
 }
 
 /// Compute the byte offset where the cursor will land when insert mode begins.
@@ -328,6 +344,7 @@ fn compute_entry_offset(
     cursor: usize,
     entry_type: InsertEntryType,
     tabstop: usize,
+    expandtab: bool,
     autoindent: bool,
     indent_provider: Option<&dyn IndentProvider>,
 ) -> usize {
@@ -381,7 +398,8 @@ fn compute_entry_offset(
         InsertEntryType::NewLineBelow => {
             let line = line_of(text, cursor);
             let eol = line_end(text, line).unwrap_or(text.len());
-            let result = get_line_indent(text, line, tabstop, autoindent, indent_provider);
+            let result =
+                get_line_indent(text, line, tabstop, expandtab, autoindent, indent_provider);
             eol + 1 + result.cursor_indent_len()
         }
 
@@ -389,7 +407,8 @@ fn compute_entry_offset(
         InsertEntryType::NewLineAbove => {
             let line = line_of(text, cursor);
             let line_start_offset = line_start(text, line).unwrap_or(0);
-            let result = get_line_indent(text, line, tabstop, autoindent, indent_provider);
+            let result =
+                get_line_indent(text, line, tabstop, expandtab, autoindent, indent_provider);
             line_start_offset + result.cursor_indent_len()
         }
 
@@ -413,29 +432,28 @@ fn compute_entry_offset(
 ///
 /// If an `IndentProvider` is supplied, delegates to it for language-aware
 /// indentation (e.g., extra indent after `{`, `:`, etc.).
-/// Otherwise falls back to copying the line's leading whitespace with tab
-/// expansion — the basic autoindent behavior — but only when `autoindent`
-/// is true.  When `autoindent` is false and no provider is set, returns
-/// an empty string (no indent), matching Vim's `set noautoindent` behavior.
+/// Otherwise, with `autoindent`, the new line gets the width of the line's
+/// indent, written with tabs under `noexpandtab` (Vim change.c `open_line()`
+/// calls indent.c `set_indent()`). Without `autoindent` and a provider it
+/// gets no indent, matching Vim's `set noautoindent`.
 fn get_line_indent(
     text: &str,
     line: usize,
     tabstop: usize,
+    expandtab: bool,
     autoindent: bool,
     indent_provider: Option<&dyn IndentProvider>,
 ) -> IndentResult {
     if let Some(provider) = indent_provider {
         return provider.indent_for_new_line(LineNumber::from(line));
     }
-    let indent = if autoindent {
-        if let Some(content) = line_content(text, line) {
+    let indent = match line_content(text, line).filter(|_| autoindent) {
+        Some(content) => {
             let whitespace_len = content.len() - content.trim_start().len();
-            crate::VimString::from(expand_tabs_to_spaces(&content[..whitespace_len], tabstop))
-        } else {
-            crate::VimString::default()
+            let width = expand_tabs_to_spaces(&content[..whitespace_len], tabstop).len();
+            crate::VimString::from(build_indent_string(width, !expandtab, tabstop))
         }
-    } else {
-        crate::VimString::default()
+        None => crate::VimString::default(),
     };
     IndentResult::Simple {
         indent,
@@ -485,6 +503,7 @@ mod tests {
             None,
             4,
             true,
+            true,
             None,
         );
         // Should have BeginUndoGroup + BeginInsert + SetCursor (unified)
@@ -501,6 +520,7 @@ mod tests {
             None,
             4,
             true,
+            true,
             None,
         );
         // Should have BeginUndoGroup + BeginInsert + SetCursor
@@ -516,6 +536,7 @@ mod tests {
             1,
             None,
             4,
+            true,
             true,
             None,
         );
@@ -551,6 +572,7 @@ mod tests {
             None,
             4,
             true,
+            true,
             Some(&provider),
         );
         // Should have BeginUndoGroup + BeginInsert + Insert + SetMark(.) + SetMark([) + SetCursor
@@ -574,6 +596,7 @@ mod tests {
             1,
             None,
             4,
+            true,
             true,
             Some(&provider),
         );
@@ -600,6 +623,7 @@ mod tests {
             None,
             4,
             true,
+            true,
             None,
         );
         // Fallback: copies 4 spaces from current line
@@ -619,6 +643,7 @@ mod tests {
             1,
             None,
             4,
+            true,
             false,
             None,
         );

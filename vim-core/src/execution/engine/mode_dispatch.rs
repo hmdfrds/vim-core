@@ -1603,7 +1603,14 @@ impl VimEngine {
                     .take_while(|&b| b == b' ' || b == b'\t')
                     .count();
                 if actual_ws >= is.auto_indent_len() {
-                    Some(is.auto_indent_len())
+                    // The curswant is a screen column: a tab indent is wider
+                    // than its bytes.
+                    let indent = &before[before.len() - is.auto_indent_len()..];
+                    Some(crate::commands::helpers::byte_to_vcol(
+                        indent,
+                        indent.len(),
+                        self.options.tabstop(),
+                    ))
                 } else {
                     None
                 }
