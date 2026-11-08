@@ -612,50 +612,40 @@ pub fn dispatch_motion_with_effects(
             // Ctrl-E/Y/F/B always scroll the viewport (even when doc fits).
             // Ctrl-D/U only scroll when the document is taller than viewport
             // (matching Neovim behavior where Ctrl-D on a small doc doesn't scroll).
-            if let Some(viewport) = ctx.motion_ctx.viewport.filter(|vp| {
-                let total = crate::commands::helpers::line_count(ctx.motion_ctx.text);
-                match ctx.motion {
-                    Motion::ScrollLineDown
-                    | Motion::ScrollLineUp
-                    | Motion::ScrollFullDown
-                    | Motion::ScrollFullUp => true,
-                    Motion::ScrollHalfDown | Motion::ScrollHalfUp => total > vp.height,
-                    _ => false,
-                }
-            }) {
-                let total = crate::commands::helpers::line_count(ctx.motion_ctx.text);
-                let count = ctx.motion_ctx.count_usize();
-                let half_amount = if ctx.motion_ctx.explicit_count {
-                    count
-                } else if let Some(sticky) = ctx.motion_ctx.scroll_half_count {
-                    sticky as usize
-                } else {
-                    viewport.height / 2
-                };
-                let new_topline = match ctx.motion {
-                    Motion::ScrollLineDown => {
-                        (viewport.first_line + count).min(total.saturating_sub(1))
+            if let Some(viewport) = ctx.motion_ctx.viewport {
+                if let Some(screen) = document::Screen::new(&ctx.motion_ctx) {
+                    let scrolls = match ctx.motion {
+                        Motion::ScrollLineDown
+                        | Motion::ScrollLineUp
+                        | Motion::ScrollFullDown
+                        | Motion::ScrollFullUp => true,
+                        Motion::ScrollHalfDown | Motion::ScrollHalfUp => {
+                            screen.taller_than(viewport.height)
+                        }
+                        _ => false,
+                    };
+                    if scrolls {
+                        let count = ctx.motion_ctx.count_usize();
+                        let half_amount =
+                            document::scroll_half_amount(&ctx.motion_ctx, viewport.height);
+                        let page = document::page_amount(viewport.height);
+                        let top = screen.top(viewport);
+                        let new_topline = match ctx.motion {
+                            Motion::ScrollLineDown => screen.walk_down(top, count),
+                            Motion::ScrollLineUp => screen.walk_up(top, count),
+                            Motion::ScrollFullDown => screen.walk_down(top, page),
+                            Motion::ScrollFullUp => screen.walk_up(top, page),
+                            Motion::ScrollHalfDown => screen.walk_down(top, half_amount),
+                            Motion::ScrollHalfUp => screen.walk_up(top, half_amount),
+                            _ => top,
+                        };
+                        if new_topline != top {
+                            let topline_offset = nth_line_start(ctx.motion_ctx.text, new_topline);
+                            effects.push(crate::effects::Effect::ScrollTo {
+                                offset: Offset::new(topline_offset),
+                            });
+                        }
                     }
-                    Motion::ScrollLineUp => viewport.first_line.saturating_sub(count),
-                    Motion::ScrollFullDown => {
-                        let page = viewport.height.saturating_sub(2).max(1);
-                        (viewport.first_line + page).min(total.saturating_sub(1))
-                    }
-                    Motion::ScrollFullUp => {
-                        let page = viewport.height.saturating_sub(2).max(1);
-                        viewport.first_line.saturating_sub(page)
-                    }
-                    Motion::ScrollHalfDown => {
-                        (viewport.first_line + half_amount).min(total.saturating_sub(1))
-                    }
-                    Motion::ScrollHalfUp => viewport.first_line.saturating_sub(half_amount),
-                    _ => viewport.first_line,
-                };
-                if new_topline != viewport.first_line {
-                    let topline_offset = nth_line_start(ctx.motion_ctx.text, new_topline);
-                    effects.push(crate::effects::Effect::ScrollTo {
-                        offset: Offset::new(topline_offset),
-                    });
                 }
             }
 
