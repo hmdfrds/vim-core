@@ -116,12 +116,6 @@ impl ExternalEditKind {
         )
     }
 
-    /// Whether this edit is recorded for dot-repeat.
-    #[must_use]
-    pub const fn recorded_for_repeat(&self) -> bool {
-        matches!(self, Self::Typed | Self::Completion | Self::Snippet)
-    }
-
     /// Whether this edit is recorded in macros.
     #[must_use]
     pub const fn recorded_for_macro(&self) -> bool {
@@ -149,31 +143,19 @@ mod tests {
     }
 
     #[test]
-    fn completion_records_for_repeat() {
-        assert!(ExternalEditKind::Completion.recorded_for_repeat());
-    }
-
-    #[test]
-    fn auto_pair_not_recorded_for_repeat() {
-        assert!(!ExternalEditKind::AutoPair.recorded_for_repeat());
-    }
-
-    #[test]
     fn format_on_type_not_recorded_for_macro() {
         assert!(!ExternalEditKind::FormatOnType.recorded_for_macro());
     }
 
     #[test]
-    fn typed_recorded_for_repeat_not_for_macro() {
+    fn typed_not_recorded_for_macro() {
         assert!(ExternalEditKind::Typed.merges_undo_group());
-        assert!(ExternalEditKind::Typed.recorded_for_repeat());
         assert!(!ExternalEditKind::Typed.recorded_for_macro());
     }
 
     #[test]
     fn snippet_merges_and_records() {
         assert!(ExternalEditKind::Snippet.merges_undo_group());
-        assert!(ExternalEditKind::Snippet.recorded_for_repeat());
         assert!(ExternalEditKind::Snippet.recorded_for_macro());
     }
 
@@ -203,31 +185,6 @@ mod tests {
                 variant.merges_undo_group(),
                 should_merge,
                 "{variant:?}.merges_undo_group() expected {should_merge}"
-            );
-        }
-    }
-
-    // ── Complete truth table: recorded_for_repeat ────────────────────────
-
-    #[test]
-    fn recorded_for_repeat_truth_table() {
-        let expected = [
-            (ExternalEditKind::Typed, true),
-            (ExternalEditKind::PasteOrIme, false),
-            (ExternalEditKind::CaretOnly, false),
-            (ExternalEditKind::Completion, true),
-            (ExternalEditKind::AutoPair, false),
-            (ExternalEditKind::FormatOnType, false),
-            (ExternalEditKind::Snippet, true),
-            (ExternalEditKind::Refactor, false),
-            (ExternalEditKind::HostNotified, false),
-            (ExternalEditKind::HostDrift, false),
-        ];
-        for (variant, should_record) in expected {
-            assert_eq!(
-                variant.recorded_for_repeat(),
-                should_record,
-                "{variant:?}.recorded_for_repeat() expected {should_record}"
             );
         }
     }
