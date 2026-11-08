@@ -256,13 +256,108 @@ fn delete_word_tty(text: &str, cursor: usize, boundary: usize) -> CommandResult 
     make_delete_result(pos, cursor, boundary)
 }
 
+/// What Insert Ctrl-U may delete under `'backspace'`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LineErase {
+    /// Where the insert started (Vim's `Insstart_orig`), if known.
+    pub insert_start: Option<usize>,
+    /// An arrow key moved the cursor since the last change.
+    pub arrow_used: bool,
+    /// `'autoindent'`: keep the indent at the first stop.
+    pub autoindent: bool,
+    /// What happens at the insert start, from `'backspace'`.
+    pub at_start: AtInsertStart,
+    /// `'backspace'` holds `eol`.
+    pub eol: bool,
+}
+
+/// What Ctrl-U does at the insert start, from `'backspace'`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AtInsertStart {
+    /// No `start`: it never goes past the insert start.
+    Halt,
+    /// `start`: it stops there once.
+    Pause,
+    /// `nostop`: it does not stop there.
+    Pass,
+}
+
+impl AtInsertStart {
+    /// The rule `'backspace'` sets.
+    pub(crate) const fn from_options(start: bool, nostop: bool) -> Self {
+        if nostop {
+            Self::Pass
+        } else if start {
+            Self::Pause
+        } else {
+            Self::Halt
+        }
+    }
+}
+
+/// The first byte Insert Ctrl-U deletes at `cursor`, or `cursor` when it
+/// deletes nothing.
+///
+/// Vim edit.c `ins_bs()` with `BACKSPACE_LINE` deletes in stages: back to
+/// the insert start, then with `'autoindent'` to the first non-blank, then
+/// to the start of the line; at the start of the line it joins the line
+/// above. Without `start` in `'backspace'` it never goes past the insert
+/// start, and with `nostop` it does not stop there.
+#[must_use]
+pub(crate) fn line_erase_start(text: &str, cursor: usize, rules: &LineErase) -> usize {
+    let cursor = cursor.min(text.len());
+    let line_start_offset = line_start(text, line_of(text, cursor)).unwrap_or(0);
+    let at_or_before_start = rules
+        .insert_start
+        .is_some_and(|start| start >= line_start_offset && cursor <= start);
+    if cursor == 0
+        || (rules.at_start == AtInsertStart::Halt && (rules.arrow_used || at_or_before_start))
+        || (!rules.eol && cursor == line_start_offset)
+    {
+        return cursor;
+    }
+    if cursor == line_start_offset {
+        return prev_char_boundary(text, cursor);
+    }
+    let first_non_blank = line_start_offset
+        + text[line_start_offset..cursor]
+            .find(|c: char| c != ' ' && c != '\t')
+            .unwrap_or(cursor - line_start_offset);
+    let min = if rules.autoindent && first_non_blank < cursor {
+        first_non_blank
+    } else {
+        line_start_offset
+    };
+    // The first character always goes, so a cursor at the insert start
+    // passes it.
+    match rules.insert_start {
+        Some(start) if rules.at_start != AtInsertStart::Pass && start > min && start < cursor => {
+            start
+        }
+        _ => min,
+    }
+}
+
 /// Delete to start of line (Ctrl-U).
 ///
-/// Respects insert start boundary: won't delete past where insert mode was entered.
+/// With [`InsertPrecomputed::LineErase`](super::types::InsertPrecomputed::LineErase)
+/// it deletes back to that offset. Without it, it won't delete past where
+/// insert mode was entered.
 #[inline]
 pub fn delete_to_start(ctx: &InsertContext<'_>) -> CommandResult {
     let cursor = ctx.cursor_usize();
     let text = ctx.text;
+    if let super::types::InsertPrecomputed::LineErase { start } = ctx.precomputed {
+        return if start < cursor {
+            CommandResult::effects_only(
+                Effects::new()
+                    .delete(Range::new(Offset::new(start), Offset::new(cursor)))
+                    .set_cursor(Offset::new(start)),
+            )
+        } else {
+            CommandResult::none()
+        };
+    }
     let line = line_of(text, cursor);
     let line_start_offset = line_start(text, line).unwrap_or(0);
 
@@ -525,6 +620,29 @@ mod tests {
     }
 
     // ── other insert commands (unchanged) ─────────────────────────────────────
+
+    fn erase(text: &str, cursor: usize, insert_start: Option<usize>, autoindent: bool) -> usize {
+        let rules = LineErase {
+            insert_start,
+            arrow_used: false,
+            autoindent,
+            at_start: AtInsertStart::Pause,
+            eol: true,
+        };
+        line_erase_start(text, cursor, &rules)
+    }
+
+    #[test]
+    fn line_erase_stops_at_insert_start_then_indent_then_line_start() {
+        assert_eq!(erase("    foobar", 10, Some(7), true), 7);
+        assert_eq!(erase("    foo", 7, Some(7), true), 4);
+        assert_eq!(erase("    ", 4, Some(7), true), 0);
+        assert_eq!(erase("    foo", 7, Some(7), false), 0);
+        // An insert start on another line does not stop it.
+        assert_eq!(erase("a\n    baz", 9, Some(1), true), 6);
+        // At the start of a line it joins the line above.
+        assert_eq!(erase("a\nb", 2, Some(2), true), 1);
+    }
 
     #[test]
     fn test_delete_to_start() {

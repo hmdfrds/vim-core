@@ -466,3 +466,21 @@ neovim_test!(insert, down_to_shorter_line_end, "abc\nxy", cursor(0, 2), "a<Down>
 
 neovim_test!(insert, pagedown_keeps_column, "abcdef\nabcdef\nabcdef\nabcdef\nabcdef\nabcdef", cursor(0, 3), "i<PageDown>X<Esc>");
 neovim_test!(insert, pagedown_past_end_of_shorter_line, "abcdef\nab\nab\nab\nab\nab", "A<PageDown>X<Esc>");
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// CTRL-U IN STAGES
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// Expected from Vim, not recorded: edit.c ins_bs() with BACKSPACE_LINE stops
+// at the insert start, then with 'autoindent' at the first non-blank, then at
+// the start of the line. Without "start" in 'backspace' it beeps at the insert
+// start; with "nostop" it does not stop there (option.c can_bs()).
+
+neovim_test!(insert, ctrl_u_typed_text_first, "    foo", "Abar<C-u>X<Esc>");
+neovim_test!(insert, ctrl_u_then_to_indent, "    foo", "Abar<C-u><C-u>X<Esc>");
+neovim_test!(insert, ctrl_u_then_indent, "    foo", "Abar<C-u><C-u><C-u>X<Esc>");
+neovim_test!(insert, ctrl_u_noai_then_line_start, "    foo", ":set noai<CR>Abar<C-u><C-u>X<Esc>");
+neovim_test!(insert, ctrl_u_at_insert_start_keeps_indent, "    foo", "A<C-u>X<Esc>");
+neovim_test!(insert, ctrl_u_no_bs_start_stays, "    foo", ":set bs=indent,eol<CR>Abar<C-u><C-u>X<Esc>");
+neovim_test!(insert, ctrl_u_after_enter_keeps_indent, "    foo", "Abar<CR>baz<C-u>X<Esc>");
+neovim_test!(insert, ctrl_u_nostop_to_indent, "    foo", ":set bs=indent,eol,nostop<CR>Abar<C-u>X<Esc>");

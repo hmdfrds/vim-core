@@ -1767,10 +1767,19 @@ impl VimOptions {
         has_csv_token(&self.backspace, "eol") || matches!(self.backspace.as_str(), "2" | "3")
     }
 
-    /// Check if backspace can delete past start of insert.
+    /// Check if backspace can delete past start of insert. `nostop` allows
+    /// it too (Vim option.c `can_bs()`).
     #[must_use]
     pub fn backspace_start(&self) -> bool {
-        has_csv_token(&self.backspace, "start") || matches!(self.backspace.as_str(), "2" | "3")
+        has_csv_token(&self.backspace, "start")
+            || has_csv_token(&self.backspace, "nostop")
+            || matches!(self.backspace.as_str(), "2" | "3")
+    }
+
+    /// Check if backspace keeps going at the start of insert (`nostop`).
+    #[must_use]
+    pub fn backspace_nostop(&self) -> bool {
+        has_csv_token(&self.backspace, "nostop") || self.backspace.as_str() == "3"
     }
 }
 
@@ -2247,6 +2256,10 @@ mod tests {
         assert!(!opts.backspace_indent());
         assert!(opts.backspace_eol());
         assert!(!opts.backspace_start());
+        opts.set_backspace("indent,eol,nostop");
+        assert!(opts.backspace_start() && opts.backspace_nostop());
+        opts.set_backspace("2");
+        assert!(!opts.backspace_nostop());
     }
 
     #[test]

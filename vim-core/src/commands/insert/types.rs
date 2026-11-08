@@ -111,6 +111,14 @@ pub enum InsertPrecomputed {
         delete_len: Option<usize>,
     },
 
+    /// Ctrl-U: the offset its deletion stops at, from the insert start,
+    /// `'backspace'` and `'autoindent'` (Vim edit.c `ins_bs()`). Equal to
+    /// the cursor when Ctrl-U deletes nothing.
+    LineErase {
+        /// First byte deleted.
+        start: usize,
+    },
+
     /// Replace-mode backspace restoration.
     ReplaceBackspace {
         /// What to restore (semantic enum, not nested `Option`).
