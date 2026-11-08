@@ -12,6 +12,7 @@
 
 use std::num::NonZeroU32;
 
+use super::insert_record::InsertRecord;
 use crate::primitives::{Offset, ReplacedChar};
 use crate::VimString;
 use smart_default::SmartDefault;
@@ -210,6 +211,14 @@ pub struct InsertState {
     /// `newline_indent_lens` for the line breaks of `trailing_text`.
     #[default(Vec::new())]
     trailing_indent_lens: Vec<usize>,
+    /// What each key of this session did, for `.`, a count and `<C-a>`.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    record: InsertRecord,
+    /// A `.` or a count replays this session's keys: they are not recorded
+    /// and the session does not become the last change.
+    replaying: bool,
+    /// The text of the first round of a counted insert, which `".` holds.
+    first_round_text: Option<VimString>,
 }
 
 impl InsertState {
@@ -248,7 +257,55 @@ impl InsertState {
             primary_head: None,
             trailing_text: VimString::default(),
             trailing_indent_lens: Vec::new(),
+            record: InsertRecord::default(),
+            replaying: false,
+            first_round_text: None,
         }
+    }
+
+    /// What each key of this session did so far.
+    #[inline]
+    #[must_use]
+    pub const fn record(&self) -> &InsertRecord {
+        &self.record
+    }
+
+    /// Mutable access to the session's record.
+    #[inline]
+    pub const fn record_mut(&mut self) -> &mut InsertRecord {
+        &mut self.record
+    }
+
+    /// Whether a `.` replays this session.
+    #[inline]
+    #[must_use]
+    pub const fn is_replaying(&self) -> bool {
+        self.replaying
+    }
+
+    /// Mark the session as a `.` replay.
+    #[inline]
+    pub const fn set_replaying(&mut self) {
+        self.replaying = true;
+    }
+
+    /// Set the rounds a counted insert has left, the current one included.
+    #[inline]
+    pub const fn set_count(&mut self, count: NonZeroU32) {
+        self.count = count;
+    }
+
+    /// The text of the first round of a counted insert.
+    #[inline]
+    #[must_use]
+    pub const fn first_round_text(&self) -> Option<&VimString> {
+        self.first_round_text.as_ref()
+    }
+
+    /// Keep the text of the first round of a counted insert.
+    #[inline]
+    pub fn set_first_round_text(&mut self, text: VimString) {
+        self.first_round_text.get_or_insert(text);
     }
 
     /// Get the entry type.

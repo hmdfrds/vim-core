@@ -26,6 +26,7 @@ pub mod diff;
 pub mod federation;
 mod find;
 mod insert;
+mod insert_record;
 mod jumplist;
 mod macros;
 pub(crate) mod mark_snapshot;
@@ -58,6 +59,7 @@ pub use command_line::{CommandLinePrompt, CommandLineState, CompletionCandidate}
 
 // === Insert ===
 pub use insert::{BlockInsertContext, CursorInsertStart, InsertStart, InsertState};
+pub use insert_record::{InsertRecord, InsertStroke, SelectionEnd};
 
 // === Jump List ===
 pub use jumplist::{JumpEntry, JumpList};

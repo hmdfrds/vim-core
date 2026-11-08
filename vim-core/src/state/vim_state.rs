@@ -117,6 +117,19 @@ pub struct VimState {
     /// Used by dot-repeat to strip original indent and recompute for the replay context.
     last_insert_indent_lens: Vec<usize>,
 
+    /// What each key of the last Insert session did: what `.`, a count and
+    /// `<C-a>` replay (Vim's redo buffer, getchar.c).
+    #[cfg_attr(feature = "serde", serde(skip))]
+    last_insert_strokes: Vec<super::InsertStroke>,
+
+    /// The record before `last_insert_strokes`, which `<C-o>.` repeats
+    /// (getchar.c `old_redobuff`).
+    #[cfg_attr(feature = "serde", serde(skip))]
+    old_insert_strokes: Vec<super::InsertStroke>,
+
+    /// `.` in this `<C-o>` command reads the old record.
+    dot_reads_old_record: bool,
+
     /// Staged text for `InsertKind::HostInserted`.
     ///
     /// The host calls `VimEngine::stage_host_insert(text)` to store text here,
@@ -500,6 +513,38 @@ impl VimState {
     #[must_use]
     pub const fn last_insert_entry_type(&self) -> crate::primitives::InsertEntryType {
         self.last_insert_entry_type
+    }
+
+    /// Store what each key of the last Insert session did; the record it
+    /// replaces becomes the old one.
+    #[inline]
+    pub fn store_last_insert_strokes(&mut self, strokes: Vec<super::InsertStroke>) {
+        self.old_insert_strokes = std::mem::replace(&mut self.last_insert_strokes, strokes);
+    }
+
+    /// The record `.` replays: the old one inside a `<C-o>` command that
+    /// repeats the change before its Insert session.
+    #[inline]
+    #[must_use]
+    pub fn dot_insert_strokes(&self) -> &[super::InsertStroke] {
+        if self.dot_reads_old_record {
+            &self.old_insert_strokes
+        } else {
+            &self.last_insert_strokes
+        }
+    }
+
+    /// Make `.` read the old record, or the last one again.
+    #[inline]
+    pub const fn set_dot_reads_old_record(&mut self, old: bool) {
+        self.dot_reads_old_record = old;
+    }
+
+    /// What each key of the last Insert session did.
+    #[inline]
+    #[must_use]
+    pub fn last_insert_strokes(&self) -> &[super::InsertStroke] {
+        &self.last_insert_strokes
     }
 
     /// Store per-newline auto-indent byte lengths from a completed insert session.
@@ -1560,6 +1605,9 @@ mod tests {
                 last_inserted_text: _,
                 last_insert_entry_type: _,
                 last_insert_indent_lens: _,
+                last_insert_strokes: _,
+                old_insert_strokes: _,
+                dot_reads_old_record: _,
                 pending_host_insert: _,
                 repeat: _,
                 last_ex_for_dot: _, // transient: last text-mutating ex for dot-repeat
