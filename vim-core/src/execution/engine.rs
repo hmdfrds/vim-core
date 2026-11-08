@@ -29,6 +29,7 @@ mod external_edit;
 pub(crate) mod hooks;
 mod host_completion;
 mod insert;
+mod key_claim;
 mod macro_replay;
 mod mapping;
 mod mapping_reach;
@@ -43,7 +44,6 @@ mod source;
 mod source_seam_tests;
 mod substitute_confirm;
 mod undo;
-mod would_handle;
 
 pub mod buffer_state;
 mod key_interest;

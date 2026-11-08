@@ -1515,13 +1515,11 @@ impl VimSession<SessionHost> {
         self.host().frame_id
     }
 
-    /// Whether the engine would handle this key in the current state.
+    /// Whether the engine would handle this key in the current state: any
+    /// [`claim_key`](Self::claim_key) but `Host`.
     #[must_use]
     pub fn would_handle_key(&self, key: KeyEvent) -> bool {
-        if self.engine().would_handle_key(key) {
-            return true;
-        }
-        self.engine().could_start_mapping(key)
+        self.claim_key(key) != crate::keymap::KeyClaim::Host
     }
 
     /// Whether the mapping expander has buffered keys awaiting timeout.

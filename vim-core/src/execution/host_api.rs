@@ -35,7 +35,7 @@ use crate::execution::context::{InputContext, Validated};
 use crate::execution::engine::VimEngine;
 use crate::execution::host::{HostRequest, HostResult, RequestDisposition, SplitDirection};
 use crate::execution::safety_harness::SafetyHarness;
-use crate::keymap::KeyEvent;
+use crate::keymap::{KeyClaim, KeyEvent, KeyHold};
 use crate::primitives::Offset;
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -564,6 +564,28 @@ impl<H: VimHost> VimSession<H> {
     #[must_use]
     pub fn pending_request_count(&self) -> usize {
         self.engine.pending_request_count()
+    }
+
+    /// Who acts on `key` now, by the host's document and cursor: see
+    /// [`VimEngine::claim_key_at`].
+    #[must_use]
+    pub fn claim_key(&self, key: KeyEvent) -> KeyClaim {
+        self.engine
+            .claim_key_at(key, self.host.text(), self.host.cursor_offset())
+    }
+
+    /// Why the engine holds every key now: see [`VimEngine::key_hold`].
+    #[inline]
+    #[must_use]
+    pub fn key_hold(&self) -> Option<KeyHold> {
+        self.engine.key_hold()
+    }
+
+    /// Whether the engine holds every key now: see [`VimEngine::holds_keys`].
+    #[inline]
+    #[must_use]
+    pub fn holds_keys(&self) -> bool {
+        self.engine.holds_keys()
     }
 
     /// Direct access to the underlying engine for advanced configuration.

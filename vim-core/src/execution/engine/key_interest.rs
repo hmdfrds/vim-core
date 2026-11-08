@@ -24,7 +24,11 @@
 //! through keybindings (special keys, Ctrl combos, etc.).
 
 use super::VimEngine;
-use crate::keymap::{Key, KeyClass, KeyEvent, MappingMode, Modifiers};
+use crate::grammar::{GrammarResult, Parser};
+use crate::keymap::{
+    candidate_keys, is_ctrl_backslash, is_escape_class, KeyClass, KeyEvent, MappingMode,
+};
+use crate::mode::{command_line_step, CommandLineAction, CommandLineStep};
 
 /// Per-mode sets of Vim notation strings representing every key the engine
 /// would handle.
@@ -52,96 +56,32 @@ pub struct KeyInterestSet {
     pub command: Vec<String>,
 }
 
-/// Build the list of insert-mode grammar keys (special keys only).
-///
-/// These are keys handled by `grammar/handlers/insert.rs` that are NOT in the
-/// core keymap table (which has no Insert-mode entries). Printable characters
-/// are excluded — they go through the `type` command.
+/// The Insert and Replace keys the grammar acts on, from the candidate
+/// keys. Printable characters are excluded: they go through the `type`
+/// command.
 fn insert_grammar_keys() -> Vec<KeyEvent> {
-    let mut keys = vec![
-        // Escape-class keys
-        KeyEvent::escape(),
-        KeyEvent::ctrl('c'),
-        KeyEvent::ctrl('['),
-        // Named special keys (bare, no command modifiers)
-        KeyEvent::new(Key::Tab, Modifiers::NONE),
-        KeyEvent::new(Key::Tab, Modifiers::SHIFT),
-        KeyEvent::new(Key::Enter, Modifiers::NONE),
-        KeyEvent::new(Key::Backspace, Modifiers::NONE),
-        KeyEvent::new(Key::Delete, Modifiers::NONE),
-        KeyEvent::new(Key::Insert, Modifiers::NONE),
-        // Arrow keys (bare)
-        KeyEvent::new(Key::Up, Modifiers::NONE),
-        KeyEvent::new(Key::Down, Modifiers::NONE),
-        KeyEvent::new(Key::Left, Modifiers::NONE),
-        KeyEvent::new(Key::Right, Modifiers::NONE),
-        // Navigation (bare)
-        KeyEvent::new(Key::Home, Modifiers::NONE),
-        KeyEvent::new(Key::End, Modifiers::NONE),
-        KeyEvent::new(Key::PageUp, Modifiers::NONE),
-        KeyEvent::new(Key::PageDown, Modifiers::NONE),
-        // Shift+arrow keys (word/page movement)
-        KeyEvent::new(Key::Left, Modifiers::SHIFT),
-        KeyEvent::new(Key::Right, Modifiers::SHIFT),
-        KeyEvent::new(Key::Up, Modifiers::SHIFT),
-        KeyEvent::new(Key::Down, Modifiers::SHIFT),
-        // Ctrl+Left / Ctrl+Right (word movement)
-        KeyEvent::new(Key::Left, Modifiers::CTRL),
-        KeyEvent::new(Key::Right, Modifiers::CTRL),
-    ];
-
-    // Ctrl+character keys (exact set from handle_insert_ctrl)
-    for c in [
-        'h', 'j', 'k', 'm', 'i', 't', 'd', 'w', 'u', 'o', 'a', 'v', 'r', 'e', 'y', 'g', 'x', 'n',
-        'p', '@',
-    ] {
-        keys.push(KeyEvent::ctrl(c));
-    }
-
-    keys
+    candidate_keys()
+        .into_iter()
+        .filter(|k| {
+            is_escape_class(k)
+                || is_ctrl_backslash(k)
+                || !matches!(Parser::insert_key(k), GrammarResult::Invalid)
+        })
+        .collect()
 }
 
-/// Build the list of command-line mode grammar keys (special keys only).
-///
-/// These are keys handled by `mode/command_line.rs::handle_key` that produce
-/// an action other than `Ignore`. Printable characters are excluded.
+/// The command-line keys `mode/command_line.rs::step` acts on, from the
+/// candidate keys. Printable characters are excluded.
 fn command_line_grammar_keys() -> Vec<KeyEvent> {
-    let mut keys = vec![
-        // Escape-class keys
-        KeyEvent::escape(),
-        KeyEvent::ctrl('c'),
-        KeyEvent::ctrl('['),
-        // Enter (commit)
-        KeyEvent::new(Key::Enter, Modifiers::NONE),
-        // Editing keys
-        KeyEvent::new(Key::Backspace, Modifiers::NONE),
-        KeyEvent::new(Key::Delete, Modifiers::NONE),
-        KeyEvent::new(Key::Tab, Modifiers::NONE),
-        KeyEvent::new(Key::Tab, Modifiers::SHIFT),
-        // Left/Right — bare, Ctrl, Shift (reject Alt/Meta)
-        KeyEvent::new(Key::Left, Modifiers::NONE),
-        KeyEvent::new(Key::Right, Modifiers::NONE),
-        KeyEvent::new(Key::Left, Modifiers::CTRL),
-        KeyEvent::new(Key::Right, Modifiers::CTRL),
-        KeyEvent::new(Key::Left, Modifiers::SHIFT),
-        KeyEvent::new(Key::Right, Modifiers::SHIFT),
-        // Home/End/Up/Down — bare or Shift only
-        KeyEvent::new(Key::Home, Modifiers::NONE),
-        KeyEvent::new(Key::End, Modifiers::NONE),
-        KeyEvent::new(Key::Up, Modifiers::NONE),
-        KeyEvent::new(Key::Down, Modifiers::NONE),
-        KeyEvent::new(Key::Home, Modifiers::SHIFT),
-        KeyEvent::new(Key::End, Modifiers::SHIFT),
-        KeyEvent::new(Key::Up, Modifiers::SHIFT),
-        KeyEvent::new(Key::Down, Modifiers::SHIFT),
-    ];
-
-    // Ctrl+character editing commands
-    for c in ['w', 'u', 'k', 'h', 'r', 'f'] {
-        keys.push(KeyEvent::ctrl(c));
-    }
-
-    keys
+    candidate_keys()
+        .into_iter()
+        .filter(|&k| {
+            !matches!(
+                command_line_step(k, false),
+                CommandLineStep::Key(CommandLineAction::Ignore)
+            )
+        })
+        .collect()
 }
 
 impl VimEngine {

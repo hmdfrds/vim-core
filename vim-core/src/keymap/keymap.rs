@@ -460,7 +460,7 @@ impl Keymap {
             Mode::OperatorPending(_) => CORE_KEYMAP.classify(event, MappingMode::Operator),
             // Select: shares Visual keymap tables per `:vmap` semantics.
             // SelectModeHandler handles everything before the core keymap is
-            // consulted; this path is used by would_handle_key and mapping expansion.
+            // consulted; this path is used by the key claims and mapping expansion.
             Mode::Select(_) => CORE_KEYMAP.classify(event, MappingMode::Visual),
             // Insert, Replace, CommandLine: chars handled by VimEngine directly
             Mode::Insert | Mode::Replace | Mode::VirtualReplace | Mode::CommandLine => {

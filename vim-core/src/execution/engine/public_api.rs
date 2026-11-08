@@ -1846,11 +1846,12 @@ impl VimEngine {
 
     // ─── Native Insert API ────────────────────────────────────────────
 
-    /// Whether the host handles insert-mode printable chars natively.
+    /// Whether the host types in Insert mode.
     ///
-    /// When `true`, `would_handle_key` returns `false` for printable
-    /// characters and Enter in insert mode (host passthrough path).
-    /// When `false` (default), the engine handles all insert-mode keys.
+    /// When `true`, [`claim_key`](Self::claim_key) leaves the keys that type
+    /// or move the caret in Insert mode to the host and claims Vim's own
+    /// Insert keys. When `false` (default), the engine handles all
+    /// insert-mode keys.
     #[inline]
     #[must_use]
     pub const fn native_insert(&self) -> bool {
