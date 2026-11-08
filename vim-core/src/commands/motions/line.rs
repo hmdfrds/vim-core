@@ -619,7 +619,7 @@ pub fn insert_up(ctx: &MotionContext<'_>) -> MotionResult {
     past_end_when_wanted(ctx, k(ctx))
 }
 
-fn past_end_when_wanted(ctx: &MotionContext<'_>, result: MotionResult) -> MotionResult {
+pub(super) fn past_end_when_wanted(ctx: &MotionContext<'_>, result: MotionResult) -> MotionResult {
     let MotionResult::Position(pos) = result else {
         return result;
     };

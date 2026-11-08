@@ -455,3 +455,14 @@ neovim_test!(insert, ww_full_list_wraps_both_ways, "abc\ndef", cursor(1, 0), ":s
 neovim_test!(insert, down_keeps_curswant_past_end, "abc\nx\nxyzw", cursor(0, 2), "apri<Down><Down>Z<Esc>");
 neovim_test!(insert, down_down_up_keeps_curswant, "ab\nabcd\nx", "Acd<Down><Down><Up>Z<Esc>");
 neovim_test!(insert, down_to_shorter_line_end, "abc\nxy", cursor(0, 2), "a<Down>Z<Esc>");
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// INSERT PAGE KEYS KEEP THE COLUMN
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// Expected from Vim with 'nostartofline', not recorded: edit.c ins_pagedown()
+// pages through move.c onepage(), which leaves the cursor on the curswant
+// when 'startofline' is off (options.txt 'startofline'), as Neovim's default.
+
+neovim_test!(insert, pagedown_keeps_column, "abcdef\nabcdef\nabcdef\nabcdef\nabcdef\nabcdef", cursor(0, 3), "i<PageDown>X<Esc>");
+neovim_test!(insert, pagedown_past_end_of_shorter_line, "abcdef\nab\nab\nab\nab\nab", "A<PageDown>X<Esc>");

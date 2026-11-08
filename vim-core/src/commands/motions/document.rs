@@ -291,3 +291,24 @@ fn goto_line_first_non_blank(text: &str, line: usize) -> MotionResult {
         MotionResult::Position(Offset::new(line_start_pos))
     }
 }
+
+/// Insert and Replace `<PageDown>`: the page of Ctrl-F, keeping the
+/// curswant as Vim's edit.c `ins_pagedown()` does with 'nostartofline'
+/// (move.c `onepage()`).
+pub fn insert_page_down(ctx: &MotionContext<'_>) -> MotionResult {
+    keep_curswant(ctx, ctrl_f(ctx))
+}
+
+/// Insert and Replace `<PageUp>`: the page of Ctrl-B, keeping the curswant
+/// (edit.c `ins_pageup()`).
+pub fn insert_page_up(ctx: &MotionContext<'_>) -> MotionResult {
+    keep_curswant(ctx, ctrl_b(ctx))
+}
+
+fn keep_curswant(ctx: &MotionContext<'_>, result: MotionResult) -> MotionResult {
+    let MotionResult::Position(pos) = result else {
+        return result;
+    };
+    let line = line_of(ctx.text, pos.get());
+    super::line::past_end_when_wanted(ctx, super::line::position_at_column(ctx, line))
+}

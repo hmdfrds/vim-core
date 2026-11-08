@@ -294,6 +294,8 @@ fn dispatch_insert_key_motion(motion: Motion, ctx: &MotionContext<'_>) -> Motion
         Motion::Right => char::insert_right(ctx),
         Motion::Up => line::insert_up(ctx),
         Motion::Down => line::insert_down(ctx),
+        Motion::ScrollFullDown => document::insert_page_down(ctx),
+        Motion::ScrollFullUp => document::insert_page_up(ctx),
         _ => dispatch_motion(motion, ctx),
     }
 }
