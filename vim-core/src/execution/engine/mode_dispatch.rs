@@ -41,7 +41,17 @@ impl VimEngine {
         match action {
             ModeAction::Pipeline(result) => self.process_pipeline_result(result, mode, key, ctx),
             ModeAction::InsertExit => {
-                self.handle_insert_exit(ctx.cursor_offset().get(), ctx.doc().text())
+                let cursor = ctx.cursor_offset().get();
+                let text = ctx.doc().text();
+                match self.expand_abbreviation_on_esc(mode, key, text, cursor) {
+                    Some((mut effects, expanded, cursor)) => {
+                        let mut response = self.handle_insert_exit(cursor, &expanded);
+                        effects.extend(std::mem::take(&mut response.effects));
+                        response.effects = effects.into_inner();
+                        response
+                    }
+                    None => self.handle_insert_exit(cursor, text),
+                }
             }
             ModeAction::InsertCommand {
                 command,
@@ -1593,10 +1603,22 @@ impl VimEngine {
         // accumulated_text already includes the trigger char at the end.
         // Compute text_before = everything before the trigger char.
         let text_before = acc.get(..acc.len().checked_sub(trigger_char.len_utf8())?)?;
+        self.abbreviation_before(*trigger_char, text_before, text, cursor)
+    }
+
+    /// The abbreviation that ends `text_before`, the text typed in this
+    /// insert, when `trigger` follows it at `cursor`.
+    fn abbreviation_before(
+        &self,
+        trigger: char,
+        text_before: &str,
+        text: &str,
+        cursor: usize,
+    ) -> Option<(usize, crate::VimString)> {
         let wcs = self.options.word_char_set().clone();
         let is_keyword = |c: char| wcs.contains(c);
         let (delete_count, replacement) = self.abbrev_table.try_expand(
-            *trigger_char,
+            trigger,
             text_before,
             crate::primitives::AbbrevMode::Insert,
             &is_keyword,
@@ -1608,6 +1630,48 @@ impl VimEngine {
         let word_start = cursor.checked_sub(delete_count)?;
         let trigger_word = text_before.get(text_before.len().checked_sub(delete_count)?..)?;
         (text.get(word_start..cursor) == Some(trigger_word)).then_some((delete_count, replacement))
+    }
+
+    /// Expand an abbreviation before leaving Insert with Esc, as Vim edit.c
+    /// does with `echeck_abbr(ESC + ABBR_OFF)`; Ctrl-C does not. Returns the
+    /// expansion effects and the text and cursor after them.
+    fn expand_abbreviation_on_esc(
+        &mut self,
+        mode: Mode,
+        key: crate::keymap::KeyEvent,
+        text: &str,
+        cursor: usize,
+    ) -> Option<(Effects, String, usize)> {
+        if mode != Mode::Insert
+            || key == crate::keymap::KeyEvent::ctrl('c')
+            || self.abbrev_table.is_empty()
+            || self.state.multi_cursor().is_active()
+            || self.state.insert_state().is_some_and(InsertState::pasting)
+        {
+            return None;
+        }
+        let acc = self.state.insert_state()?.accumulated_text();
+        let (delete_count, replacement) = self.abbreviation_before('\x1b', acc, text, cursor)?;
+        let word_start = cursor - delete_count;
+        let new_cursor = word_start + replacement.len();
+        let mut expanded = String::with_capacity(text.len() + replacement.len());
+        expanded.push_str(&text[..word_start]);
+        expanded.push_str(&replacement);
+        expanded.push_str(&text[cursor..]);
+        let mut effects = Effects::new();
+        effects.push(Effect::Replace {
+            range: crate::primitives::Range::new(Offset::new(word_start), Offset::new(cursor)),
+            text: replacement.clone(),
+        });
+        effects.push(Effect::SetCursor {
+            offset: Offset::new(new_cursor),
+        });
+        if let Some(is) = self.state.insert_state_mut() {
+            is.truncate_tail_bytes(delete_count);
+            is.push_str(&replacement);
+            is.clear_mark_dot_override();
+        }
+        Some((effects, expanded, new_cursor))
     }
 
     /// Format an abbreviation expansion and its trigger character as typed

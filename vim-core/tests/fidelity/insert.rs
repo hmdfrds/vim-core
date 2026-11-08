@@ -507,3 +507,18 @@ neovim_test!(insert, arrow_right_ctrl_u_keeps_old_start, "abc", "Afoo<Left><Left
 neovim_test!(insert, arrow_right_ctrl_u_twice, "abc", "Afoo<Left><Left><Right>X<C-u><C-u>Y<Esc>");
 neovim_test!(insert, arrow_right_ctrl_u_no_bs_start, "abc\nabc", ":set bs=indent,eol<CR>Ade<Left>X<C-u>Y<Esc>");
 neovim_test!(insert, arrow_left_after_kept_start, "  abc", "Afoo<Left>X<Left><Left>Z<C-u>Y<Esc>");
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ABBREVIATION ON ESC
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// Expected from Vim, not recorded: edit.c edit() calls echeck_abbr(ESC +
+// ABBR_OFF) before ins_esc(); map.c check_abbr() stuffs backspaces, the
+// expansion and the Esc, so "." and the count repeat the expansion. After an
+// arrow key echeck_abbr() returns FALSE.
+
+neovim_test!(insert, abbrev_expands_on_esc, "", ":iab foo bar<CR>ifoo<Esc>");
+neovim_test!(insert, abbrev_on_esc_dot_repeats_expansion, "x\ny", ":iab foo barbaz<CR>Afoo<Esc>j.");
+neovim_test!(insert, abbrev_on_esc_with_count, "", ":iab foo bar<CR>3ifoo<Esc>");
+neovim_test!(insert, abbrev_on_esc_not_after_arrow, "", ":iab foo bar<CR>ifoo<Left><Esc>");
+neovim_test!(insert, abbrev_on_esc_undone_with_insert, "", ":iab foo bar<CR>ifoo<Esc>u");
