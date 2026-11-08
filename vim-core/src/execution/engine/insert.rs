@@ -334,8 +334,10 @@ pub(super) fn precompute_insert(
         Command::Insert(InsertKind::DeleteToStart) if !is_replace => {
             let is = state.insert_state();
             let rules = crate::commands::insert::delete::LineErase {
-                insert_start: is.and_then(crate::state::InsertState::entry_offset).map(|o| o.get()),
-                arrow_used: is.is_some_and(crate::state::InsertState::arrow_used),
+                insert_start: is
+                    .and_then(crate::state::InsertState::erase_start)
+                    .map(crate::primitives::Offset::get),
+                arrow_used: is.is_some_and(crate::state::InsertState::arrow_pending),
                 autoindent,
                 at_start: crate::commands::insert::delete::AtInsertStart::from_options(
                     options.backspace_start(),

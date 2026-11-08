@@ -542,6 +542,7 @@ impl VimEngine {
                 // Arrow keys in INSERT break the repeat block (Neovim's start_arrow).
                 // Reset accumulated_text so dot-repeat only replays text typed AFTER
                 // the arrow, and set arrow_used so insert exit knows marks were split.
+                self.finish_record_at_arrow();
                 if let Some(is) = self.state.insert_state_mut() {
                     is.reset_accumulated_text();
                     is.set_arrow_used();
@@ -679,6 +680,26 @@ impl VimEngine {
             ctx.providers().indent,
             &self.options,
         );
+        if let Command::Insert(kind) = &command {
+            if kind.is_mutating() {
+                Self::restart_record_after_arrow(
+                    &mut self.state,
+                    &mut self.parser,
+                    insert_mode,
+                    text,
+                    cursor,
+                );
+            }
+        }
+        if let crate::dispatch::InsertPrecomputed::LineErase { start } = precomputed {
+            if start < cursor
+                && start >= crate::commands::helpers::line_start_for_offset(text, cursor)
+            {
+                if let Some(is) = self.state.insert_state_mut() {
+                    is.lower_erase_floor(Offset::new(start));
+                }
+            }
+        }
         // 2. Read entry_offset BEFORE mutations (read-only)
         let entry_offset = self
             .state
@@ -1492,6 +1513,57 @@ impl VimEngine {
             ));
         }
         Some(out)
+    }
+
+    /// An arrow key ends the change: Vim edit.c `start_arrow()` stops the
+    /// insert, so `.` and Ctrl-A get what was typed before it, unless an
+    /// arrow already did since the last change.
+    fn finish_record_at_arrow(&mut self) {
+        let Some(is) = self
+            .state
+            .insert_state()
+            .filter(|is| !is.arrow_pending() && arrow_restarts_record(is, &self.state))
+        else {
+            return;
+        };
+        let text = crate::VimString::from(is.accumulated_text());
+        let entry_type = is.entry_type();
+        let indent_lens = is.newline_indent_lens().to_vec();
+        self.state.store_last_inserted_text(&text);
+        self.state.store_last_insert_entry_type(entry_type);
+        self.state.store_last_insert_indent_lens(&indent_lens);
+        if let Some(is) = self.state.insert_state_mut() {
+            is.set_arrow_pending();
+        }
+    }
+
+    /// The first change after an arrow key starts a new insert at the cursor
+    /// that `.` repeats as `1i` (Vim edit.c `stop_arrow()`).
+    fn restart_record_after_arrow(
+        state: &mut crate::state::VimState,
+        parser: &mut crate::grammar::Parser,
+        insert_mode: InsertMode,
+        text: &str,
+        cursor: usize,
+    ) {
+        let Some(is) = state
+            .insert_state_mut()
+            .filter(|is| insert_mode == InsertMode::Insert && is.arrow_pending())
+        else {
+            return;
+        };
+        // stop_arrow() compares columns only.
+        let col = |o: usize| o - crate::commands::helpers::line_start_for_offset(text, o);
+        let keep_floor = is.had_text_mutation()
+            && is
+                .erase_start()
+                .is_some_and(|s| col(cursor) > col(s.get().min(text.len())));
+        is.restart_after_arrow(Offset::new(cursor), keep_floor);
+        parser.set_last_command(Command::InsertEntry {
+            count: std::num::NonZeroU32::MIN,
+            entry_type: crate::primitives::InsertEntryType::BeforeCursor,
+            register: None,
+        });
     }
 
     /// The abbreviation that typing `command` expands, as the number of
@@ -3118,6 +3190,14 @@ fn cursor_shares_line(text: &str, cursor: usize, others: impl Iterator<Item = us
     others
         .filter(|&head| head != cursor)
         .any(|head| (start..=end).contains(&head))
+}
+
+/// Whether an arrow key restarts the `.` record here: not for a block
+/// insert, several cursors or Replace mode, which keep their own record.
+fn arrow_restarts_record(is: &InsertState, state: &crate::state::VimState) -> bool {
+    is.block_insert().is_none()
+        && !state.multi_cursor().is_active()
+        && is.entry_type() != crate::primitives::InsertEntryType::ReplaceMode
 }
 
 /// Correct the auto-emitted `SetStickyColumn` when text mutations made the

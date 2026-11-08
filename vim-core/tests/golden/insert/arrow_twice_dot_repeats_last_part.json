@@ -1,0 +1,28 @@
+{
+  "nvim_version": "vim-9.1-source",
+  "generated_at": "0",
+  "input": {
+    "text": "abc\nabc",
+    "cursor": [
+      0,
+      0
+    ],
+    "mode": "Normal",
+    "keys": "ifoo<Left><Left>XY<Left>Z<Esc>j."
+  },
+  "expected": {
+    "text": "fXZYooabc\nabZc",
+    "cursor_offset": 12,
+    "cursor_line": 1,
+    "cursor_col": 2,
+    "mode": "Normal",
+    "registers": {},
+    "window": {
+      "topline": 1,
+      "botline": 2,
+      "height": 22,
+      "width": 80
+    },
+    "curswant": 2
+  }
+}

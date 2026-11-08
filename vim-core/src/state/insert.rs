@@ -176,6 +176,14 @@ pub struct InsertState {
     /// typed, Neovim's `ins_esc` skips `stop_insert` so the `[`/`]`
     /// marks from the one-shot command are preserved.
     arrow_used: bool,
+    /// An arrow key ended the change and no change followed yet (Vim's
+    /// `arrow_used` in edit.c, which `<C-o>` above does not reset). The
+    /// next change restarts the record as `i`.
+    arrow_pending: bool,
+    /// Where Ctrl-U stops once an arrow key moved right after a change
+    /// (Vim's `Insstart_orig` with `update_Insstart_orig` off); `None`
+    /// means the insert start.
+    erase_floor: Option<Offset>,
     /// Bracketed paste mode — suppresses mappings, abbreviations, and auto-indent.
     pasting: bool,
     /// Saved indent from `^^D` (OutdentTemporary).
@@ -224,6 +232,8 @@ impl InsertState {
             min_change_start: None,
             mark_dot_override_pos: None,
             arrow_used: false,
+            arrow_pending: false,
+            erase_floor: None,
             pasting: false,
             saved_indent: None,
             insert_start: None,
@@ -420,6 +430,8 @@ impl InsertState {
         self.min_change_start = None;
         self.mark_dot_override_pos = None;
         self.arrow_used = false;
+        self.arrow_pending = false;
+        self.erase_floor = None;
         self.saved_indent = None;
     }
 
@@ -503,6 +515,52 @@ impl InsertState {
     #[must_use]
     pub const fn arrow_used(&self) -> bool {
         self.arrow_used
+    }
+
+    /// Mark that an arrow key ended the change (Vim edit.c `start_arrow()`).
+    #[inline]
+    pub const fn set_arrow_pending(&mut self) {
+        self.arrow_pending = true;
+    }
+
+    /// Whether an arrow key ended the change and no change followed yet.
+    #[inline]
+    #[must_use]
+    pub const fn arrow_pending(&self) -> bool {
+        self.arrow_pending
+    }
+
+    /// Start a new insert at `cursor` for the change after an arrow key, as
+    /// Vim edit.c `stop_arrow()` does: the insert start moves there and the
+    /// insert counts as `i`.
+    /// With `keep_floor`, Ctrl-U keeps stopping at the old start (Vim
+    /// keeps `Insstart_orig` when the cursor moved right after a change).
+    #[inline]
+    pub const fn restart_after_arrow(&mut self, cursor: Offset, keep_floor: bool) {
+        if keep_floor && self.erase_floor.is_none() {
+            self.erase_floor = self.entry_offset;
+        }
+        self.arrow_pending = false;
+        self.entry_offset = Some(cursor);
+        self.entry_type = InsertEntryType::BeforeCursor;
+    }
+
+    /// Where Ctrl-U stops first: Vim's `Insstart_orig`.
+    #[inline]
+    #[must_use]
+    pub fn erase_start(&self) -> Option<Offset> {
+        self.erase_floor.or(self.entry_offset)
+    }
+
+    /// Lower the kept start to `offset` after a deletion before it (Vim
+    /// edit.c `ins_bs()`).
+    #[inline]
+    pub const fn lower_erase_floor(&mut self, offset: Offset) {
+        if let Some(floor) = self.erase_floor {
+            if offset.get() < floor.get() {
+                self.erase_floor = Some(offset);
+            }
+        }
     }
 
     /// The insert start used by formatting, if recorded.

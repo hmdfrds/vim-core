@@ -484,3 +484,26 @@ neovim_test!(insert, ctrl_u_at_insert_start_keeps_indent, "    foo", "A<C-u>X<Es
 neovim_test!(insert, ctrl_u_no_bs_start_stays, "    foo", ":set bs=indent,eol<CR>Abar<C-u><C-u>X<Esc>");
 neovim_test!(insert, ctrl_u_after_enter_keeps_indent, "    foo", "Abar<CR>baz<C-u>X<Esc>");
 neovim_test!(insert, ctrl_u_nostop_to_indent, "    foo", ":set bs=indent,eol,nostop<CR>Abar<C-u>X<Esc>");
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ARROW KEYS SPLIT THE INSERT
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// Expected from Vim, not recorded: edit.c start_arrow() ends the insert, so
+// "." repeats what was typed before the arrow; the next change runs
+// stop_arrow(), which starts a new insert at the cursor that "." repeats as
+// "1i". ins_esc() after an arrow with no change skips the count. Ctrl-U stops
+// at Insstart_orig, which stays put once the cursor moved right after a change
+// (stop_arrow() clears update_Insstart_orig).
+
+neovim_test!(insert, arrow_dot_repeats_text_before_arrow, "abc\nabc", "ifoo<Left><Esc>j.");
+neovim_test!(insert, arrow_dot_repeats_text_after_arrow, "abc\nabc", "Afoo<Left>X<Esc>j.");
+neovim_test!(insert, arrow_esc_skips_count, "abc\nabc", "3ifoo<Left><Esc>j.");
+neovim_test!(insert, arrow_count_repeats_text_after_arrow, "abc\nabc", "3Ade<Left>X<Esc>j.");
+neovim_test!(insert, arrow_after_o_dot_inserts, "abc\ndef\nghi", "oxy<Left>Z<Esc>jj.");
+neovim_test!(insert, arrow_twice_dot_repeats_last_part, "abc\nabc", "ifoo<Left><Left>XY<Left>Z<Esc>j.");
+neovim_test!(insert, arrow_left_ctrl_u_stops_at_new_start, "abc", "Ade<Left><Left><Left><Left>X<C-u>Y<Esc>");
+neovim_test!(insert, arrow_right_ctrl_u_keeps_old_start, "abc", "Afoo<Left><Left><Right>X<C-u>Y<Esc>");
+neovim_test!(insert, arrow_right_ctrl_u_twice, "abc", "Afoo<Left><Left><Right>X<C-u><C-u>Y<Esc>");
+neovim_test!(insert, arrow_right_ctrl_u_no_bs_start, "abc\nabc", ":set bs=indent,eol<CR>Ade<Left>X<C-u>Y<Esc>");
+neovim_test!(insert, arrow_left_after_kept_start, "  abc", "Afoo<Left>X<Left><Left>Z<C-u>Y<Esc>");
