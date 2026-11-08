@@ -1614,10 +1614,9 @@ fn set_reset(arg: &str, name: &str, end: usize) -> (SetAssignment, usize) {
 ///
 /// Syntax:
 /// - `:sethandler <C-A> n:vim i:ide` — key + mode:handler assignments
-/// - `:sethandler n:vim i:ide` — no key, global default
 ///
-/// The first token is treated as a key if it starts with `<`.
-/// Remaining tokens are `mode-chars:handler` pairs.
+/// The first token is the key, in `<...>` notation; a line without one is
+/// an error. Remaining tokens are `mode-chars:handler` pairs.
 fn parse_sethandler(args: &str) -> Result<ExCommand, VimError> {
     let trimmed = args.trim();
     if trimmed.is_empty() {
@@ -1627,17 +1626,17 @@ fn parse_sethandler(args: &str) -> Result<ExCommand, VimError> {
     let mut tokens = trimmed.split_whitespace();
     let first = tokens.next().unwrap_or("");
 
-    // If the first token starts with '<', it's a key notation
-    let (key, assignments_iter): (Option<VimString>, Box<dyn Iterator<Item = &str> + '_>) =
-        if first.starts_with('<') {
-            (Some(VimString::from(first)), Box::new(tokens))
-        } else {
-            // No key — first token is a mode:handler assignment
-            (None, Box::new(std::iter::once(first).chain(tokens)))
-        };
+    // The first token is the key. Without one the command used to set
+    // nothing and say nothing.
+    if !first.starts_with('<') {
+        return Err(VimError::InvalidArgument(VimString::from(format!(
+            "sethandler needs a key first, as in <C-a> {first}"
+        ))));
+    }
+    let key = Some(VimString::from(first));
 
     let mut assignments = Vec::new();
-    for token in assignments_iter {
+    for token in tokens {
         // Each token is "mode-chars:handler" (e.g., "n:vim", "n-v:ide", "a:host")
         let Some((mode_part, handler_part)) = token.split_once(':') else {
             return Err(VimError::InvalidArgument(VimString::from(format!(

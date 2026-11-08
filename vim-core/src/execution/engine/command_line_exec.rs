@@ -675,9 +675,6 @@ impl VimEngine {
             }
             self.key_interest_dirty = true;
         }
-        // No key specified — global default. The HandlerMap defaults to Vim
-        // for unset keys. A future enhancement could add a default handler
-        // field for the no-key case.
     }
 }
 

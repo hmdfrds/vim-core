@@ -2256,7 +2256,11 @@ pub(crate) fn execute_sethandler(
             })?;
             Some(ke)
         }
-        None => None,
+        None => {
+            return Err(VimError::InvalidArgument(VimString::from(
+                "sethandler needs a key",
+            )));
+        }
     };
 
     let mut handler_changes = SmallVec::new();

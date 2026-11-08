@@ -2632,13 +2632,11 @@ mod tests {
     }
 
     #[test]
-    fn source_config_sethandler_no_key_is_noop() {
+    fn source_config_sethandler_without_a_key_is_an_error() {
         let mut engine = VimEngine::new();
-        // No key specified — global default, currently a no-op
-        let config = "sethandler n:vim\n";
-        engine.source_config_str(config);
+        let response = engine.source_config_str("sethandler i:vim\n");
 
-        // Should not error, handler map stays empty
+        assert_eq!(errors(&response).len(), 1);
         assert!(engine.handler_map().is_empty());
     }
 
