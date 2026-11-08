@@ -212,6 +212,43 @@ pub fn plan_typed_format(
     })
 }
 
+/// Whether typing `c` at `cursor` in `text` would break the line.
+///
+/// Runs the same gate and loop as [`plan_typed_format`]. `text` is the
+/// buffer before the character goes in, `replace_mode` is Replace mode and
+/// `start` the insert start of the cursor.
+#[must_use]
+pub fn would_format(
+    text: &str,
+    cursor: usize,
+    c: char,
+    replace_mode: bool,
+    policy: &FormatPolicy<'_>,
+    start: Option<InsertStart>,
+) -> bool {
+    if !policy.is_active() || is_blank(c) || c == '\n' || !text.is_char_boundary(cursor) {
+        return false;
+    }
+    let ls = line_start_for_offset(text, cursor);
+    let rest = text.get(cursor..).unwrap_or_default();
+    let le = rest.find('\n').map_or(text.len(), |n| cursor + n);
+    if replace_mode && cursor < le {
+        return false;
+    }
+    let mut line = String::with_capacity(le - ls + c.len_utf8());
+    line.push_str(text.get(ls..cursor).unwrap_or_default());
+    line.push(c);
+    line.push_str(text.get(cursor..le).unwrap_or_default());
+    let at = cursor - ls;
+    let run = TypedRun {
+        range: at..at + c.len_utf8(),
+        line: line_of(text, cursor),
+        overwritten: 0,
+    };
+    let mut start = start;
+    plan_typed_format(&line, &run, policy, start.as_mut()).is_some()
+}
+
 /// The insert start for a cursor at `cursor` in `text`.
 ///
 /// `text` is the buffer before the insert changes anything. `blank_vcol`

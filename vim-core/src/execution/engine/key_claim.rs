@@ -8,6 +8,7 @@
 //! take every key for now.
 
 use super::VimEngine;
+use crate::commands::insert::wrap;
 use crate::grammar::{Command, GrammarResult, InputState, InsertKind, Parser};
 use crate::keymap::{
     is_ctrl_backslash, is_escape_class, is_vim_insert_key, Handler, Key, KeyClaim, KeyClass,
@@ -32,8 +33,9 @@ impl VimEngine {
     /// is active. A key that types text and starts an Insert mapping is
     /// `Prefix`. Replace and Virtual Replace claim every key they act on.
     ///
-    /// Without the document, an abbreviation the key would complete is not
-    /// seen; [`claim_key_at`](Self::claim_key_at) sees it.
+    /// Without the document, an abbreviation or `'textwidth'` break the key
+    /// would cause is not seen; [`claim_key_at`](Self::claim_key_at) sees
+    /// both.
     #[must_use]
     pub fn claim_key(&self, key: KeyEvent) -> KeyClaim {
         self.claim(key, None)
@@ -41,7 +43,8 @@ impl VimEngine {
 
     /// [`claim_key`](Self::claim_key) for a host that types, with the
     /// document `text` and the `cursor` the key would type at: a key the
-    /// host would type goes to the engine when it completes an abbreviation.
+    /// host would type goes to the engine when it completes an abbreviation
+    /// or when `'textwidth'` formatting would break the line.
     #[must_use]
     pub fn claim_key_at(&self, key: KeyEvent, text: &str, cursor: usize) -> KeyClaim {
         self.claim(key, Some((text, cursor)))
@@ -87,6 +90,29 @@ impl VimEngine {
     #[must_use]
     pub fn holds_keys(&self) -> bool {
         self.key_hold().is_some()
+    }
+
+    /// Whether typing `key` at `cursor` in `text` would make `'textwidth'`
+    /// formatting break the line, by `'formatoptions'` and the comment
+    /// leader as when the engine types it.
+    #[must_use]
+    pub fn would_format(&self, key: KeyEvent, text: &str, cursor: usize) -> bool {
+        let mode = self.state.mode();
+        if !matches!(mode, Mode::Insert | Mode::Replace) {
+            return false;
+        }
+        let Some(c) = typed_char(&key).filter(|&c| c != '\n') else {
+            return false;
+        };
+        if self.state.insert_state().is_some_and(InsertState::pasting) {
+            return false;
+        }
+        let policy = wrap::FormatPolicy::from_options(&self.resolved_options);
+        let start = self
+            .state
+            .insert_state()
+            .and_then(InsertState::insert_start);
+        wrap::would_format(text, cursor, c, mode == Mode::Replace, &policy, start)
     }
 
     fn claim(&self, key: KeyEvent, doc: Option<(&str, usize)>) -> KeyClaim {
@@ -138,7 +164,9 @@ impl VimEngine {
             return engine_if(mapped);
         }
         if let Some((text, cursor)) = doc {
-            if self.completes_abbreviation(&key, text, cursor) {
+            if self.completes_abbreviation(&key, text, cursor)
+                || self.would_format(key, text, cursor)
+            {
                 return KeyClaim::Engine;
             }
         }

@@ -574,6 +574,14 @@ impl<H: VimHost> VimSession<H> {
             .claim_key_at(key, self.host.text(), self.host.cursor_offset())
     }
 
+    /// Whether typing `key` at the host cursor would make `'textwidth'`
+    /// formatting break the line: see [`VimEngine::would_format`].
+    #[must_use]
+    pub fn would_format(&self, key: KeyEvent) -> bool {
+        self.engine
+            .would_format(key, self.host.text(), self.host.cursor_offset())
+    }
+
     /// Why the engine holds every key now: see [`VimEngine::key_hold`].
     #[inline]
     #[must_use]

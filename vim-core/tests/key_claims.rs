@@ -103,6 +103,36 @@ fn session_after(mut session: HostSession, keys: &str) -> HostSession {
     session
 }
 
+/// Vim textformat.c `internal_format()`: a non-blank typed past
+/// 'textwidth' breaks the line, a blank does not.
+#[test]
+fn would_format_past_textwidth() {
+    let session = session("aaaa bbbbb", "set tw=10 fo=t", "A");
+    assert!(session.would_format(KeyEvent::char('c')));
+    assert!(!session.would_format(KeyEvent::char(' ')));
+    assert_eq!(session.claim_key(KeyEvent::char('c')), KeyClaim::Engine);
+    assert_eq!(session.claim_key(KeyEvent::char(' ')), KeyClaim::Host);
+    let short = session_with_text("aaaa", "set tw=10 fo=t");
+    assert!(!short.would_format(KeyEvent::char('c')));
+    assert_eq!(short.claim_key(KeyEvent::char('c')), KeyClaim::Host);
+    let off = session_with_text("aaaa bbbbb", "set tw=0");
+    assert!(!off.would_format(KeyEvent::char('c')));
+}
+
+/// Vim edit.c `insertchar()`: Replace mode formats only a character that
+/// goes past the end of the line, not one that overwrites.
+#[test]
+fn replace_formats_only_past_the_end() {
+    let overwrite = session("aaaa bbbbbbb", "set tw=10 fo=t", "$R");
+    assert!(!overwrite.would_format(KeyEvent::char('c')));
+    let append = session_after(overwrite, "x");
+    assert!(append.would_format(KeyEvent::char('c')));
+}
+
+fn session_with_text(text: &str, config: &str) -> HostSession {
+    session(text, config, "A")
+}
+
 /// Vim edit.c `echeck_abbr()`: a non-keyword character after an
 /// abbreviation typed in this insert expands it.
 #[test]
