@@ -339,9 +339,8 @@ fn both_ways(text: &str, cursor: usize, steps: &[Step<'_>]) -> (HostSession, Hos
     (e, s)
 }
 
-/// `.` after `<C-w>` in a host-typed session repeats the net text; Vim
-/// puts the `<C-w>` itself in the redo buffer (edit.c `ins_bs()`), with the
-/// same result.
+/// `.` after `<C-w>` types the `<C-w>` again, which Vim puts in the redo
+/// buffer (edit.c `ins_bs()`), host-typed or not.
 #[test]
 fn ctrl_w_then_typing_repeats_like_vim() {
     use Step::*;
@@ -357,9 +356,8 @@ fn ctrl_w_then_typing_repeats_like_vim() {
             Engine("j."),
         ],
     );
-    // The engine-typed path keeps the deleted "qux" in its repeat text.
     assert_eq!(s.text(), "\tfoo baz x\n\tbar baz x\n");
-    assert_eq!(e.text(), "\tfoo baz x\n\tbar baz quxx\n");
+    assert_eq!(e.text(), s.text());
 }
 
 #[test]
@@ -439,4 +437,29 @@ fn completion_first_then_engine_typing() {
     keys(&mut s, "d");
     esc(&mut s);
     assert_eq!(last_inserted(&s), "abcd");
+}
+
+/// A host caret move ends the `.` record as an engine arrow key does (edit.c
+/// `start_arrow()`): `<Esc>` right after it skips the count and keeps the
+/// text typed before it, and text typed after it is what `.` and the count
+/// repeat (`stop_arrow()`).
+#[test]
+fn a_host_caret_move_ends_the_record_as_an_arrow_does() {
+    for (start, typed, after, want, inserted) in [
+        ("3i", "foo", "", "fooabc\nafoofoofoobc", "foo"),
+        ("A", "foo", "X", "abcfoXo\nabXc", "X"),
+        ("3A", "de", "X", "abcdXXXe\nabXc", "X"),
+    ] {
+        let mut s = session("abc\nabc");
+        keys(&mut s, start);
+        host_type(&mut s, typed);
+        let at = s.cursor_offset() - 1;
+        s.set_cursor_offset(at);
+        host_caret(&mut s, at, left());
+        host_type(&mut s, after);
+        esc(&mut s);
+        assert_eq!(last_inserted(&s), inserted, "{start}{typed}<Left>{after}");
+        keys(&mut s, "j.");
+        assert_eq!(s.text(), want, "{start}{typed}<Left>{after}");
+    }
 }
