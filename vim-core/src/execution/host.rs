@@ -333,12 +333,19 @@ pub enum HostRequest {
         /// Force quit.
         force: bool,
     },
-    /// Write and quit as one host transaction.
+    /// Write and quit as one host transaction: `:wq`, `:x[it]` or `ZZ`.
     WriteQuit {
         /// Correlation metadata.
         meta: HostRequestMeta,
         /// Force write/quit.
         force: bool,
+        /// Whether to write before quitting: always for `:wq`; for `:x` and
+        /// `ZZ` only when the buffer changed since its last save point
+        /// ([`UndoTree::mark_save`](crate::state::UndoTree::mark_save)), or
+        /// since the start when nothing was saved. The engine marks no save
+        /// itself: the host marks each write it makes. A host that tracks
+        /// its own modified state may also write when that says modified.
+        write: bool,
     },
     /// Edit/open file in host.
     EditFile {

@@ -346,9 +346,13 @@ pub(crate) fn execute_ex_command<D: Document>(
             meta: sequencer.next_meta(),
             force: *force,
         }),
-        ExCommand::WriteQuit { force } => host_only(HostRequest::WriteQuit {
+        ExCommand::WriteQuit {
+            force,
+            changed_only,
+        } => host_only(HostRequest::WriteQuit {
             meta: sequencer.next_meta(),
             force: *force,
+            write: !changed_only || ctx.state.undo_tree().is_changed(),
         }),
         ExCommand::Edit { path, force } => host_only(HostRequest::EditFile {
             meta: sequencer.next_meta(),

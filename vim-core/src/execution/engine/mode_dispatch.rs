@@ -2185,9 +2185,11 @@ impl VimEngine {
             match prefix_cmd {
                 PrefixCommand::WriteQuit => {
                     let mut response = Response::pending_response();
+                    // `ZZ` is `:x` (normal.c `nv_Zet()`).
                     response.host_requests.push(HostRequest::WriteQuit {
                         meta: self.host.sequencer.next_meta(),
                         force: false,
+                        write: self.state.undo_tree().is_changed(),
                     });
                     return Some(response);
                 }
