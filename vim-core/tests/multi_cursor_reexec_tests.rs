@@ -1612,3 +1612,37 @@ fn autoindent_esc_after_enter_drops_each_cursors_own_indent() {
     assert_matches_single_runs("    a\n\tb", &[5, 8], "a<CR><Esc>");
     assert_matches_single_runs("    a\n    b", &[5, 11], "a<CR><BS><Esc>");
 }
+
+/// Replace mode overwrites one character under each cursor, whatever its
+/// byte length, and Esc moves every cursor back one character.
+#[test]
+fn replace_overwrites_each_cursors_own_characters() {
+    let mut session = session_with_cursors("日本語\nabc", &[0, 10]);
+    feed(&mut session, "Rxy<Esc>");
+    assert_eq!(session.text(), "xy語\nxyc");
+    let heads: Vec<usize> = session.cursor_positions().iter().map(|p| p.2).collect();
+    assert_eq!(heads, [1, 7]);
+}
+
+/// Replace mode types at every cursor also when the primary cursor is not
+/// the first one, and Backspace puts back each cursor's own characters.
+#[test]
+fn replace_with_the_primary_cursor_below_another() {
+    let mut session = session_with_cursors("abcdef\nabcdef\nabcdef\n", &[7, 0, 14]);
+    feed(&mut session, "Rxy<Esc>");
+    assert_eq!(session.text(), "xycdef\nxycdef\nxycdef\n");
+    let heads: Vec<usize> = session.cursor_positions().iter().map(|p| p.2).collect();
+    assert_eq!(heads, [1, 8, 15]);
+
+    let mut session = session_with_cursors("abcdef\nabcdef\nabcdef\n", &[7, 0, 14]);
+    feed(&mut session, "Rxy<BS><Esc>");
+    assert_eq!(session.text(), "xbcdef\nxbcdef\nxbcdef\n");
+
+    let mut session = session_with_cursors("abcdef\nabcdef\nabcdef\n", &[14, 7, 0]);
+    feed(&mut session, "Rxyz<BS><BS><Esc>");
+    assert_eq!(session.text(), "xbcdef\nxbcdef\nxbcdef\n");
+
+    let mut session = session_with_cursors("日本語\nabc\nxyz", &[11, 0, 15]);
+    feed(&mut session, "Rqr<BS><Esc>");
+    assert_eq!(session.text(), "q本語\naqc\nxqz");
+}

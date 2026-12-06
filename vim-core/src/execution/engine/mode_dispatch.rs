@@ -2098,6 +2098,11 @@ impl VimEngine {
         );
         if let Some(heads) = secondary_heads {
             move_other_cursors(&mut self.state, &heads);
+            // The primary cursor goes where the exit put the host cursor,
+            // as the other cursors went where theirs would.
+            if let Some(end) = Self::last_cursor_in_effects(&response.effects) {
+                move_primary_cursor(&mut self.state, end);
+            }
         }
         // Neovim's stop_insert() unconditionally sets b_op_end = *end_insert_pos.
         // For Replace mode and non-block Insert, override mark `]` with
@@ -3377,6 +3382,25 @@ fn end_on_primary(effects: &mut SmallVec<[Effect; 4]>, end: Option<usize>) {
             effects.push(Effect::SetCursor { offset: end });
         }
     }
+}
+
+/// Move the primary cursor to `to`, as an insert cursor.
+fn move_primary_cursor(state: &mut crate::state::VimState, to: Offset) {
+    let selections = state.multi_cursor().selections();
+    let primary = selections.primary_index();
+    let ranges = selections
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            if i == primary {
+                crate::primitives::SelectionRange::insert_cursor(to)
+            } else {
+                *s
+            }
+        })
+        .collect();
+    *state.multi_cursor_mut().selections_mut() =
+        crate::primitives::Selections::from_vec(ranges, primary).normalize();
 }
 
 /// Move every cursor but the primary one from a head in `heads` to the
