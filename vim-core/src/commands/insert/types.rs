@@ -327,6 +327,9 @@ pub struct InsertExitParams<'text> {
     pub format: Option<&'text crate::commands::insert::wrap::FormatPolicy<'text>>,
     /// Insert start of the session, for the `l`, `v` and `b` flags.
     pub insert_start: Option<crate::state::InsertStart>,
+    /// Vim's `did_ai`: the line got an autoindent with nothing but
+    /// backspaces after it, which `<Esc>` takes away.
+    pub did_ai: bool,
 }
 
 /// Context for insert mode exit computations.

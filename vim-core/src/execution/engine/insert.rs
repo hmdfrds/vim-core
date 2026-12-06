@@ -91,12 +91,11 @@ pub(super) fn precompute_insert(
                         cursor_advance: cursor + insert_len,
                     }
                 } else {
-                // Check did_ai: autoindent was applied if auto_indent_len > 0.
-                // This drives Neovim's trunc_line behavior (strip autoindent-only
-                // whitespace on the old line when pressing Enter).
+                // Vim's did_ai, or the autoindent of o and O: Enter strips
+                // a line that holds only that indent (change.c trunc_line).
                 let did_ai = state
                     .insert_state()
-                    .is_some_and(|is| is.auto_indent_len() > 0);
+                    .is_some_and(|is| is.auto_indent_len() > 0 || is.did_ai());
                 let mut nl = newline_insert(
                     text,
                     cursor,
@@ -470,6 +469,19 @@ pub(super) fn apply_cursor_mutations(
     deleted_blanks: &str,
 ) {
     let is_replace_mode = mode != crate::mode::InsertMode::Insert;
+    // Vim's did_ai: whatever is typed after the autoindent, other than a
+    // backspace, makes the indent stay on <Esc> (edit.c insertchar()).
+    if !matches!(command, Command::Insert(InsertKind::Backspace)) {
+        insert_state.set_did_ai(false);
+    }
+    // open_line() sets did_ai when it gives the new line an indent.
+    if let (
+        Command::Insert(InsertKind::Char { .. }),
+        InsertPrecomputed::Newline { insert_text, .. },
+    ) = (command, precomputed)
+    {
+        insert_state.set_did_ai(insert_text.len() > 1);
+    }
     match (command, precomputed) {
         (
             Command::Insert(InsertKind::Char { .. }),

@@ -153,6 +153,34 @@ pub fn build_insert_exit_effects(
         }
     }
 
+    // Vim's did_ai: when nothing but backspaces came after the autoindent
+    // and the line holds only blanks before the cursor, <Esc> takes them
+    // away (edit.c stop_insert()).
+    if params.did_ai
+        && !is_open_line_no_text
+        && params.block_insert.is_none()
+        && params.entry_type != crate::primitives::InsertEntryType::ReplaceMode
+        && matches!(
+            params.text.as_bytes().get(insert_offset),
+            None | Some(b'\n')
+        )
+    {
+        let before_cursor = &params.text[..insert_offset.min(params.text.len())];
+        let blanks = before_cursor
+            .bytes()
+            .rev()
+            .take_while(|&b| b == b' ' || b == b'\t')
+            .count();
+        let line_start = insert_offset - blanks;
+        let at_line_start =
+            line_start == 0 || params.text.as_bytes().get(line_start - 1) == Some(&b'\n');
+        if blanks > 0 && at_line_start {
+            let (strip_fx, new_offset) = super::effects::strip_indent(insert_offset, blanks);
+            all_effects.extend(strip_fx);
+            insert_offset = new_offset;
+        }
+    }
+
     // Build shared context for exit computations
     let exit_ctx = InsertExitContext {
         text: params.text,

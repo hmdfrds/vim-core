@@ -164,7 +164,8 @@ impl VimEngine {
                 text: inserted.into(),
             }),
         };
-        if mutation.is_some() {
+        let mutated = mutation.is_some();
+        if mutated {
             Self::restart_record_after_arrow(
                 &mut self.state,
                 crate::mode::InsertMode::Insert,
@@ -204,6 +205,13 @@ impl VimEngine {
                 sink.push(stroke);
             } else {
                 super::insert_redo::record_insert_stroke(&mut self.state, &mut self.parser, stroke);
+            }
+        }
+
+        if mutated {
+            if let Some(is) = self.state.insert_state_mut() {
+                let did_ai = typed_did_ai(is.did_ai(), pre, offset, old_len, inserted, key);
+                is.set_did_ai(did_ai);
             }
         }
 
@@ -250,6 +258,31 @@ impl VimEngine {
             }
         }
         response
+    }
+}
+
+/// Vim's `did_ai` after the host typed `key` as an edit at `offset` that
+/// replaced `old_len` bytes of `pre` with `inserted`, as engine typing sets
+/// it: a line break that leaves only blanks on its new line sets it, a
+/// backspace keeps it unless it leaves the cursor in the first two columns
+/// (edit.c `ins_bs()`), and anything else ends it (`insertchar()`).
+fn typed_did_ai(
+    did_ai: bool,
+    pre: &str,
+    offset: usize,
+    old_len: usize,
+    inserted: &str,
+    key: Option<KeyEvent>,
+) -> bool {
+    match key.map(|k| k.key()) {
+        Some(Key::Enter) => inserted.rsplit_once('\n').is_some_and(|(_, indent)| {
+            !indent.is_empty() && indent.bytes().all(|b| b == b' ' || b == b'\t')
+        }),
+        Some(Key::Backspace) if inserted.is_empty() => {
+            let line_start = crate::commands::helpers::line_start_for_offset(pre, offset);
+            did_ai && offset - line_start > 1 && old_len > 0
+        }
+        _ => false,
     }
 }
 

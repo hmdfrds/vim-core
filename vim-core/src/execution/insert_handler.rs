@@ -58,6 +58,7 @@ pub(crate) fn handle_insert_exit(
         arrow_used,
         mut newline_indent_lens,
         insert_start,
+        did_ai,
         trailing,
     ) = if let Some(insert_state) = state.insert_state() {
         (
@@ -73,6 +74,7 @@ pub(crate) fn handle_insert_exit(
             insert_state.arrow_used(),
             insert_state.newline_indent_lens().to_vec(),
             insert_state.insert_start(),
+            insert_state.did_ai(),
             // An engine edit (`<Del>`) can have changed the text after the
             // cursor since a host-typed edit left it.
             text.get(cursor..cursor + insert_state.trailing_text().len())
@@ -98,6 +100,7 @@ pub(crate) fn handle_insert_exit(
             false,
             Vec::new(),
             None,
+            false,
             None,
         )
     };
@@ -130,6 +133,7 @@ pub(crate) fn handle_insert_exit(
         entry_offset,
         format,
         insert_start,
+        did_ai,
     });
 
     // After an arrow key with no change since, the record the arrow

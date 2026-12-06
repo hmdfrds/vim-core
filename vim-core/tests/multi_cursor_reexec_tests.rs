@@ -1597,3 +1597,18 @@ fn replace_backspace_restores_each_cursors_own_characters() {
     feed(&mut session, "Rx<CR>y<BS><BS><BS><Esc>");
     assert_eq!(session.text(), "ab\ncd");
 }
+
+/// Each cursor keeps its own `did_ai`: the second Enter truncates the blank
+/// line the first one left at every cursor, and only there.
+#[test]
+fn autoindent_two_enters_then_text_truncate_each_cursors_blank_line() {
+    assert_matches_single_runs("x\n    a\n    b", &[0, 6, 12], "A<CR><CR>z<Esc>");
+}
+
+/// `<Esc>` takes away the autoindent only of the cursors whose line got
+/// nothing else after it.
+#[test]
+fn autoindent_esc_after_enter_drops_each_cursors_own_indent() {
+    assert_matches_single_runs("    a\n\tb", &[5, 8], "a<CR><Esc>");
+    assert_matches_single_runs("    a\n    b", &[5, 11], "a<CR><BS><Esc>");
+}

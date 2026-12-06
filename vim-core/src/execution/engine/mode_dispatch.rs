@@ -769,6 +769,10 @@ impl VimEngine {
             .state
             .insert_state()
             .is_none_or(|is| is.accumulated_text().is_empty());
+        let entry_state = self
+            .state
+            .insert_state()
+            .map_or((false, 0), InsertState::cursor_entry_state);
         // 3. Apply state mutations using precomputed data
         super::insert::apply_insert_mutations(
             &mut self.state,
@@ -1035,7 +1039,8 @@ impl VimEngine {
 
                     // This cursor's own state stands in while it runs.
                     let mut own = self.state.insert_state_mut().map(|is| {
-                        let mut own = is.take_cursor(crate::primitives::Offset::new(cur));
+                        let mut own =
+                            is.take_cursor(crate::primitives::Offset::new(cur), entry_state);
                         is.swap_cursor(&mut own);
                         own
                     });
@@ -1137,7 +1142,12 @@ impl VimEngine {
                                 .saturating_sub(start_i.line);
                         own.set_start(lines_below, start_i);
                     }
-                    if let Some(own) = own {
+                    if let Some(mut own) = own {
+                        if matches!(command, Command::Insert(InsertKind::Backspace))
+                            && backspace_ends_did_ai(exec_text, cur, own_cursor)
+                        {
+                            own.end_did_ai();
+                        }
                         secondaries.push((own_cursor, own));
                     }
                     r.effects
@@ -1547,6 +1557,9 @@ impl VimEngine {
             // started on moves that start to the end of the line above. The
             // line length that 'l' looks at stays.
             if matches!(command, Command::Insert(InsertKind::Backspace)) {
+                if backspace_ends_did_ai(text, cursor, final_cursor.get()) {
+                    is.set_did_ai(false);
+                }
                 if let Some(start) = is.insert_start_mut() {
                     move_insert_start_on_backspace(start, text, cursor, final_cursor.get());
                 }
@@ -1593,7 +1606,8 @@ impl VimEngine {
                 crate::primitives::InsertEntryType::NewLineBelow
                     | crate::primitives::InsertEntryType::NewLineAbove
             );
-        if !mc.is_active() || is.block_insert().is_some() || !(repeats || opened_empty) {
+        let did_ai = is.did_ai() || is.any_cursor_did_ai();
+        if !mc.is_active() || is.block_insert().is_some() || !(repeats || opened_empty || did_ai) {
             return None;
         }
         // The primary cursor is the host cursor: the cursor there, or else
@@ -1638,6 +1652,7 @@ impl VimEngine {
                     entry_offset: None,
                     format: Some(&policy),
                     insert_start: start,
+                    did_ai: is.cursor_did_ai(Offset::new(head)),
                 });
             out.push((
                 head,
@@ -3317,6 +3332,14 @@ impl VimEngine {
 /// on moves that start to the end of the line above. The line length that
 /// 'l' looks at stays. `cursor` is where the backspace was typed in `text`,
 /// and `after` where it left the cursor.
+/// Whether a backspace from `cursor` that left the cursor at `after` ends
+/// Vim's `did_ai`: edit.c `ins_bs()` does when the cursor is then in the
+/// first two columns. The text before the new cursor is as it was.
+fn backspace_ends_did_ai(text: &str, cursor: usize, after: usize) -> bool {
+    let to = after.min(cursor).min(text.len());
+    to - crate::commands::helpers::line_start_for_offset(text, to) <= 1
+}
+
 fn move_insert_start_on_backspace(
     start: &mut crate::state::InsertStart,
     text: &str,

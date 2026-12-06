@@ -112,6 +112,8 @@ pub(crate) struct CursorInsert {
     /// The insert start, with how many lines the cursor is below it. Other
     /// cursors add and remove lines above, so the start line is relative.
     start: Option<(usize, InsertStart)>,
+    /// The cursor's `did_ai`.
+    did_ai: bool,
     /// The cursor's `auto_indent_len`.
     ai_col: usize,
     /// The cursor's Replace stack.
@@ -124,6 +126,7 @@ impl CursorInsert {
         Self {
             head,
             start: None,
+            did_ai: false,
             ai_col: 0,
             replaced_chars: Vec::new(),
         }
@@ -148,6 +151,11 @@ impl CursorInsert {
     pub(crate) const fn set_head(&mut self, head: Offset) {
         self.head = head;
     }
+
+    /// End the cursor's `did_ai`.
+    pub(crate) const fn end_did_ai(&mut self) {
+        self.did_ai = false;
+    }
 }
 
 /// State of an active insert session.
@@ -171,6 +179,9 @@ pub struct InsertState {
     /// Length of auto-indentation inserted by o/O commands.
     /// Used to strip trailing whitespace when no text is typed before `<Esc>`.
     auto_indent_len: usize,
+    /// Vim's `did_ai`: the line got an autoindent and nothing but
+    /// backspaces came after it, so `<Esc>` takes the indent away again.
+    did_ai: bool,
     /// Per-newline auto-indent byte lengths in accumulated_text.
     /// One entry per `\n` pushed. Used by dot-repeat to strip original
     /// indent and recompute for the replay context.
@@ -273,6 +284,7 @@ impl InsertState {
             entry_type,
             count,
             auto_indent_len: 0,
+            did_ai: false,
             newline_indent_lens: Vec::new(),
             block_insert: None,
             entry_offset: None,
@@ -375,6 +387,21 @@ impl InsertState {
     #[inline]
     pub const fn set_auto_indent_len(&mut self, len: usize) {
         self.auto_indent_len = len;
+    }
+
+    /// Vim's `did_ai` (see [`Self::set_did_ai`]).
+    #[inline]
+    #[must_use]
+    pub const fn did_ai(&self) -> bool {
+        self.did_ai
+    }
+
+    /// Set Vim's `did_ai`: the line got an autoindent and nothing but
+    /// backspaces came after it, so `<Esc>` takes the indent away again
+    /// and Enter truncates it.
+    #[inline]
+    pub const fn set_did_ai(&mut self, did_ai: bool) {
+        self.did_ai = did_ai;
     }
 
     /// Record the auto-indent byte length for a newline in accumulated_text.
@@ -575,6 +602,7 @@ impl InsertState {
         self.replaced_chars.clear();
         self.cursors.clear();
         self.primary_head = None;
+        self.did_ai = false;
         self.newline_indent_lens.clear();
         self.had_text_mutation = false;
         self.min_change_start = None;
@@ -821,25 +849,47 @@ impl InsertState {
 
     /// Take out the state of the cursor other than the primary one that the
     /// last insert command left at `head`, or a fresh one. At the first
-    /// command every cursor starts as the primary did: they all ran the
-    /// command that entered Insert mode.
-    pub(crate) fn take_cursor(&mut self, head: Offset) -> CursorInsert {
+    /// command every cursor starts as the primary did before it (`entry`,
+    /// see [`Self::cursor_entry_state`]): they all ran the command that
+    /// entered Insert mode.
+    pub(crate) fn take_cursor(&mut self, head: Offset, entry: (bool, usize)) -> CursorInsert {
         if let Some(i) = self.cursors.iter().position(|c| c.head == head) {
             return self.cursors.swap_remove(i);
         }
         let mut fresh = CursorInsert::new(head);
         if self.primary_head.is_none() {
-            fresh.ai_col = self.auto_indent_len;
+            (fresh.did_ai, fresh.ai_col) = entry;
         }
         fresh
+    }
+
+    /// The primary cursor's `did_ai` and `auto_indent_len`, which a cursor
+    /// seen for the first time starts with (see [`Self::take_cursor`]).
+    #[must_use]
+    pub(crate) const fn cursor_entry_state(&self) -> (bool, usize) {
+        (self.did_ai, self.auto_indent_len)
     }
 
     /// Swap the per-cursor fields with those of `cursor`, so that the next
     /// insert command reads and changes that cursor's. A second call swaps
     /// them back.
     pub(crate) const fn swap_cursor(&mut self, cursor: &mut CursorInsert) {
+        std::mem::swap(&mut self.did_ai, &mut cursor.did_ai);
         std::mem::swap(&mut self.auto_indent_len, &mut cursor.ai_col);
         std::mem::swap(&mut self.replaced_chars, &mut cursor.replaced_chars);
+    }
+
+    /// Vim's `did_ai` of the cursor other than the primary one that the last
+    /// insert command left at `head`.
+    #[must_use]
+    pub(crate) fn cursor_did_ai(&self, head: Offset) -> bool {
+        self.cursors.iter().any(|c| c.head == head && c.did_ai)
+    }
+
+    /// Whether Vim's `did_ai` is set for any cursor other than the primary.
+    #[must_use]
+    pub(crate) fn any_cursor_did_ai(&self) -> bool {
+        self.cursors.iter().any(|c| c.did_ai)
     }
 
     /// Replace the state of the cursors other than the primary one, and
@@ -892,6 +942,7 @@ impl InsertState {
             CursorInsert {
                 head: primary,
                 start: own_start,
+                did_ai: false,
                 ai_col: 0,
                 replaced_chars: Vec::new(),
             },
@@ -899,6 +950,7 @@ impl InsertState {
         self.swap_cursor(&mut theirs);
         self.insert_start = theirs.start_at(line_of(head));
         if let Some(slot) = self.cursors.get_mut(i) {
+            slot.did_ai = theirs.did_ai;
             slot.ai_col = theirs.ai_col;
             slot.replaced_chars = theirs.replaced_chars;
         }
