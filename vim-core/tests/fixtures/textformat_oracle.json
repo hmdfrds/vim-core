@@ -5069,6 +5069,161 @@
      1
     ]
    }
+  },
+  {
+   "name": "3R over wide chars only overwrites",
+   "lines": [
+    "日本語日本語日本語"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "cmd": "3R",
+   "typed": "x y",
+   "opts": {
+    "tw": 3,
+    "fo": "tq",
+    "ts": 8,
+    "sw": 8,
+    "et": false,
+    "ai": false,
+    "com": "s1:/*,mb:*,ex:*/,://,b:#,:%,:XCOMM,n:>,fb:-"
+   },
+   "expected": {
+    "lines": [
+     "x yx yx y"
+    ],
+    "cursor": [
+     0,
+     3
+    ]
+   }
+  },
+  {
+   "name": "2R over wide chars, tw=0",
+   "lines": [
+    "ab日本語日本語"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "cmd": "2R",
+   "typed": "x y",
+   "opts": {
+    "tw": 0,
+    "fo": "tq",
+    "ts": 8,
+    "sw": 8,
+    "et": false,
+    "ai": false,
+    "com": "s1:/*,mb:*,ex:*/,://,b:#,:%,:XCOMM,n:>,fb:-"
+   },
+   "expected": {
+    "lines": [
+     "x yx y本語"
+    ],
+    "cursor": [
+     0,
+     3
+    ]
+   }
+  },
+  {
+   "name": "2R with Enter does not overwrite with the autoindent",
+   "lines": [
+    "    abcdefghijkl"
+   ],
+   "cursor": [
+    0,
+    3
+   ],
+   "cmd": "2R",
+   "typed": "x\ry",
+   "opts": {
+    "tw": 0,
+    "fo": "tq",
+    "ts": 8,
+    "sw": 8,
+    "et": false,
+    "ai": true,
+    "com": "s1:/*,mb:*,ex:*/,://,b:#,:%,:XCOMM,n:>,fb:-"
+   },
+   "expected": {
+    "lines": [
+     "   x",
+     "   yx",
+     "   ydefghijkl"
+    ],
+    "cursor": [
+     1,
+     4
+    ]
+   }
+  },
+  {
+   "name": "3R with Enter does not overwrite with the autoindent",
+   "lines": [
+    "    abcdefghijkl"
+   ],
+   "cursor": [
+    0,
+    4
+   ],
+   "cmd": "3R",
+   "typed": "x\ry",
+   "opts": {
+    "tw": 0,
+    "fo": "tq",
+    "ts": 8,
+    "sw": 8,
+    "et": false,
+    "ai": true,
+    "com": "s1:/*,mb:*,ex:*/,://,b:#,:%,:XCOMM,n:>,fb:-"
+   },
+   "expected": {
+    "lines": [
+     "    x",
+     "    yx",
+     "    yx",
+     "    yghijkl"
+    ],
+    "cursor": [
+     1,
+     5
+    ]
+   }
+  },
+  {
+   "name": "2R with a Tab under et overwrites one character per Tab",
+   "lines": [
+    "abcdefghijklmnopqrst"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "cmd": "2R",
+   "typed": "a\t",
+   "opts": {
+    "tw": 0,
+    "fo": "tq",
+    "ts": 8,
+    "sw": 4,
+    "et": true,
+    "ai": false,
+    "com": "s1:/*,mb:*,ex:*/,://,b:#,:%,:XCOMM,n:>,fb:-"
+   },
+   "expected": {
+    "lines": [
+     "a       a       efghijklmnopqrst"
+    ],
+    "cursor": [
+     0,
+     8
+    ]
+   }
   }
  ]
 }
