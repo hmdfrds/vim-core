@@ -122,6 +122,9 @@ bitflags! {
         /// Key replayed from the Insert record by `.` or a count: it is not
         /// recorded again (getchar.c `block_redo`).
         const REDO       = 0b10_0000;
+        /// The removal of a mapping prefix the host typed: recorded
+        /// nowhere.
+        const RETRACT    = 0b100_0000;
     }
 }
 
@@ -286,6 +289,9 @@ pub(in crate::execution::engine) struct TypeaheadBuffer {
     buf: VecDeque<TypeaheadEntry>,
     /// Multi-key LHS prefix accumulator for mapping expansion.
     pending: ArrayVec<KeyEvent, MAX_PENDING>,
+    /// How many leading keys of `pending` the host typed itself: their
+    /// text is in the document, so a flush never types them again.
+    host_typed: usize,
     /// Recursion depth for mapping expansion (max `MAX_RECURSION_DEPTH`).
     mapping_recursion_depth: u8,
     /// The tags of the keys in `pending`.
@@ -310,6 +316,7 @@ impl TypeaheadBuffer {
         Self {
             buf: VecDeque::new(),
             pending: ArrayVec::new(),
+            host_typed: 0,
             mapping_recursion_depth: 0,
             pending_tags: Tags::new(),
             resolved_tags: Tags::new(),
@@ -433,7 +440,7 @@ impl TypeaheadBuffer {
     /// Used on mode transitions, error recovery, and macro abort.
     pub(in crate::execution::engine) fn clear(&mut self) {
         self.buf.clear();
-        self.pending.clear();
+        self.clear_pending_keys();
         self.mapping_recursion_depth = 0;
         self.pending_tags = Tags::new();
         self.resolved_tags = Tags::new();
@@ -495,7 +502,7 @@ impl TypeaheadBuffer {
     /// Clear the pending mapping prefix buffer.
     #[cfg(test)]
     pub(in crate::execution::engine) fn clear_pending(&mut self) {
-        self.pending.clear();
+        self.clear_pending_keys();
     }
 
     /// Flush all pending keys to the front of the main buffer as `NOREMAP` entries.
@@ -541,6 +548,64 @@ impl TypeaheadBuffer {
     #[must_use]
     pub(in crate::execution::engine) fn pending_starts_with_escape(&self) -> bool {
         self.pending.first().is_some_and(|k| k.key == Key::Escape)
+    }
+
+    /// Empty the pending prefix.
+    fn clear_pending_keys(&mut self) {
+        self.pending.clear();
+        self.host_typed = 0;
+    }
+
+    /// How many leading pending keys the host typed.
+    #[inline]
+    #[must_use]
+    pub(in crate::execution::engine) const fn host_typed(&self) -> usize {
+        self.host_typed
+    }
+
+    /// Add `key`, which the host typed, to the pending prefix, when the
+    /// keys typed so far are all the host's and `key` keeps the prefix
+    /// waiting for a longer mapping.
+    pub(in crate::execution::engine) fn push_host_typed(
+        &mut self,
+        key: KeyEvent,
+        keymap: &Keymap,
+        mode: Mode,
+    ) -> bool {
+        let Some(mm) = MappingMode::from_mode(mode) else {
+            return false;
+        };
+        if self.host_typed != self.pending.len() || self.pending.is_full() {
+            return false;
+        }
+        let mut keys = self.pending.clone();
+        keys.push(key);
+        if !matches!(keymap.lookup(mm, &keys), TrieLookup::Prefix { exact: None }) {
+            return false;
+        }
+        self.pending = keys;
+        self.host_typed += 1;
+        true
+    }
+
+    /// The host's text for its typed keys is gone: they are pending keys
+    /// like any other now.
+    pub(in crate::execution::engine) const fn forget_host_typed(&mut self) {
+        self.host_typed = 0;
+    }
+
+    /// Drop the pending prefix without dispatching any of it.
+    pub(in crate::execution::engine) fn drop_pending(&mut self) {
+        self.clear_pending_keys();
+        self.pending_tags = Tags::new();
+    }
+
+    /// Remove the keys the host typed from the front of the pending prefix
+    /// before a flush types the rest.
+    fn drop_host_typed(&mut self) {
+        let n = self.host_typed.min(self.pending.len());
+        self.pending.drain(..n);
+        self.host_typed = 0;
     }
 
     // ─── Mapping recursion tracking ────────────────────────────────────
@@ -652,7 +717,7 @@ impl TypeaheadBuffer {
             TrieLookup::NoMatch => {
                 if self.pending.len() == 1 {
                     // Single key, no match — fast path: dispatch directly.
-                    self.pending.clear();
+                    self.clear_pending_keys();
                     self.resolved_tags = std::mem::take(&mut self.pending_tags);
                     ResolveResult::Dispatch(key, flags)
                 } else {
@@ -668,7 +733,7 @@ impl TypeaheadBuffer {
                     // Silent propagates: either from the entry itself or from the
                     // incoming key flags (recursive expansion chain).
                     let silent = entry.silent() || flags.contains(TypeaheadFlags::SILENT);
-                    self.pending.clear();
+                    self.clear_pending_keys();
                     self.take_mapping_tags(entry.trust());
                     return ResolveResult::ExprMapping {
                         expression,
@@ -685,7 +750,7 @@ impl TypeaheadBuffer {
                 let silent = entry.silent() || flags.contains(TypeaheadFlags::SILENT);
                 // Snapshot pending keys as the LHS before clearing, for REMAP_SKIP.
                 let lhs: ArrayVec<KeyEvent, MAX_PENDING> = self.pending.clone();
-                self.pending.clear();
+                self.clear_pending_keys();
                 self.take_mapping_tags(entry.trust());
                 self.inject_mapping_rhs(&sequence, &lhs, kind, silent)
             }
@@ -726,7 +791,7 @@ impl TypeaheadBuffer {
                     let expression = entry.expression().unwrap_or("").into();
                     let kind = entry.kind();
                     let silent = entry.silent();
-                    self.pending.clear();
+                    self.clear_pending_keys();
                     self.take_mapping_tags(entry.trust());
                     return Some(ResolveResult::ExprMapping {
                         expression,
@@ -741,7 +806,7 @@ impl TypeaheadBuffer {
                 let silent = entry.silent();
                 // Snapshot pending keys as the LHS before clearing, for REMAP_SKIP.
                 let lhs: ArrayVec<KeyEvent, MAX_PENDING> = self.pending.clone();
-                self.pending.clear();
+                self.clear_pending_keys();
                 self.take_mapping_tags(entry.trust());
                 Some(self.inject_mapping_rhs(&sequence, &lhs, kind, silent))
             }
@@ -901,11 +966,12 @@ impl TypeaheadBuffer {
             "flush_pending_as_literals called with {} pending keys",
             self.pending.len()
         );
+        self.drop_host_typed();
 
         // The first pending key is the one we dispatch.
         let first = match self.pending.first().copied() {
             Some(k) => k,
-            None => return ResolveResult::Pending, // defensive
+            None => return ResolveResult::Consumed,
         };
 
         // Remaining pending keys go to buffer front as NOREMAP.
@@ -922,7 +988,7 @@ impl TypeaheadBuffer {
                 .collect();
             self.inject_front(remaining);
         }
-        self.pending.clear();
+        self.clear_pending_keys();
 
         // Dispatch the first key with NOREMAP to prevent re-capture.
         // Use NOREMAP because: if the first key was part of a failed multi-key
@@ -938,6 +1004,7 @@ impl TypeaheadBuffer {
     /// Remaining pending keys + new key go to buffer front as REMAPPABLE
     /// (fresh keys eligible for their own mappings).
     fn flush_pending_with_new_key(&mut self, new_key: KeyEvent) -> ResolveResult {
+        self.drop_host_typed();
         let tags = self.take_literal_tags();
         let first = if self.pending.is_empty() {
             new_key
@@ -959,7 +1026,7 @@ impl TypeaheadBuffer {
                 tags,
             ));
             self.inject_front(remaining);
-            self.pending.clear();
+            self.clear_pending_keys();
             first
         };
         ResolveResult::Dispatch(first, TypeaheadFlags::NOREMAP)
@@ -977,10 +1044,11 @@ impl TypeaheadBuffer {
     /// key (the prefix that timed out).
     fn force_flush_all_pending(&mut self) -> ResolveResult {
         debug_assert!(!self.pending.is_empty());
+        self.drop_host_typed();
 
-        let first = match self.pending.first().copied() {
-            Some(k) => k,
-            None => return ResolveResult::Pending, // defensive
+        let Some(first) = self.pending.first().copied() else {
+            self.pending_tags = Tags::new();
+            return ResolveResult::Consumed;
         };
 
         // Remaining keys go to buffer front as NOREMAP.
@@ -994,7 +1062,7 @@ impl TypeaheadBuffer {
                 .collect();
             self.inject_front(remaining);
         }
-        self.pending.clear();
+        self.clear_pending_keys();
 
         ResolveResult::Dispatch(first, TypeaheadFlags::NOREMAP)
     }

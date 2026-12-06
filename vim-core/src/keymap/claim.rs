@@ -18,9 +18,12 @@ pub enum KeyClaim {
     Engine,
     /// vim-core does nothing with the key here: the host keeps it.
     Host,
-    /// Insert mode with a host that types: the key types text and starts an
-    /// Insert mapping. The host types it at once or passes it to the engine,
-    /// which then waits for the rest of the mapping.
+    /// Insert mode with a host that types: the key types text and starts a
+    /// longer Insert mapping. The host types it at once and notes it with
+    /// [`VimEngine::note_host_prefix`](crate::execution::VimEngine::note_host_prefix);
+    /// the next key asks
+    /// [`VimEngine::resolve_host_prefix`](crate::execution::VimEngine::resolve_host_prefix)
+    /// where it goes.
     Prefix,
 }
 

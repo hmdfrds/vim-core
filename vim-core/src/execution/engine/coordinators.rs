@@ -74,6 +74,10 @@ pub(super) struct TypeaheadCoordinator {
     pub(in crate::execution::engine) stroke_note: Option<crate::state::InsertStroke>,
     /// Running count of macro entries pumped during the current replay.
     pub(in crate::execution::engine) macro_effect_counter: usize,
+    /// The Insert mapping prefix the host typed, while it waits.
+    pub(in crate::execution::engine) host_prefix: Option<super::host_prefix::HostPrefix>,
+    /// What the queued retract of a host-typed prefix restores.
+    pub(in crate::execution::engine) retract_clean: Option<super::host_prefix::CleanSession>,
 }
 
 impl TypeaheadCoordinator {
@@ -87,6 +91,8 @@ impl TypeaheadCoordinator {
             key_flags: TypeaheadFlags::empty(),
             stroke_note: None,
             macro_effect_counter: 0,
+            host_prefix: None,
+            retract_clean: None,
         }
     }
 }

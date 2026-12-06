@@ -420,7 +420,10 @@ impl VimEngine {
                 cursor,
             } => {
                 let response = self.replay_edit(text, caret, back, forward, &inserted, cursor);
-                if !flags.contains(TypeaheadFlags::REDO) {
+                if flags.contains(TypeaheadFlags::RETRACT) {
+                    self.restore_after_retract();
+                }
+                if !flags.intersects(TypeaheadFlags::REDO | TypeaheadFlags::RETRACT) {
                     record_insert_stroke(
                         &mut self.state,
                         &mut self.parser,

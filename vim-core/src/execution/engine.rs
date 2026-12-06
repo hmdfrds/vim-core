@@ -29,6 +29,7 @@ mod external_edit;
 pub(crate) mod hooks;
 mod host_completion;
 mod host_cursor;
+mod host_prefix;
 mod insert;
 mod insert_redo;
 mod key_claim;
@@ -250,6 +251,9 @@ pub struct VimEngine {
     /// keystrokes through the full pipeline. Set from `HostCapability::NativeInsert`
     /// by `VimSession` at construction.
     native_insert: bool,
+    /// Insert mapping prefixes go to the engine, which holds them, instead
+    /// of being typed by the host at once.
+    engine_held_prefixes: bool,
 
     // ── <Cmd> collection buffer ───────────────────────────────────────
     /// Accumulates the ex command text between `<Cmd>` and `<CR>` in a mapping RHS.
@@ -641,6 +645,16 @@ impl VimEngine {
         self.typeahead.key_flags = drained_flags.unwrap_or_else(TypeaheadFlags::user_typed);
         self.typeahead.stroke_note = None;
         let drained_stroke = self.typeahead.last_drained_stroke.take();
+
+        // A key for a mapping prefix the host typed: take the typed text back
+        // before the key runs, or keep it.
+        if drained_flags.is_none() && !self.fork_active {
+            if let Some(response) =
+                self.host_prefix_meets(key, ctx.doc().text(), ctx.cursor_offset().get())
+            {
+                return response;
+            }
+        }
 
         // ── Shadow text snapshot ─────────────────────────────────
         // Capture document state for shadow execution BEFORE any processing.

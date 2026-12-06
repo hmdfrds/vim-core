@@ -60,6 +60,7 @@ impl VimEngine {
         if !self.typed_edit_reaches_session() {
             return self.apply_external_edit(edit);
         }
+        self.host_prefix_takes_edit(&edit, key);
         self.apply_typed_edit(&edit, Some(key), true)
     }
 
@@ -73,6 +74,7 @@ impl VimEngine {
             kind: ExternalEditKind::Typed,
             ..edit
         };
+        self.resolve_host_prefix_by_edit(edit.deleted, &edit.inserted);
         if !self.typed_edit_reaches_session() {
             return self.apply_external_edit(edit);
         }
@@ -198,7 +200,11 @@ impl VimEngine {
             });
         }
         if let Some((stroke, _)) = stroke {
-            super::insert_redo::record_insert_stroke(&mut self.state, &mut self.parser, stroke);
+            if let Some(sink) = super::host_prefix::stroke_sink(&mut self.typeahead.host_prefix) {
+                sink.push(stroke);
+            } else {
+                super::insert_redo::record_insert_stroke(&mut self.state, &mut self.parser, stroke);
+            }
         }
 
         let changeset = crate::primitives::changeset::ChangeSet::from_edit_len(

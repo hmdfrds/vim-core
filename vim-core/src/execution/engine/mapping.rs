@@ -105,6 +105,7 @@ impl VimEngine {
     /// being recaptured by the same mapping prefix that caused the timeout.
     pub fn resolve_timeout(&mut self) {
         use crate::execution::engine::typeahead::{ResolveResult, TypeaheadEntry};
+        self.settle_host_prefix_for_timeout();
         let mode = self.state.mode();
         debug!(target: "vim::engine::mapping", "mapping lookup resolved (mode={mode:?})");
         match self.typeahead.buffer.force_resolve(&self.keymap, mode) {

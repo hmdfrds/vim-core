@@ -72,6 +72,7 @@ impl VimEngine {
     ) -> Response {
         let text = ctx.doc().text();
         let pos = Offset::new(char_floor(text, pos.get()));
+        self.resolve_host_prefix_by_caret(pos.get(), cause == HostCursorCause::Other);
         self.state.clear_transient();
         let mut effects = smallvec::SmallVec::<[Effect; 4]>::new();
         let cursor = match self.state.mode() {

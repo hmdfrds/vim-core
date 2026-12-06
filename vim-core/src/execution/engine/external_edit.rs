@@ -41,6 +41,7 @@ impl VimEngine {
     /// autocomplete acceptance, etc.).
     pub fn apply_external_edit(&mut self, edit: ExternalEdit) -> Response {
         debug!(target: "vim::engine::external", "applying external edit (kind={:?}, deleted={}, inserted={})", edit.kind, edit.deleted.len(), edit.inserted.len());
+        self.resolve_host_prefix_by_edit(edit.deleted, &edit.inserted);
         if edit.kind == crate::execution::ExternalEditKind::Typed
             && self.typed_edit_reaches_session()
         {
@@ -461,6 +462,7 @@ impl VimEngine {
         }
 
         debug!(target: "vim::engine::external", "applying external edits batch (count={})", edits.len());
+        self.commit_host_prefix();
 
         // ── Precondition: sorted and non-overlapping ─────────────────────
         #[cfg(debug_assertions)]

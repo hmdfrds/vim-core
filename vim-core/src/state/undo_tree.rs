@@ -1079,6 +1079,27 @@ impl UndoTree {
         self.pending = None;
     }
 
+    /// Whether the pending group has recorded an edit.
+    #[must_use]
+    pub(crate) fn pending_has_edits(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.has_edits)
+    }
+
+    /// Forget the edits of the pending group, whose net change is none:
+    /// it closes as if nothing had changed.
+    pub(crate) const fn forget_pending_edits(&mut self) {
+        if let Some(p) = self.pending.as_mut() {
+            p.has_edits = false;
+            p.has_insert_or_replace = false;
+            p.first_edit_offset = None;
+            p.last_edit_end = None;
+            p.last_insert_end_t1 = None;
+            p.first_edit_line_start = None;
+            p.last_edit_end_line_start = None;
+            p.edit_delta = 0;
+        }
+    }
+
     /// Discard the pending group if nothing in it changed the text.
     ///
     /// Returns `true` when the group was dropped. The tree is then as if the
