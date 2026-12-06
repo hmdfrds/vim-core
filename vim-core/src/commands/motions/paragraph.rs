@@ -73,7 +73,9 @@ fn closed_fold(ctx: &MotionContext<'_>, line: usize) -> Option<(usize, usize)> {
 ///
 /// A port of Vim's `findpar()` backward: move up past the empty lines the
 /// cursor is on, then past the paragraph, and stop at the line before it
-/// that starts a paragraph (Vim's `startPS()`), or at line 0.
+/// that starts a paragraph (Vim's `startPS()`), or at line 0. Like Vim, it
+/// fails without moving when it reaches line 0 while part of the count is
+/// left.
 ///
 /// A closed fold ends a paragraph, as an empty line does, and `{` stops on
 /// its first line. A closed fold the cursor starts in is passed first, as
@@ -83,13 +85,15 @@ pub fn open_brace(ctx: &MotionContext<'_>) -> MotionResult {
     let idx = get_or_build_index(ctx, &mut local_index);
 
     let mut line = idx.line_of(ctx.cursor.get());
-    for _ in 0..ctx.count_usize() {
+    for remaining in (0..ctx.count_usize()).rev() {
         let mut did_skip = false;
         let mut first = true;
+        let mut at_edge = true;
         while line > 0 {
             if let Some((start, _)) = closed_fold(ctx, line) {
                 if !first && did_skip {
                     line = start;
+                    at_edge = false;
                     break;
                 }
                 if first && !line_text(ctx.text, idx, line).is_empty() {
@@ -104,11 +108,21 @@ pub fn open_brace(ctx: &MotionContext<'_>) -> MotionResult {
                     did_skip = true;
                 }
                 if !first && did_skip && starts_paragraph(ctx.text, idx, line) {
+                    at_edge = false;
                     break;
                 }
             }
             line -= 1;
             first = false;
+        }
+        // findpar() checks the first line too, and fails there when the
+        // count is not used up.
+        if at_edge && !first && closed_fold(ctx, line).is_none() {
+            did_skip |= !line_text(ctx.text, idx, line).is_empty();
+            at_edge = !(did_skip && starts_paragraph(ctx.text, idx, line));
+        }
+        if at_edge && remaining > 0 {
+            return MotionResult::Error;
         }
     }
 
@@ -121,7 +135,9 @@ pub fn open_brace(ctx: &MotionContext<'_>) -> MotionResult {
 /// cursor is on, then past the paragraph, and stop at the line after it
 /// that starts a paragraph (Vim's `startPS()`). On the last line the
 /// cursor goes to its last character; an operator then includes that
-/// character, as Vim makes the motion inclusive there.
+/// character, as Vim makes the motion inclusive there. Like Vim, it fails
+/// without moving when it reaches the last line while part of the count is
+/// left, so an operator does nothing.
 ///
 /// A closed fold ends a paragraph, as an empty line does, and `}` stops on
 /// its first line. A closed fold the cursor starts in is passed first, as
@@ -137,13 +153,15 @@ pub fn close_brace(ctx: &MotionContext<'_>) -> MotionResult {
 
     let last_line = total_lines - 1;
     let mut line = idx.line_of(ctx.cursor.get());
-    for _ in 0..ctx.count_usize() {
+    for remaining in (0..ctx.count_usize()).rev() {
         let mut did_skip = false;
         let mut first = true;
+        let mut at_edge = true;
         while line < last_line {
             if let Some((start, end)) = closed_fold(ctx, line) {
                 if !first && did_skip {
                     line = start;
+                    at_edge = false;
                     break;
                 }
                 if first && !line_text(ctx.text, idx, line).is_empty() {
@@ -159,11 +177,21 @@ pub fn close_brace(ctx: &MotionContext<'_>) -> MotionResult {
                     did_skip = true;
                 }
                 if !first && did_skip && starts_paragraph(ctx.text, idx, line) {
+                    at_edge = false;
                     break;
                 }
             }
             line += 1;
             first = false;
+        }
+        // findpar() checks the last line too, and fails there when the
+        // count is not used up.
+        if at_edge && !first && closed_fold(ctx, line).is_none() {
+            did_skip |= !line_text(ctx.text, idx, line).is_empty();
+            at_edge = !(did_skip && starts_paragraph(ctx.text, idx, line));
+        }
+        if at_edge && remaining > 0 {
+            return MotionResult::Error;
         }
     }
 
@@ -280,6 +308,50 @@ mod tests {
         );
     }
 
+    /// A count that runs past the last line makes `}` fail, as Vim's
+    /// findpar() does; a count that ends there goes to the last character.
+    #[test]
+    fn close_brace_count_past_last_line_fails() {
+        let o = opts();
+        let text = "aa\n\nbb\ncc";
+        let ctx = MotionContext::new(text, Offset::new(0), 2, &o);
+        assert_eq!(close_brace(&ctx), MotionResult::Position(Offset::new(8)));
+        let ctx = MotionContext::new(text, Offset::new(0), 3, &o);
+        assert_eq!(close_brace(&ctx), MotionResult::Error);
+        let ctx = MotionContext::new(text, Offset::new(4), 2, &o);
+        assert_eq!(close_brace(&ctx), MotionResult::Error);
+    }
+
+    /// A count that runs past line 0 makes `{` fail.
+    #[test]
+    fn open_brace_count_past_first_line_fails() {
+        let o = opts();
+        let text = "aa\n\nbb\ncc";
+        let ctx = MotionContext::new(text, Offset::new(8), 2, &o);
+        assert_eq!(open_brace(&ctx), MotionResult::Position(Offset::new(0)));
+        let ctx = MotionContext::new(text, Offset::new(8), 3, &o);
+        assert_eq!(open_brace(&ctx), MotionResult::Error);
+        let ctx = MotionContext::new(text, Offset::new(1), 2, &o);
+        assert_eq!(open_brace(&ctx), MotionResult::Error);
+    }
+
+    /// An empty edge line ends a paragraph like any other: the count is
+    /// used up there, and the last one goes nowhere without failing.
+    #[test]
+    fn brace_count_ending_on_an_empty_edge_line() {
+        let o = opts();
+        let text = "\naa\nbb";
+        let ctx = MotionContext::new(text, Offset::new(4), 2, &o);
+        assert_eq!(open_brace(&ctx), MotionResult::Position(Offset::new(0)));
+        let ctx = MotionContext::new(text, Offset::new(4), 3, &o);
+        assert_eq!(open_brace(&ctx), MotionResult::Error);
+        let text = "aa\nbb\n";
+        let ctx = MotionContext::new(text, Offset::new(0), 2, &o);
+        assert_eq!(close_brace(&ctx), MotionResult::Position(Offset::new(6)));
+        let ctx = MotionContext::new(text, Offset::new(0), 3, &o);
+        assert_eq!(close_brace(&ctx), MotionResult::Error);
+    }
+
     // ── Fold-aware paragraph motion tests ────────────────────────────
 
     mod fold_aware {
@@ -305,6 +377,7 @@ mod tests {
             }
         }
 
+        /// Where `{` and `}` go; `usize::MAX` for a motion that fails.
         fn with_fold(text: &str, cursor: usize, count: u32, o: &VimOptions) -> (usize, usize) {
             let fold = FoldLines2To3;
             let providers = Providers::new().with_fold(&fold);
@@ -312,6 +385,7 @@ mod tests {
                 MotionContext::new(text, Offset::new(cursor), count, o).with_providers(providers);
             let pos = |r: MotionResult| match r {
                 MotionResult::Position(p) => p.get(),
+                MotionResult::Error => usize::MAX,
                 other => panic!("expected a position, got {other:?}"),
             };
             (pos(open_brace(&ctx)), pos(close_brace(&ctx)))
@@ -351,8 +425,8 @@ mod tests {
         fn counted_braces_pass_the_fold_they_stopped_on() {
             let text = "aaa\nbbb\nccc\nddd\neee\n";
             let o = opts();
-            assert_eq!(with_fold(text, 0, 2, &o).1, 20);
-            assert_eq!(with_fold(text, 20, 2, &o).0, 0);
+            assert_eq!(with_fold(text, 0, 2, &o), (usize::MAX, 20));
+            assert_eq!(with_fold(text, 20, 2, &o), (0, usize::MAX));
         }
 
         /// Like empty lines, a closed fold that comes before any text is

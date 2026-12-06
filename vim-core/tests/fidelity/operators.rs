@@ -533,6 +533,9 @@ neovim_test!(operators, d_brace_on_last_line, "aa\n\nbb cc", cursor(2, 1), "d}")
 neovim_test!(operators, d_brace_past_blank_line, "aa\n  \ndd\n\nee", "d}");
 neovim_test!(operators, d_brace_blank_line_to_end, "aa\n  \ndd", "d}");
 neovim_test!(operators, y_brace_to_last_line, "aa bb\ncc", "y}");
+neovim_test!(operators, d_brace_count_past_end, "aa bb\ncc dd\n\nee ff\ngg hh", "d3}");
+neovim_test!(operators, d_brace_count_to_end, "aa bb\ncc dd\n\nee ff\ngg hh", "d2}");
+neovim_test!(operators, d_open_brace_count_past_start, "aa\nbb\n\ncc", cursor(1, 1), "d2{");
 
 // dv} charwise-forced paragraph delete (differs from d})
 neovim_test!(operators, nf_dv_paragraph, "aaa\nbbb\nccc\n", "dv}");

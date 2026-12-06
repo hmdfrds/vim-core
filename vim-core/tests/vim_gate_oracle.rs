@@ -163,6 +163,12 @@ const HELD: &[(&str, &str)] = &[
          curswant (ops.c op_shift() calls beginline(BL_SOL | BL_FIX))",
     ),
     (
+        "dot-repeat of a two-line Visual shift takes the end column",
+        "the repeat of a Visual operator does not set curswant to the end \
+         column of the area (normal.c do_pending_operator()); it matched \
+         only while 3{ moved the cursor past the first line",
+    ),
+    (
         "counted_replace_repeats_leading_backspace",
         "undo of a linewise delete leaves the cursor in column 0, not at \
          the cursor before the change (undo.c u_undoredo())",
