@@ -1,5 +1,183 @@
 # Changelog
 
+## v0.11.0-rc.1
+
+A release candidate. v0.11.0 adds more before it ships; this section
+lists what has landed since v0.10.1.
+
+### Breaking Changes
+
+- `HostRequest::WriteQuit` gains `write: bool`, whether to write before
+  quitting, and `ExCommand::WriteQuit` gains `changed_only: bool`, set for
+  `:x`, `:xit`, `:exit` and `ZZ`. Match both with `..` and read `write`
+  instead of always writing. See Behaviour Changes.
+- `VimSession::cancel_request` (and so `HostSession::cancel_request`)
+  returns `Option<ProcessResult>` instead of `bool`: `None` where it
+  returned `false`, else the requests the fallback and the keys it
+  released made. Handle those requests as after `complete_request`.
+- A host that defers a file request must answer it with
+  `complete_request` or `cancel_request`: until then the engine holds
+  every key (see Behaviour Changes). A host that drops such a request
+  calls `discard_held_keys()`.
+
+### Behaviour Changes
+
+- Keys wait behind a deferred file request, as Vim runs a write, close or
+  buffer switch before the next key. When a host defers a request for
+  which `HostRequestKind::is_file_request()` is true (a write, read, quit
+  or close, a buffer or tab change, or a jump to a global mark), keys typed meanwhile wait in order
+  and the rest of a mapping or macro runs before them, once
+  `complete_request` or `cancel_request` answers it. A failed file request
+  drops the rest of its mapping or macro and keeps the typed keys (Vim's
+  `emsg_core()` with `FLUSH_MINIMAL`). `reset()` and `emergency_reset()`
+  drop the held keys. `process_key_with_callbacks` answers the requests
+  released keys make until none is left, so a mapping of many writes runs
+  them all.
+- `:x`, `:xit`, `:exit` and `ZZ` ask the host to write only when the
+  buffer changed since its last save point, and `:wq` always writes, as
+  Vim's `ex_exit()`. The engine reads this from the new
+  `UndoTree::is_changed()`. The engine marks no save itself: the host
+  marks each write it makes with `UndoTree::mark_save`, through
+  `VimEngine::undo_tree_mut()`. `:exi[t]` is parsed.
+- Insert, Replace and command-line keys match with exact modifiers. A key
+  with an extra modifier no longer runs the command of the key without
+  it: Ctrl+Shift+V, AltGr+Q (Ctrl+Alt+@ on some layouts), Shift+Delete
+  and Ctrl+Alt+Left on the command line now belong to the host. The Ctrl
+  commands need exactly Ctrl (Ctrl and Shift on a symbol such as `@` or
+  `^`); only Shift+Enter, Shift+Backspace and Shift+Tab keep a meaning
+  with Shift.
+- `:sethandler` applies to typed keys only. A key it hands to the host
+  now runs in Vim when a mapping, macro or `:normal` replays it, so
+  `nnoremap Q <C-a>` and `@a` holding `<C-a>` work where they stopped.
+  `:sethandler i:vim` without a key is an invalid argument instead of
+  setting nothing.
+- `would_handle_key()` answers from the key claims: it is true for any
+  claim but `Host` (see New), so it now also counts a key that starts a
+  mapping, any key while the engine holds keys, and a key `:sethandler`
+  gives to Vim.
+- Visual mode takes `<C-w>` as Normal mode does, where `v<C-w>s`
+  substituted the selection. Splitting, closing, rotating and going to
+  another window end Visual first and set `'<` and `'>` (Vim's
+  `do_window()`, `win_goto()`); resizing keeps Visual.
+- Host-owned options. `:set`, `:setlocal`, `:setglobal` and `:let &` skip
+  an argument that would change an option the host declared as its own
+  (see New), apply the rest of the line and show one warning per command
+  naming what was skipped. The warning is not an error, so a mapping or
+  config goes on past it. A query still shows the value. `:silent` now
+  hides warnings and what a typed `:set` shows, as Vim's
+  `give_warning_with_source()`.
+- Closed folds count as one row in the viewport motions. `H`, `M`, `L`
+  and Ctrl-D, Ctrl-U, Ctrl-F, Ctrl-B, Ctrl-E and Ctrl-Y walk the lines the
+  window shows: on a 20-row window over a 30-line fold `M` and `L` land on
+  39 and 49, as Vim's, not 9 and 19 inside the fold. `H`, `M` and `L`
+  keep `'scrolloff'` by moving the cursor inside the margin (Vim's
+  `cursor_correct()`), not by scrolling. `+`, `-`, `_`, `gj` and `gk` land
+  on a closed fold's header, as `j` and `k` do.
+- `o` on a closed fold opens below the fold's last line, and `O` on a
+  hidden line opens above the line that shows the fold (Vim's
+  `n_opencmd()`).
+- `o` and `O` under `noexpandtab` copy the indent with tabs, as Vim's
+  `open_line()`; it was always spaces.
+- Insert and Replace `<Left>` and `<Right>` wrap with the `[` and `]`
+  flags of `'whichwrap'` (Vim's `ins_left()`, `ins_right()`), not `h` and
+  `l`, and `<Left>` wraps to past the end of the line above.
+- Insert `<Up>` and `<Down>` keep the wanted column past the end of a
+  shorter line, and `<PageUp>` and `<PageDown>` keep the column
+  (`ins_up()`, `ins_down()`, `ins_pageup()`, `ins_pagedown()` with
+  `'nostartofline'`).
+- Insert Ctrl-U deletes in Vim's stages (`ins_bs()`): the typed text,
+  then with `'autoindent'` to the first non-blank, then the indent,
+  following `'backspace'`; `nostop` counts as `start`.
+- An Insert arrow key ends the `.` record (Vim's `start_arrow()`), and
+  the next change starts a new one that `.` repeats as `1i`
+  (`stop_arrow()`). Esc right after an arrow skips the count.
+- Esc expands an abbreviation before leaving Insert, so `:iab foo bar`
+  then `ifoo<Esc>` leaves `bar`, and `.` repeats it. Ctrl-C leaves without
+  expanding.
+- Ctrl-C leaves Insert without the count, without copying a block insert
+  to the other lines and without `InsertLeave` (`:help i_CTRL-C`).
+- In Normal mode Ctrl-C cancels a pending command or `@` quietly instead
+  of giving `E354: Invalid register name: '^C'`.
+- `'foldopen'` is stored and shown by `:set` instead of warning as
+  unknown; nothing reads it.
+
+### New
+
+- Key claims, for a host with its own typing and shortcuts that routes
+  each key once. `VimEngine::claim_key()` and `claim_key_at()`, and
+  `VimSession::claim_key()`, answer `KeyClaim::Engine`, `Host` or
+  `Prefix` for a key in the current state, from the tables dispatch reads
+  (the core keymap, the Insert grammar, the command-line keys, mappings
+  and `:sethandler`). When the host types in Insert mode
+  (`native_insert`), the engine claims only Vim's own Insert keys: Esc,
+  Insert and the Ctrl commands. Tab, Backspace, Enter, the arrows and the
+  other typing keys stay with the host, except while Vim multi-cursor,
+  Visual-block insert or a bracketed paste types through the engine. A
+  key that types text and starts an Insert mapping is `Prefix`; with the
+  document (`claim_key_at()`), a key that completes an abbreviation or
+  that `'textwidth'` formatting would break the line at goes to the
+  engine. Replace and Virtual Replace claim every key they act on.
+- `key_hold()` and `holds_keys()`, on `VimEngine` and `VimSession`, say
+  whether and why the engine takes every key now: `KeyHold::ParserArgument`,
+  `OneShot` (`<C-o>`), `CommandLineRegister`, `PendingMapping`,
+  `Typeahead`, `StickyPrefix` or `FileRequest`.
+- `would_format()`, on `VimEngine` and `VimSession`, says whether typing a
+  key at the cursor would make `'textwidth'` formatting break the line,
+  honouring `'formatoptions'`, the comment leader and Replace.
+- `discard_held_keys()`, on `VimEngine` and `VimSession`, drops held keys
+  and the rest of a mapping or macro waiting in typeahead, for a host that
+  detaches or recovers from a panic.
+- `HostRequestKind::is_file_request()` names the requests that hold keys
+  while deferred.
+- `HostOwnedOptions` and `set_host_owned_options()` (on `VimEngine` and
+  `VimSession`; `VimEngine::host_owned_options()` reads them back): a host
+  declares the options it owns, by full or short name, and the
+  `'whichwrap'` flags it owns.
+- `UndoTree::is_changed()`: whether the text differs from the last save
+  point, Vim's `curbufIsChanged()`.
+- `HandlerMap::explicit()` tells an explicit `Vim` handler from an unset
+  key; `HandlerMap::set` keeps an explicit `Vim` entry.
+- `FoldProvider::screen_rows()` says how many screen rows a visible line
+  takes, such as 3 for a line the host wraps twice. The default is 1, so
+  existing providers behave as before.
+- `ViewportInfo` gains `last_line` and a `with_last_line()` builder for a
+  host that knows its last fully visible line; without it the engine
+  counts `height` rows from `first_line` as before.
+- `HostCapability::KeepHiddenTarget`. A host that declares it (with
+  `Folding`) keeps a cursor that a motion such as a search, a mark, `%`
+  or `G` left inside a closed fold until the key and its mapping end, and
+  then gets `Effect::UnfoldLine` for that line. So `/foo<CR>x` acts at the
+  match and `n` reaches every match in one fold. A change reported in
+  Insert mode on a hidden line opens its fold too. It is not in
+  `HostCapabilitySet::FULL`, so no host changes until it asks.
+- `VimOptions::whichwrap_has()`, `VimOptions::backspace_nostop()`,
+  `VimOptions::foldopen()` and `set_foldopen()`.
+
+### Bug Fixes
+
+- Fixed panics and debug assertions in Insert mode:
+  - `<C-o>v` stays in Visual until an operator or Esc ends it (Vim's
+    `normal_end()`); the stale selection could run past the end of the
+    text.
+  - A delete before the insert start (`<C-u>`, `<C-w>`, `<BS>` with
+    nothing typed) moves the start back, as Vim's `ins_bs()` does; a later
+    `<C-u>` could land inside a multibyte character.
+  - A mapping that leaves Insert while it waited for the argument of
+    `<C-r>`, `<C-k>`, `<C-v>`, `<C-g>` or `<C-x>` ends that wait.
+  - After a single `<C-r>`, a key that names no register ends the wait,
+    as Vim's `ins_reg()`.
+
+### Tests
+
+- 44 new Insert fidelity cases, their goldens taken from Vim 9.1's
+  source, and the recorded `@<C-c>` case no longer expects E354; 6,345
+  fidelity cases pass. New suites cover each key claim table and every `KeyHold`
+  variant, the modifier rules, the viewport motions over folds with a
+  host's last line and wrapped rows, the end of a key with and without
+  `KeepHiddenTarget`, the write flag against the save point, window
+  commands from Visual, and held keys behind a deferred write. 78 known
+  failures remain, all as recorded.
+
 ## v0.10.1
 
 ### Behaviour Changes
