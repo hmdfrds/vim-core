@@ -373,8 +373,10 @@ const OPTION_NAMES: &[&str] = &[
     "siso",
     "smartcase",
     "smartindent",
+    "smarttab",
     "so",
     "softtabstop",
+    "sta",
     "sts",
     "sw",
     "tabstop",
@@ -439,6 +441,10 @@ const OPTION_DESCRIPTIONS: &[(&str, &str)] = &[
     ),
     ("smartindent", "Smart C-like autoindent"),
     (
+        "smarttab",
+        "Backspace in leading white space deletes a shiftwidth",
+    ),
+    (
         "softtabstop",
         "Columns for Tab in insert mode (0=tabstop, -1=shiftwidth)",
     ),
@@ -488,6 +494,7 @@ fn canonical_option_name(name: &str) -> &str {
         "si" => "smartindent",
         "siso" => "sidescrolloff",
         "so" => "scrolloff",
+        "sta" => "smarttab",
         "sts" => "softtabstop",
         "sw" => "shiftwidth",
         "tm" => "timeoutlen",
@@ -530,6 +537,7 @@ const BOOL_OPTIONS: &[&str] = &[
     "relativenumber",
     "smartcase",
     "smartindent",
+    "smarttab",
     "wrapscan",
 ];
 
@@ -599,6 +607,7 @@ fn get_bool_value(canonical: &str, options: &VimOptions) -> bool {
         "relativenumber" => options.relativenumber(),
         "smartcase" => options.smartcase(),
         "smartindent" => options.smartindent(),
+        "smarttab" => options.smarttab(),
         "wrapscan" => options.wrapscan(),
         _ => false,
     }

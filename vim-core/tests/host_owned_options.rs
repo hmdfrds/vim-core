@@ -112,11 +112,13 @@ fn softtabstop_is_skipped() {
 #[test]
 fn smarttab_is_skipped() {
     let mut engine = engine();
+    let before = engine.options().smarttab();
     for command in ["set sta", "set nosmarttab", "set invsta", "set sta!"] {
         warns(&mut engine, command, "'smarttab'");
     }
-    // vim-core keeps no 'smarttab' value, so the query names the owner.
-    query(&mut engine, "set sta?", "smarttab: owned by the editor");
+    assert_eq!(engine.options().smarttab(), before);
+    let expected = if before { "smarttab" } else { "nosmarttab" };
+    query(&mut engine, "set sta?", expected);
 }
 
 #[test]

@@ -241,6 +241,9 @@ pub struct VimOptions {
     autoindent: bool,
     /// Smart autoindent (recognizes C-like syntax).
     smartindent: bool,
+    /// Backspace in leading white space deletes back to a 'shiftwidth'
+    /// column instead of one character.
+    smarttab: bool,
 
     // ── Search ───────────────────────────────────────────────────────────
     /// Ignore case in search patterns.
@@ -491,6 +494,15 @@ impl VimOptions {
     #[must_use]
     pub const fn smartindent(&self) -> bool {
         self.smartindent
+    }
+
+    /// Whether 'smarttab' is on: a Backspace in leading white space deletes
+    /// back to the previous 'shiftwidth' column. Neovim's default; Vim's is
+    /// off.
+    #[inline]
+    #[must_use]
+    pub const fn smarttab(&self) -> bool {
+        self.smarttab
     }
 
     // ── Search getters ───────────────────────────────────────────────────
@@ -813,6 +825,12 @@ impl VimOptions {
     #[inline]
     pub const fn set_smartindent(&mut self, value: bool) {
         self.smartindent = value;
+    }
+
+    /// Set 'smarttab'.
+    #[inline]
+    pub const fn set_smarttab(&mut self, value: bool) {
+        self.smarttab = value;
     }
 
     /// Set ignorecase.
@@ -1450,6 +1468,7 @@ impl VimOptions {
             OptionId::ExpandTab => OptionValue::Bool(self.expandtab()),
             OptionId::AutoIndent => OptionValue::Bool(self.autoindent()),
             OptionId::SmartIndent => OptionValue::Bool(self.smartindent()),
+            OptionId::SmartTab => OptionValue::Bool(self.smarttab()),
             OptionId::Number => OptionValue::Bool(self.number()),
             OptionId::RelativeNumber => OptionValue::Bool(self.relativenumber()),
             OptionId::GDefault => OptionValue::Bool(self.gdefault()),
@@ -1534,6 +1553,11 @@ impl VimOptions {
             OptionId::SmartIndent => {
                 if let OptionValue::Bool(v) = value {
                     self.set_smartindent(*v);
+                }
+            }
+            OptionId::SmartTab => {
+                if let OptionValue::Bool(v) = value {
+                    self.set_smarttab(*v);
                 }
             }
             OptionId::Number => {
@@ -1729,6 +1753,7 @@ impl VimOptions {
             OptionId::SoftTabStop,
             OptionId::FormatOptions,
             OptionId::Comments,
+            OptionId::SmartTab,
         ];
 
         let mut result = global.clone();
@@ -1831,6 +1856,7 @@ impl Default for VimOptions {
             expandtab: true,
             autoindent: true,
             smartindent: false,
+            smarttab: true,
             ignorecase: false,
             smartcase: false,
             hlsearch: true,
@@ -1902,6 +1928,8 @@ impl<'de> serde::Deserialize<'de> for VimOptions {
             expandtab: bool,
             autoindent: bool,
             smartindent: bool,
+            #[serde(default = "default_smarttab")]
+            smarttab: bool,
             ignorecase: bool,
             smartcase: bool,
             hlsearch: bool,
@@ -2001,6 +2029,9 @@ impl<'de> serde::Deserialize<'de> for VimOptions {
         fn default_quoteescape() -> VimString {
             VimString::from_static("\\")
         }
+        const fn default_smarttab() -> bool {
+            true
+        }
         fn default_langremap() -> bool {
             true
         }
@@ -2023,6 +2054,7 @@ impl<'de> serde::Deserialize<'de> for VimOptions {
             expandtab: raw.expandtab,
             autoindent: raw.autoindent,
             smartindent: raw.smartindent,
+            smarttab: raw.smarttab,
             ignorecase: raw.ignorecase,
             smartcase: raw.smartcase,
             hlsearch: raw.hlsearch,

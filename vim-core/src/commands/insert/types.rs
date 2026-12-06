@@ -189,6 +189,10 @@ pub struct InsertContext<'text> {
     /// indent with tabs under `noexpandtab`.
     pub expandtab: bool,
 
+    /// 'smarttab': a Backspace in leading white space deletes back to the
+    /// previous 'shiftwidth' column. Off, it deletes one character.
+    pub smarttab: bool,
+
     /// Auto-pair configuration. `None` means auto-pairing is disabled.
     pub auto_pairs: Option<&'text AutoPairs>,
 
@@ -216,6 +220,7 @@ impl<'text> InsertContext<'text> {
             shift_width: 4,
             tabstop: 4,
             expandtab: true,
+            smarttab: true,
             auto_pairs: None,
             word_chars: &DEFAULT_INSERT_WORD_CHARS,
             word_erase_style: WordEraseStyle::Vi,
@@ -251,6 +256,14 @@ impl<'text> InsertContext<'text> {
     #[must_use]
     pub const fn with_tabstop(mut self, tabstop: usize) -> Self {
         self.tabstop = tabstop;
+        self
+    }
+
+    /// Set 'smarttab' (see [`Self::smarttab`]).
+    #[inline]
+    #[must_use]
+    pub const fn with_smarttab(mut self, smarttab: bool) -> Self {
+        self.smarttab = smarttab;
         self
     }
 

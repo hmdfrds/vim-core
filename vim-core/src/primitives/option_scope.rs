@@ -148,6 +148,10 @@ pub enum OptionId {
 
     /// `belloff` — suppress bell emissions (global).
     BellOff = 28,
+
+    /// `smarttab`: a Backspace in leading white space deletes back to the
+    /// previous 'shiftwidth' column (global).
+    SmartTab = 32,
 }
 
 impl OptionId {
@@ -167,7 +171,8 @@ impl OptionId {
             | Self::Number
             | Self::RelativeNumber
             | Self::VisualStar
-            | Self::BellOff => OptionKind::Bool,
+            | Self::BellOff
+            | Self::SmartTab => OptionKind::Bool,
 
             Self::TimeoutLen
             | Self::UndoLevels
@@ -208,7 +213,8 @@ impl OptionId {
             | Self::UndoLevels
             | Self::VisualStar
             | Self::UndoAutoGroupMs
-            | Self::BellOff => OptionScope::Global,
+            | Self::BellOff
+            | Self::SmartTab => OptionScope::Global,
 
             Self::TabStop
             | Self::ShiftWidth
@@ -393,6 +399,7 @@ mod tests {
         assert_eq!(OptionId::UndoLevels.scope(), OptionScope::Global);
         assert_eq!(OptionId::UndoAutoGroupMs.scope(), OptionScope::Global);
         assert_eq!(OptionId::BellOff.scope(), OptionScope::Global);
+        assert_eq!(OptionId::SmartTab.scope(), OptionScope::Global);
     }
 
     #[test]
