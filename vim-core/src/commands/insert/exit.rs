@@ -20,7 +20,9 @@ pub fn compute_exit_cursor(ctx: &InsertExitContext<'_>) -> usize {
     let insert_offset = ctx.insert_offset.get();
     let last_char_is_newline = ctx.accumulated_text.ends_with('\n');
 
-    let grapheme_len = if last_char_is_newline || ctx.is_open_line_no_text {
+    // edit.c ins_esc() moves back unless the cursor is in column 0, also
+    // when an o or O that typed nothing joined its line back.
+    let grapheme_len = if last_char_is_newline {
         0 // Don't move back past newline
     } else if !ctx.accumulated_text.is_empty() {
         ctx.accumulated_text

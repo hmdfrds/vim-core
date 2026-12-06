@@ -7114,6 +7114,39 @@
     "reg": "",
     "regtype": ""
    }
+  },
+  {
+   "name": "counted o with a join and a delete repeated",
+   "lines": [
+    "abc",
+    "de"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "2o<BS><BS><Esc>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "a",
+     "de"
+    ],
+    "cursor": [
+     0,
+     0
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
   }
  ]
 }
