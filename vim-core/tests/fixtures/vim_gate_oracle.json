@@ -7378,6 +7378,299 @@
     "reg": "",
     "regtype": ""
    }
+  },
+  {
+   "name": "counted_insert_tab_at_each_column",
+   "lines": [
+    "  e"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "3ia<Tab>b<Esc>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": true,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "a       ba      ba      b  e"
+    ],
+    "cursor": [
+     0,
+     24
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "replace_repeat_leading_backspaces",
+   "lines": [
+    "abcd",
+    "efgh"
+   ],
+   "cursor": [
+    0,
+    2
+   ],
+   "keys": "R<BS><BS>xy<Esc>j.",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "xycdxy",
+     "efgh"
+    ],
+    "cursor": [
+     0,
+     5
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "dot repeat types an expandtab Tab again at its column",
+   "lines": [
+    "fin"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "la<Tab><Esc>.",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": true,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "fi              n"
+    ],
+    "cursor": [
+     0,
+     15
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "curswant after a dot repeat of o with an autoindent",
+   "lines": [
+    "\t",
+    "abcdefghijkl"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "oxy<Esc>.k",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": true,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "\t",
+     "        xy",
+     "        xy",
+     "abcdefghijkl"
+    ],
+    "cursor": [
+     1,
+     9
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "dot of Replace types an expandtab Tab again at its new column",
+   "lines": [
+    "abc def ghi jkl mno pqr",
+    "x"
+   ],
+   "cursor": [
+    0,
+    2
+   ],
+   "keys": "R<Tab>h<Esc>j0.",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": true,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "ab      hdef ghi jkl mno pqr",
+     "        h"
+    ],
+    "cursor": [
+     1,
+     8
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "o under noexpandtab copies a Tab indent as a Tab",
+   "lines": [
+    "\tx"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "oy",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": false,
+    "ts": 4,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "\tx",
+     "\ty"
+    ],
+    "cursor": [
+     1,
+     1
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "O under noexpandtab builds the indent width with Tabs",
+   "lines": [
+    "      x"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "Oy",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": false,
+    "ts": 4,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "\t  y",
+     "      x"
+    ],
+    "cursor": [
+     0,
+     3
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "dot repeat of an empty append moves back on Esc",
+   "lines": [
+    "xyz",
+    "ab"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "a<Esc>.",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "xyz",
+     "ab"
+    ],
+    "cursor": [
+     0,
+     1
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "dot repeat of an empty A moves back on Esc",
+   "lines": [
+    "xyz",
+    "ab"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "A<Esc>.",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "xyz",
+     "ab"
+    ],
+    "cursor": [
+     0,
+     2
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
   }
  ]
 }
