@@ -602,6 +602,24 @@ impl InsertState {
         self.replaced_chars.push(ch);
     }
 
+    /// Push what a Tab that 'expandtab' made `spaces` spaces replaced: the
+    /// first space overwrites `original`, and Vim's `ins_tab()` pushes a NUL
+    /// for each further space, which a backspace just deletes. In Virtual
+    /// Replace mode every space overwrites, so only `original` is kept.
+    pub fn push_replaced_tab(
+        &mut self,
+        original: ReplacedChar,
+        spaces: usize,
+        virtual_replace: bool,
+    ) {
+        self.replaced_chars.push(original);
+        if !virtual_replace {
+            for _ in 1..spaces {
+                self.replaced_chars.push(ReplacedChar::InsertedAtEol);
+            }
+        }
+    }
+
     /// The blanks that the line break on top of the replace stack deleted
     /// after the cursor, in text order (see
     /// [`ReplacedChar::BlankAfterLineBreak`]).

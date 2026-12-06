@@ -6854,6 +6854,133 @@
     "reg": "",
     "regtype": ""
    }
+  },
+  {
+   "name": "Replace backspace after one expandtab Tab keeps the replaced char gone",
+   "lines": [
+    "ab"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "R<Tab><BS><CR>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": true,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "a      ",
+     ""
+    ],
+    "cursor": [
+     1,
+     0
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "Replace backspaces over a whole expandtab Tab restore the char",
+   "lines": [
+    "abc"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "R<Tab><BS><BS><BS><BS><BS><BS><BS>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": true,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "abc"
+    ],
+    "cursor": [
+     0,
+     0
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "dot of Replace types a Tab again less the spaces backspaced",
+   "lines": [
+    "abc def ghi jkl mno pqr",
+    "x"
+   ],
+   "cursor": [
+    0,
+    2
+   ],
+   "keys": "R<Tab><Tab><BS>h<Esc>j0.",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": true,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "ab             hef ghi jkl mno pqr",
+     "               h"
+    ],
+    "cursor": [
+     1,
+     15
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "dot of a Replace Tab that backspaces took away overwrites from a new column",
+   "lines": [
+    "abcdefghijklmnopqrstuv here."
+   ],
+   "cursor": [
+    0,
+    23
+   ],
+   "keys": "R<Tab><BS><Esc>hh.",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": true,
+    "ts": 4,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "abcdefghijklmnopqrst   v here."
+    ],
+    "cursor": [
+     0,
+     22
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
   }
  ]
 }

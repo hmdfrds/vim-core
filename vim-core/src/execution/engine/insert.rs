@@ -467,9 +467,20 @@ pub(super) fn apply_cursor_mutations(
     match (command, precomputed) {
         (
             Command::Insert(InsertKind::Char { .. }),
-            InsertPrecomputed::ReplaceChar { original_char, .. }
-            | InsertPrecomputed::ReplaceTab { original_char, .. },
+            InsertPrecomputed::ReplaceChar { original_char, .. },
         ) => insert_state.push_replaced(*original_char),
+        (
+            Command::Insert(InsertKind::Char { .. }),
+            InsertPrecomputed::ReplaceTab {
+                spaces,
+                original_char,
+                ..
+            },
+        ) => insert_state.push_replaced_tab(
+            *original_char,
+            *spaces,
+            mode == crate::mode::InsertMode::VirtualReplace,
+        ),
         // In Replace mode, Enter inserts a newline (doesn't overwrite).
         // Push LineBoundary sentinel so backspace can join the line back.
         (Command::Insert(InsertKind::Char { .. }), InsertPrecomputed::Newline { .. })
