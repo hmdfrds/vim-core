@@ -442,6 +442,7 @@ impl<H: VimHost> VimSession<H> {
 
         let drain_requests = self.drain_pending();
         host_requests.extend(drain_requests);
+        self.unfold_hidden_cursor();
 
         ProcessResult {
             consumed,
@@ -525,6 +526,7 @@ impl<H: VimHost> VimSession<H> {
 
         let drain_requests = self.drain_pending();
         host_requests.extend(drain_requests);
+        self.unfold_hidden_cursor();
 
         ProcessResult {
             consumed,
@@ -668,6 +670,9 @@ impl<H: VimHost> VimSession<H> {
 
         let mut host_requests = Vec::new();
         self.handle_sync_requests(response.host_requests(), &mut host_requests, 0);
+        if self.engine.mode().is_insert() {
+            self.unfold_hidden_cursor();
+        }
 
         ProcessResult {
             consumed,
@@ -863,6 +868,32 @@ impl<H: VimHost> VimSession<H> {
                     }
                 }
             }
+        }
+    }
+
+    /// With [`HostCapability::KeepHiddenTarget`], open the closed fold that
+    /// hides the cursor's line. Runs when a key and its mapping end: Godot
+    /// cannot draw a cursor in a closed fold, where Vim draws it on the fold
+    /// (`normal.c` `normal_search`, `foldOpenCursor`).
+    pub(crate) fn unfold_hidden_cursor(&mut self) {
+        if !self.capabilities.has(HostCapability::KeepHiddenTarget)
+            || !self.capabilities.has(HostCapability::Folding)
+        {
+            return;
+        }
+        let line = {
+            let mut providers = self
+                .safety
+                .query(|| Some(self.host.providers()))
+                .unwrap_or_default();
+            if self.safety.is_disabled(HostCapability::Folding as u8) {
+                providers.fold = None;
+            }
+            self.engine
+                .hidden_cursor_line(&providers, self.host.text(), self.host.cursor_offset())
+        };
+        if let Some(line) = line {
+            self.deliver_effects(&[Effect::UnfoldLine { line }]);
         }
     }
 
@@ -1309,6 +1340,22 @@ pub enum HostCapability {
     /// When declared: `HostResponse.key_hints` is computed from engine state.
     /// When absent: `key_hints` is always `None` (zero computation cost).
     WhichKey = 26,
+
+    // ── Closed folds (bit 27) ───────────────────────────────────────────
+    /// The host can hold the cursor on a line a closed fold hides until the
+    /// key ends.
+    ///
+    /// When declared: a search, mark, `%`, `G` or word motion that lands
+    /// inside a closed fold keeps that place for the rest of the key (and of
+    /// its mapping), and when the key ends with the cursor on a hidden line
+    /// the session delivers `UnfoldLine` for it. A change the host reports
+    /// in Insert mode on a hidden line opens its fold the same way.
+    /// When absent: no `UnfoldLine` is delivered for the cursor, and the
+    /// host places a hidden cursor itself.
+    ///
+    /// Not part of [`HostCapabilitySet::FULL`]: it changes where the cursor
+    /// ends, so a host turns it on by name.
+    KeepHiddenTarget = 27,
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -1369,7 +1416,8 @@ impl HostCapabilitySet {
             | (1 << HostCapability::YankHighlight as u64),
     );
 
-    /// Full capabilities — everything vim-core can produce.
+    /// Full capabilities — everything vim-core can produce. Leaves out
+    /// [`HostCapability::KeepHiddenTarget`], which changes behaviour.
     pub const FULL: Self = Self(
         (1 << HostCapability::TextMutation as u64)
             | (1 << HostCapability::CursorMovement as u64)
@@ -1885,7 +1933,8 @@ pub fn fallback_effect(kind: EffectKind, caps: HostCapabilitySet) -> Option<Effe
         | HostCapability::Completion
         | HostCapability::Reindent
         | HostCapability::CommandWindow
-        | HostCapability::NativeInsert => None,
+        | HostCapability::NativeInsert
+        | HostCapability::KeepHiddenTarget => None,
     }
 }
 

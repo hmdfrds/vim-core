@@ -170,6 +170,8 @@ pub(super) fn position_at_column(ctx: &MotionContext<'_>, target_line: usize) ->
 }
 
 /// `+` or `<Enter>` - Move down `[count]` lines to first non-blank.
+///
+/// A closed fold counts as one line, as for `j`.
 pub fn plus(ctx: &MotionContext<'_>) -> MotionResult {
     let cursor = ctx.cursor.get();
     let current_line = line_of(ctx.text, cursor);
@@ -179,7 +181,12 @@ pub fn plus(ctx: &MotionContext<'_>) -> MotionResult {
         return MotionResult::Position(Offset::new(0));
     }
 
-    let target_line = (current_line + ctx.count_usize()).min(total_lines - 1);
+    let target_line = next_visible_line_down(
+        current_line,
+        ctx.count_usize(),
+        total_lines,
+        ctx.providers.fold,
+    );
     let line_start_pos = line_start(ctx.text, target_line).unwrap_or(0);
 
     if let Some(content) = line_content(ctx.text, target_line) {
@@ -191,10 +198,12 @@ pub fn plus(ctx: &MotionContext<'_>) -> MotionResult {
 }
 
 /// `-` - Move up `[count]` lines to first non-blank.
+///
+/// A closed fold counts as one line, as for `k`.
 pub fn minus(ctx: &MotionContext<'_>) -> MotionResult {
     let cursor = ctx.cursor.get();
     let current_line = line_of(ctx.text, cursor);
-    let target_line = current_line.saturating_sub(ctx.count_usize());
+    let target_line = next_visible_line_up(current_line, ctx.count_usize(), ctx.providers.fold);
     let line_start_pos = line_start(ctx.text, target_line).unwrap_or(0);
 
     if let Some(content) = line_content(ctx.text, target_line) {
@@ -216,7 +225,7 @@ pub fn underscore(ctx: &MotionContext<'_>) -> MotionResult {
     let target_line = if total_lines == 0 {
         0
     } else {
-        (current_line + lines_down).min(total_lines - 1)
+        next_visible_line_down(current_line, lines_down, total_lines, ctx.providers.fold)
     };
 
     let line_start_pos = line_start(ctx.text, target_line).unwrap_or(0);
@@ -268,8 +277,8 @@ pub fn gj(ctx: &MotionContext<'_>) -> MotionResult {
         if sub + 1 < sub_count {
             sub += 1;
         } else {
-            let next_line = line + 1;
-            if next_line >= total_lines {
+            let next_line = next_visible_line_down(line, 1, total_lines, ctx.providers.fold);
+            if next_line == line {
                 break;
             }
             line = next_line;
@@ -322,7 +331,7 @@ pub fn gk(ctx: &MotionContext<'_>) -> MotionResult {
         if sub > 0 {
             sub -= 1;
         } else if line > 0 {
-            line -= 1;
+            line = next_visible_line_up(line, 1, ctx.providers.fold);
             let prev_line_text = line_content(ctx.text, line).unwrap_or("");
             sub = display.display_line_count(prev_line_text).saturating_sub(1);
         } else {

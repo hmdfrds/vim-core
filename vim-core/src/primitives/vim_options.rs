@@ -18,6 +18,9 @@ use super::option_scope::{is_sentinel, OptionId, OptionOverrides, OptionScope, O
 use super::subword_config::SubwordConfig;
 use super::word_char_set::WordCharSet;
 
+/// Vim's default `'foldopen'` (`optiondefs.h`).
+const DEFAULT_FOLDOPEN: &str = "block,hor,mark,percent,quickfix,search,tag,undo";
+
 /// A single auto-pair: opener and closer characters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -374,6 +377,11 @@ pub struct VimOptions {
     /// Maximum lines to cross when `multiline_find` is enabled.
     /// Default: 5. Setting to 0 is equivalent to `multiline_find=false`.
     multiline_find_range: usize,
+
+    // ── Folds ───────────────────────────────────────────────────────────
+    /// `'foldopen'`, kept for `:set`. The engine opens the fold that hides
+    /// the cursor when a key ends, whatever it says.
+    foldopen: VimString,
 
     // ── Reporting ────────────────────────────────────────────────────────
     /// Minimum number of lines changed before a message is shown.
@@ -1158,6 +1166,23 @@ impl VimOptions {
         self.multiline_find_range = value;
     }
 
+    // ── Fold getters/setters ─────────────────────────────────────────────
+
+    /// `'foldopen'`, as `:set` stored it. Nothing reads it: a host with
+    /// `KeepHiddenTarget` opens the fold that hides the cursor when any key
+    /// ends.
+    #[inline]
+    #[must_use]
+    pub fn foldopen(&self) -> &str {
+        &self.foldopen
+    }
+
+    /// Set `'foldopen'`.
+    #[inline]
+    pub fn set_foldopen(&mut self, value: &str) {
+        self.foldopen = value.into();
+    }
+
     // ── Reporting getters/setters ────────────────────────────────────────
 
     /// Minimum lines changed before a message is shown (Vim `report` option).
@@ -1847,6 +1872,7 @@ impl Default for VimOptions {
             undo_auto_group_ms: None,
             multiline_find: false,
             multiline_find_range: 5,
+            foldopen: VimString::from_static(DEFAULT_FOLDOPEN),
             report: 2,
             word_erase_style: WordEraseStyle::Vi,
             showmatch: false,
@@ -1923,6 +1949,8 @@ impl<'de> serde::Deserialize<'de> for VimOptions {
             multiline_find: bool,
             #[serde(default = "default_multiline_find_range")]
             multiline_find_range: usize,
+            #[serde(default = "default_foldopen")]
+            foldopen: VimString,
             #[serde(default = "default_report")]
             report: u32,
             #[serde(default)]
@@ -1957,6 +1985,9 @@ impl<'de> serde::Deserialize<'de> for VimOptions {
         }
         fn default_multiline_find_range() -> usize {
             5
+        }
+        fn default_foldopen() -> VimString {
+            VimString::from_static(DEFAULT_FOLDOPEN)
         }
         fn default_report() -> u32 {
             2
@@ -2030,6 +2061,7 @@ impl<'de> serde::Deserialize<'de> for VimOptions {
             undo_auto_group_ms: raw.undo_auto_group_ms,
             multiline_find: raw.multiline_find,
             multiline_find_range: raw.multiline_find_range,
+            foldopen: raw.foldopen,
             report: raw.report,
             word_erase_style: raw.word_erase_style,
             showmatch: raw.showmatch,

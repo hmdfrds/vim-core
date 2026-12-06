@@ -1041,6 +1041,23 @@ impl VimEngine {
         self.engine_providers.fold = Some(Box::new(crate::document::HostFoldProvider::new(hidden)));
     }
 
+    /// The line of `cursor` in `text` when a closed fold hides it, by the
+    /// fold provider of `providers` or else the pushed fold state.
+    pub(crate) fn hidden_cursor_line(
+        &self,
+        providers: &crate::document::Providers<'_>,
+        text: &str,
+        cursor: usize,
+    ) -> Option<LineNumber> {
+        let merged = self.engine_providers.merge_with(providers);
+        let fold = merged.fold?;
+        let line = LineNumber::new(crate::commands::helpers::line_of(
+            text,
+            cursor.min(text.len()),
+        ));
+        fold.is_folded(line).then_some(line)
+    }
+
     /// Clear the pushed fold state.
     ///
     /// After clearing, the engine treats all lines as visible (no fold

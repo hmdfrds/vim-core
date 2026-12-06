@@ -21,7 +21,7 @@ use crate::commands::helpers::{
     first_non_blank_in_line, line_content, line_end, line_of, line_start,
 };
 use crate::commands::CommandResult;
-use crate::document::{IndentProvider, IndentResult};
+use crate::document::{FoldProvider, IndentProvider, IndentResult};
 use crate::effects::Effects;
 use crate::primitives::InsertEntryType;
 use crate::primitives::{LineNumber, MotionType, Offset, Range, RegisterName};
@@ -149,6 +149,45 @@ pub fn execute(
     effects = effects.set_cursor(Offset::new(entry_offset));
 
     CommandResult::effects_only(effects.into_raw_closed())
+}
+
+/// The cursor `o` or `O` opens a line from when a closed fold is at
+/// `cursor`, as Vim's `normal.c` `n_opencmd` moves it, with the line that
+/// shows a fold outside the fold:
+///
+/// | Key | Cursor on | New line |
+/// |---|---|---|
+/// | `o` | the line that shows a fold | below the fold's last line |
+/// | `o` | a hidden line | below the fold's last line |
+/// | `O` | the line that shows a fold | above it |
+/// | `O` | a hidden line | above the line that shows the fold |
+///
+/// Other entries, and a cursor away from closed folds, keep `cursor`.
+#[must_use]
+pub fn open_line_cursor(
+    text: &str,
+    cursor: usize,
+    entry_type: InsertEntryType,
+    fold: Option<&dyn FoldProvider>,
+) -> usize {
+    let Some(fold) = fold else {
+        return cursor;
+    };
+    let line = line_of(text, cursor);
+    let target = match entry_type {
+        InsertEntryType::NewLineBelow => fold
+            .enclosing_fold(LineNumber::new(line))
+            .or_else(|| fold.enclosing_fold(LineNumber::new(line + 1)))
+            .map(|(_, end)| end.get()),
+        InsertEntryType::NewLineAbove => fold
+            .enclosing_fold(LineNumber::new(line))
+            .map(|(start, _)| start.get().saturating_sub(1)),
+        _ => None,
+    };
+    match target {
+        Some(target) if target != line => line_start(text, target).unwrap_or(cursor),
+        _ => cursor,
+    }
 }
 
 /// `o`: Insert newline + indent below current line (structural effects only).

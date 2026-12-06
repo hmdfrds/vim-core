@@ -8,7 +8,8 @@ use crate::primitives::{Direction, LineNumber};
 /// Provider for fold-aware navigation.
 ///
 /// Shells implement this to expose their folding state to the engine.
-/// The engine uses this for fold-aware `j`/`k` motions and `zj`/`zk`.
+/// The engine uses this for fold-aware `j`/`k` motions, `zj`/`zk` and the
+/// viewport motions.
 ///
 /// If no `FoldProvider` is supplied, the engine treats all lines as visible.
 ///
@@ -25,6 +26,22 @@ pub trait FoldProvider: Send {
 
     /// Check if a line is currently folded (hidden).
     fn is_folded(&self, line: LineNumber) -> bool;
+
+    /// The screen rows a line that is not folded takes, such as 3 for a line
+    /// the host wraps twice.
+    ///
+    /// Viewport motions (`H`, `M`, `L`, the scroll keys and `'scrolloff'`)
+    /// count rows. The engine asks only about lines [`is_folded`] calls
+    /// visible and gives a folded line no row, so a closed fold counts as one
+    /// row: the line the host shows for it.
+    ///
+    /// Default: 1.
+    ///
+    /// [`is_folded`]: FoldProvider::is_folded
+    fn screen_rows(&self, line: LineNumber) -> usize {
+        let _ = line;
+        1
+    }
 
     /// Return the enclosing closed fold range for a line, if any.
     ///

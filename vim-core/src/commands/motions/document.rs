@@ -7,11 +7,12 @@
 //! Plain functions, not trait methods. Each motion is a standalone
 //! function called directly from dispatch.
 
-use super::types::{MotionContext, MotionResult};
+use super::types::{MotionContext, MotionResult, ViewportInfo};
 use crate::commands::helpers::{
     first_non_blank_in_line, line_content, line_count, line_of, line_start,
 };
-use crate::primitives::Offset;
+use crate::document::FoldProvider;
+use crate::primitives::{Direction, LineNumber, Offset};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Document Motions
@@ -83,55 +84,169 @@ pub fn percent(ctx: &MotionContext<'_>) -> MotionResult {
 /// `H` - Top of visible screen.
 ///
 /// With `nostartofline` (Neovim default), preserves cursor column.
+/// With a closed fold in the window the fold counts as one line and the
+/// count stops at the bottom line (Vim `normal.c` `nv_scroll`).
 #[allow(non_snake_case, reason = "Vim motion name")]
 pub fn H(ctx: &MotionContext<'_>) -> MotionResult {
-    match ctx.viewport {
-        Some(viewport) => {
-            // H goes to first visible line + (count - 1)
-            let offset = (ctx.count_usize()).saturating_sub(1);
-            let target_line = viewport.first_line + offset;
-            let total = line_count(ctx.text);
-            let clamped = target_line.min(total.saturating_sub(1));
-            goto_line_preserve_column(ctx.text, clamped, ctx.cursor.get())
+    let Some(viewport) = ctx.viewport else {
+        return MotionResult::NeedsViewport;
+    };
+    let Some(screen) = Screen::new(ctx) else {
+        return MotionResult::Position(Offset::new(0));
+    };
+    let top = screen.top(viewport);
+    let bottom = screen.bottom(viewport);
+    let target = if screen.folds_between(top, bottom) {
+        let mut line = top;
+        for _ in 1..ctx.count_usize() {
+            match screen.down(line) {
+                Some(next) if line < bottom => line = next,
+                _ => break,
+            }
         }
-        None => MotionResult::NeedsViewport,
-    }
+        line
+    } else {
+        (top + ctx.count_usize().saturating_sub(1)).min(screen.last)
+    };
+    goto_line_preserve_column(ctx.text, target, ctx.cursor.get())
 }
 
 /// `M` - Middle of visible screen.
 ///
-/// With `nostartofline` (Neovim default), preserves cursor column.
+/// With `nostartofline` (Neovim default), preserves cursor column. The line
+/// that holds the middle row of the rows the text fills (Vim `normal.c`
+/// `nv_scroll`).
 #[allow(non_snake_case, reason = "Vim motion name")]
 pub fn M(ctx: &MotionContext<'_>) -> MotionResult {
-    match ctx.viewport {
-        Some(viewport) => {
-            // M goes to middle of visible area, clamped to actual content
-            let total = line_count(ctx.text);
-            let last_visible = (viewport.first_line + viewport.height.saturating_sub(1))
-                .min(total.saturating_sub(1));
-            let middle = usize::midpoint(viewport.first_line, last_visible);
-            goto_line_preserve_column(ctx.text, middle, ctx.cursor.get())
+    let Some(viewport) = ctx.viewport else {
+        return MotionResult::NeedsViewport;
+    };
+    let Some(screen) = Screen::new(ctx) else {
+        return MotionResult::Position(Offset::new(0));
+    };
+    let top = screen.top(viewport);
+    let bottom = screen.bottom(viewport);
+    let height = viewport.height.max(1);
+    let filled = if screen.down(bottom).is_none() {
+        screen.rows_between(top, bottom).min(height)
+    } else {
+        height
+    };
+    let half = filled.div_ceil(2).max(1);
+    let mut line = top;
+    let mut used = 0;
+    loop {
+        used += screen.rows(line);
+        if used >= half {
+            break;
         }
-        None => MotionResult::NeedsViewport,
+        match screen.down(line) {
+            Some(next) => line = next,
+            None => break,
+        }
     }
+    if line != top && used > height {
+        line = screen.up(line).unwrap_or(top);
+    }
+    goto_line_preserve_column(ctx.text, line, ctx.cursor.get())
 }
 
 /// `L` - Bottom of visible screen.
 ///
 /// With `nostartofline` (Neovim default), preserves cursor column.
+/// With a closed fold in the window the fold counts as one line and the
+/// count stops at the top line (Vim `normal.c` `nv_scroll`).
 #[allow(non_snake_case, reason = "Vim motion name")]
 pub fn L(ctx: &MotionContext<'_>) -> MotionResult {
-    match ctx.viewport {
-        Some(viewport) => {
-            // L goes to last visible line - (count - 1), clamped to actual content
-            let total = line_count(ctx.text);
-            let last_visible = (viewport.first_line + viewport.height.saturating_sub(1))
-                .min(total.saturating_sub(1));
-            let offset = (ctx.count_usize()).saturating_sub(1);
-            let target_line = last_visible.saturating_sub(offset);
-            goto_line_preserve_column(ctx.text, target_line, ctx.cursor.get())
+    let Some(viewport) = ctx.viewport else {
+        return MotionResult::NeedsViewport;
+    };
+    let Some(screen) = Screen::new(ctx) else {
+        return MotionResult::Position(Offset::new(0));
+    };
+    let top = screen.top(viewport);
+    let bottom = screen.bottom(viewport);
+    let back = ctx.count_usize().saturating_sub(1);
+    let target = if back > bottom {
+        0
+    } else if screen.folds_between(top, bottom) {
+        let mut line = bottom;
+        for _ in 0..back {
+            match screen.up(line) {
+                Some(prev) if line > top => line = prev,
+                _ => break,
+            }
         }
-        None => MotionResult::NeedsViewport,
+        line
+    } else {
+        bottom.saturating_sub(back)
+    };
+    goto_line_preserve_column(ctx.text, target, ctx.cursor.get())
+}
+
+/// The line `H`, `M` or `L` put the cursor on, moved inside `'scrolloff'`
+/// rows of the window's edges where the buffer goes on past them (Vim
+/// `move.c` `cursor_correct`). The column is kept as `goto_line` would.
+#[must_use]
+pub fn keep_scrolloff(ctx: &MotionContext<'_>, target: Offset) -> Offset {
+    let Some(viewport) = ctx.viewport else {
+        return target;
+    };
+    let Some(screen) = Screen::new(ctx) else {
+        return target;
+    };
+    let so = ctx.options.scrolloff();
+    let top = screen.top(viewport);
+    let bottom = screen.bottom(viewport);
+    let at_start = screen.up(top).is_none();
+    let at_end = screen.down(bottom).is_none();
+    let height = viewport.height.max(1);
+    let (mut above_wanted, mut below_wanted) = (so, so);
+    if at_start {
+        above_wanted = 0;
+        below_wanted = below_wanted.min(height / 2);
+    }
+    if at_end {
+        below_wanted = 0;
+        above_wanted = above_wanted.min((height - 1) / 2);
+    }
+    let cln = line_of(ctx.text, target.get());
+
+    let (mut first, mut last) = (top, bottom);
+    let (mut above, mut below) = (0, 0);
+    while (above < above_wanted || below < below_wanted) && first < last {
+        if below < below_wanted && (below <= above || above >= above_wanted) {
+            below += screen.rows(last);
+            match screen.up(last) {
+                Some(prev) => last = prev,
+                None => break,
+            }
+        }
+        if above < above_wanted && (above < below || below >= below_wanted) {
+            above += screen.rows(first);
+            match screen.down(first) {
+                Some(next) => first = next,
+                None => break,
+            }
+        }
+    }
+    let line = if first == last {
+        first
+    } else if first > last {
+        last
+    } else if cln < first && !at_start {
+        first
+    } else if cln > last && !at_end {
+        last
+    } else {
+        cln
+    };
+    if line == cln {
+        return target;
+    }
+    match goto_line_preserve_column(ctx.text, line, ctx.cursor.get()) {
+        MotionResult::Position(offset) => offset,
+        _ => target,
     }
 }
 
@@ -142,16 +257,18 @@ pub fn L(ctx: &MotionContext<'_>) -> MotionResult {
 /// `Ctrl-D` - Scroll half page down.
 ///
 /// Moves cursor down by half the window height (or count lines if specified).
-/// Cursor goes to first non-blank of the target line.
+/// Cursor goes to first non-blank of the target line. A closed fold counts
+/// as one line.
 pub fn ctrl_d(ctx: &MotionContext<'_>) -> MotionResult {
     let Some(viewport) = ctx.viewport else {
         return MotionResult::NeedsViewport;
     };
-    let total = line_count(ctx.text);
+    let Some(screen) = Screen::new(ctx) else {
+        return MotionResult::Position(Offset::new(0));
+    };
     let current = line_of(ctx.text, ctx.cursor.get());
     let scroll_amount = scroll_half_amount(ctx, viewport.height);
-    let target = (current + scroll_amount).min(total.saturating_sub(1));
-    goto_line_first_non_blank(ctx.text, target)
+    goto_line_first_non_blank(ctx.text, screen.walk_down(current, scroll_amount))
 }
 
 /// `Ctrl-U` - Scroll half page up.
@@ -159,16 +276,18 @@ pub fn ctrl_u(ctx: &MotionContext<'_>) -> MotionResult {
     let Some(viewport) = ctx.viewport else {
         return MotionResult::NeedsViewport;
     };
+    let Some(screen) = Screen::new(ctx) else {
+        return MotionResult::Position(Offset::new(0));
+    };
     let current = line_of(ctx.text, ctx.cursor.get());
     let scroll_amount = scroll_half_amount(ctx, viewport.height);
-    let target = current.saturating_sub(scroll_amount);
-    goto_line_first_non_blank(ctx.text, target)
+    goto_line_first_non_blank(ctx.text, screen.walk_up(current, scroll_amount))
 }
 
 /// Compute scroll amount for half-page scrolls.
 ///
 /// Priority: explicit count > sticky count > half viewport height.
-const fn scroll_half_amount(ctx: &MotionContext<'_>, viewport_height: usize) -> usize {
+pub(crate) const fn scroll_half_amount(ctx: &MotionContext<'_>, viewport_height: usize) -> usize {
     if ctx.explicit_count {
         ctx.count_usize()
     } else if let Some(sticky) = ctx.scroll_half_count {
@@ -178,21 +297,29 @@ const fn scroll_half_amount(ctx: &MotionContext<'_>, viewport_height: usize) -> 
     }
 }
 
+/// Lines a full-page scroll moves: the height less two lines of overlap,
+/// at least one.
+#[must_use]
+pub(crate) const fn page_amount(viewport_height: usize) -> usize {
+    let page = viewport_height.saturating_sub(2);
+    if page == 0 {
+        1
+    } else {
+        page
+    }
+}
+
 /// `Ctrl-F` - Scroll full page forward.
 pub fn ctrl_f(ctx: &MotionContext<'_>) -> MotionResult {
     let Some(viewport) = ctx.viewport else {
         return MotionResult::NeedsViewport;
     };
-    let total = line_count(ctx.text);
+    let Some(screen) = Screen::new(ctx) else {
+        return MotionResult::Position(Offset::new(0));
+    };
     let current = line_of(ctx.text, ctx.cursor.get());
-    // Full page = height - 2 (Vim keeps 2 lines of context), at least 1
-    let scroll_amount = viewport
-        .height
-        .saturating_sub(2)
-        .max(1)
-        .saturating_mul(ctx.count_usize());
-    let target = (current + scroll_amount).min(total.saturating_sub(1));
-    goto_line_first_non_blank(ctx.text, target)
+    let scroll_amount = page_amount(viewport.height).saturating_mul(ctx.count_usize());
+    goto_line_first_non_blank(ctx.text, screen.walk_down(current, scroll_amount))
 }
 
 /// `Ctrl-B` - Scroll full page backward.
@@ -200,34 +327,32 @@ pub fn ctrl_b(ctx: &MotionContext<'_>) -> MotionResult {
     let Some(viewport) = ctx.viewport else {
         return MotionResult::NeedsViewport;
     };
+    let Some(screen) = Screen::new(ctx) else {
+        return MotionResult::Position(Offset::new(0));
+    };
     // If viewport is already at top, cursor doesn't move
-    if viewport.first_line == 0 {
+    if screen.up(screen.top(viewport)).is_none() {
         return MotionResult::Position(ctx.cursor);
     }
     let current = line_of(ctx.text, ctx.cursor.get());
-    let scroll_amount = viewport
-        .height
-        .saturating_sub(2)
-        .max(1)
-        .saturating_mul(ctx.count_usize());
-    let target = current.saturating_sub(scroll_amount);
-    goto_line_first_non_blank(ctx.text, target)
+    let scroll_amount = page_amount(viewport.height).saturating_mul(ctx.count_usize());
+    goto_line_first_non_blank(ctx.text, screen.walk_up(current, scroll_amount))
 }
 
 /// `Ctrl-E` - Scroll viewport down one line.
 ///
 /// Unlike Ctrl-D, this scrolls the viewport without necessarily moving the cursor.
 /// However, if the cursor would go above the visible area, it moves down to stay visible.
-/// In our test harness (small docs that fit on screen), it effectively moves cursor down 1 line.
+/// A closed fold scrolls as one line (Vim `move.c` `scrollup`).
 pub fn ctrl_e(ctx: &MotionContext<'_>) -> MotionResult {
     let Some(viewport) = ctx.viewport else {
         return MotionResult::NeedsViewport;
     };
-    let total = line_count(ctx.text);
+    let Some(screen) = Screen::new(ctx) else {
+        return MotionResult::Position(Offset::new(0));
+    };
     let current = line_of(ctx.text, ctx.cursor.get());
-    let scroll = ctx.count_usize();
-    // New topline after scrolling
-    let new_topline = (viewport.first_line + scroll).min(total.saturating_sub(1));
+    let new_topline = screen.walk_down(screen.top(viewport), ctx.count_usize());
     // If cursor is above new topline, move it down
     let target = if current < new_topline {
         new_topline
@@ -242,13 +367,12 @@ pub fn ctrl_y(ctx: &MotionContext<'_>) -> MotionResult {
     let Some(viewport) = ctx.viewport else {
         return MotionResult::NeedsViewport;
     };
-    let total = line_count(ctx.text);
+    let Some(screen) = Screen::new(ctx) else {
+        return MotionResult::Position(Offset::new(0));
+    };
     let current = line_of(ctx.text, ctx.cursor.get());
-    let scroll = ctx.count_usize();
-    // New bottom of viewport after scrolling up
-    let new_topline = viewport.first_line.saturating_sub(scroll);
-    let new_botline =
-        (new_topline + viewport.height.saturating_sub(1)).min(total.saturating_sub(1));
+    let new_topline = screen.walk_up(screen.top(viewport), ctx.count_usize());
+    let new_botline = screen.bottom_from(new_topline, viewport.height);
     // If cursor is below new bottom, move it up
     let target = if current > new_botline {
         new_botline
@@ -256,6 +380,166 @@ pub fn ctrl_y(ctx: &MotionContext<'_>) -> MotionResult {
         current
     };
     goto_line_first_non_blank(ctx.text, target)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Screen lines
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// The lines a window shows, as the viewport motions count them: a line in
+/// a closed fold takes no row, any other line `FoldProvider::screen_rows`
+/// rows. Without a fold provider every line shows and takes one row.
+#[derive(Clone, Copy)]
+pub(crate) struct Screen<'a> {
+    fold: Option<&'a dyn FoldProvider>,
+    /// The last document line.
+    pub(crate) last: usize,
+}
+
+impl<'a> Screen<'a> {
+    /// `None` for an empty document.
+    pub(crate) fn new(ctx: &MotionContext<'a>) -> Option<Self> {
+        let total = line_count(ctx.text);
+        (total > 0).then(|| Self {
+            fold: ctx.providers.fold,
+            last: total - 1,
+        })
+    }
+
+    fn hidden(&self, line: usize) -> bool {
+        self.fold
+            .is_some_and(|fold| fold.is_folded(LineNumber::new(line)))
+    }
+
+    /// Rows a shown line takes.
+    pub(crate) fn rows(&self, line: usize) -> usize {
+        self.fold
+            .map_or(1, |fold| fold.screen_rows(LineNumber::new(line)).max(1))
+    }
+
+    /// The next shown line after `line`.
+    pub(crate) fn down(&self, line: usize) -> Option<usize> {
+        let next = line + 1;
+        if next > self.last {
+            return None;
+        }
+        let next = match self.fold {
+            Some(fold) if fold.is_folded(LineNumber::new(next)) => fold
+                .next_visible_line(LineNumber::new(next), Direction::Forward)
+                .get(),
+            _ => next,
+        };
+        (next <= self.last && !self.hidden(next)).then_some(next)
+    }
+
+    /// The shown line before `line`.
+    pub(crate) fn up(&self, line: usize) -> Option<usize> {
+        let prev = line.checked_sub(1)?.min(self.last);
+        let prev = match self.fold {
+            Some(fold) if fold.is_folded(LineNumber::new(prev)) => fold
+                .next_visible_line(LineNumber::new(prev), Direction::Backward)
+                .get(),
+            _ => prev,
+        };
+        (!self.hidden(prev)).then_some(prev)
+    }
+
+    /// `n` shown lines down from `line`, or the last shown line.
+    pub(crate) fn walk_down(&self, mut line: usize, n: usize) -> usize {
+        for _ in 0..n {
+            match self.down(line) {
+                Some(next) => line = next,
+                None => break,
+            }
+        }
+        line
+    }
+
+    /// `n` shown lines up from `line`, or the first shown line.
+    pub(crate) fn walk_up(&self, mut line: usize, n: usize) -> usize {
+        for _ in 0..n {
+            match self.up(line) {
+                Some(prev) => line = prev,
+                None => break,
+            }
+        }
+        line
+    }
+
+    /// `line` if it shows, else the line that shows its fold (the header),
+    /// else the first shown line after it.
+    fn shown(&self, line: usize) -> usize {
+        let line = line.min(self.last);
+        if !self.hidden(line) {
+            return line;
+        }
+        self.up(line + 1)
+            .filter(|&l| l <= line)
+            .or_else(|| self.down(line))
+            .unwrap_or(line)
+    }
+
+    /// The window's top line.
+    pub(crate) fn top(&self, viewport: ViewportInfo) -> usize {
+        self.shown(viewport.first_line)
+    }
+
+    /// The last line that fits in the window.
+    pub(crate) fn bottom(&self, viewport: ViewportInfo) -> usize {
+        let top = self.top(viewport);
+        match viewport.last_line {
+            Some(last) => self.shown(last).max(top),
+            None => self.bottom_from(top, viewport.height),
+        }
+    }
+
+    /// The last line that fits in `height` rows from `top`.
+    pub(crate) fn bottom_from(&self, top: usize, height: usize) -> usize {
+        let mut line = top;
+        let mut used = self.rows(top);
+        while let Some(next) = self.down(line) {
+            used += self.rows(next);
+            if used > height {
+                break;
+            }
+            line = next;
+        }
+        line
+    }
+
+    /// Rows of the shown lines from `first` to `last`.
+    fn rows_between(&self, first: usize, last: usize) -> usize {
+        let mut line = first;
+        let mut rows = self.rows(first);
+        while line < last {
+            match self.down(line) {
+                Some(next) => {
+                    rows += self.rows(next);
+                    line = next;
+                }
+                None => break,
+            }
+        }
+        rows
+    }
+
+    /// Whether a closed fold hides a line between `first` and `last`.
+    pub(crate) fn folds_between(&self, first: usize, last: usize) -> bool {
+        let mut line = first;
+        while line < last {
+            match self.down(line) {
+                Some(next) if next == line + 1 => line = next,
+                _ => return true,
+            }
+        }
+        false
+    }
+
+    /// Whether the document has more shown lines than `height`.
+    pub(crate) fn taller_than(&self, height: usize) -> bool {
+        let first = self.shown(0);
+        self.walk_down(first, height) != self.walk_down(first, height.saturating_sub(1))
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

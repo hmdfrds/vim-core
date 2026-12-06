@@ -984,6 +984,12 @@ fn execute_raw<D: Document>(command: Command, ctx: &ExecutionContext<'_, D>) -> 
             register,
             ..
         } => {
+            let cursor = crate::commands::insert::entry::open_line_cursor(
+                text,
+                cursor,
+                entry_type,
+                ctx.providers().fold,
+            );
             dispatch_insert_entry(
                 text,
                 cursor,
