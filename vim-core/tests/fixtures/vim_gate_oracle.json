@@ -7346,6 +7346,38 @@
     "reg": "",
     "regtype": ""
    }
+  },
+  {
+   "name": "nosmarttab backspace over typed blanks deletes one",
+   "lines": [
+    "x"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "o    <BS>y",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "x",
+     "   y"
+    ],
+    "cursor": [
+     1,
+     3
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
   }
  ]
 }
