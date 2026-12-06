@@ -6981,6 +6981,70 @@
     "reg": "",
     "regtype": ""
    }
+  },
+  {
+   "name": "Enter in the indent copies only the blanks before the cursor",
+   "lines": [
+    "  x"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "i<CR>y",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "",
+     "yx"
+    ],
+    "cursor": [
+     1,
+     0
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "Enter in the middle of the indent keeps the blanks before the cursor",
+   "lines": [
+    "    x"
+   ],
+   "cursor": [
+    0,
+    2
+   ],
+   "keys": "i<CR>y",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": true,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "  ",
+     "  yx"
+    ],
+    "cursor": [
+     1,
+     2
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
   }
  ]
 }

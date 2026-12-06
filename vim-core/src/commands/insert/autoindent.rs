@@ -48,9 +48,11 @@ pub fn compute_newline_insert_with_ai(
         let line = line_of(text, cursor);
         provider.indent_for_new_line(LineNumber::from(line))
     } else if autoindent {
-        // Fallback: copy current line's leading whitespace
+        // Fallback: copy current line's leading whitespace. Vim's
+        // open_line() cuts the line at the cursor first, so only the white
+        // space before the cursor counts.
         let line_start = line_start_for_offset(text, cursor);
-        let line_content = &text[line_start..];
+        let line_content = &text[line_start..cursor];
         let indent_len = line_content.len() - line_content.trim_start_matches([' ', '\t']).len();
         let raw_indent = &text[line_start..line_start + indent_len];
         IndentResult::Simple {
@@ -151,6 +153,19 @@ mod tests {
         let result = compute_newline_insert(text, cursor, 4, true, None);
         assert_eq!(result.insert_text, "\n    ");
         assert_eq!(result.trailing_strip_len, 0);
+    }
+
+    #[test]
+    fn test_newline_insert_in_indent_copies_only_blanks_before_cursor() {
+        // Vim cuts the line at the cursor before it counts the indent, so
+        // Enter at the start of "  x" gives the new line no indent.
+        let text = "  x";
+        let result = compute_newline_insert(text, 0, 4, true, None);
+        assert_eq!(result.insert_text, "\n");
+        assert_eq!(result.trailing_strip_len, 2);
+        let result = compute_newline_insert(text, 1, 4, true, None);
+        assert_eq!(result.insert_text, "\n ");
+        assert_eq!(result.trailing_strip_len, 1);
     }
 
     #[test]
