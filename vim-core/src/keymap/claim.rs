@@ -48,8 +48,9 @@ pub enum KeyHold {
     /// A mapping's left-hand side is partly typed and waits for its next key
     /// or the timeout.
     PendingMapping,
-    /// Keys wait in typeahead: a mapping's right-hand side, a macro or keys
-    /// fed by the host, behind a request the host has not answered.
+    /// Keys wait in typeahead to run: a mapping's right-hand side, a macro,
+    /// keys fed by the host, the Insert record that `.`, a count, `<C-a>` or
+    /// `<C-r>.` types again, or the removal of a host-typed mapping prefix.
     Typeahead,
     /// A sticky `<C-w>` or `z` session takes the next key as its command.
     StickyPrefix,
