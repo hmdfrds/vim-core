@@ -17,6 +17,11 @@ use crate::primitives::LineNumber;
 /// If no `IndentProvider` is supplied, the engine falls back to copying
 /// the previous line's leading whitespace (basic autoindent).
 ///
+/// When one is supplied, the host's rules win: the engine gives a new line
+/// the indent the provider returns as it is, whatever 'autoindent' and
+/// 'expandtab' say. It does not turn a Tab the provider gives into spaces,
+/// and it does not leave the indent out because 'noautoindent' is set.
+///
 /// # External implementors
 ///
 /// External crates (e.g. `godot-vim`'s indent provider) will need to
