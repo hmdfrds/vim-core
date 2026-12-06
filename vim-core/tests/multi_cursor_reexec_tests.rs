@@ -1683,3 +1683,35 @@ fn replace_dot_repeat_over_adjacent_cursors() {
     feed(&mut session, "Rab<Esc>u.");
     assert_eq!(session.text(), "abb日本語");
 }
+
+/// A dot-repeated insert moves every cursor, so a second `.` inserts at
+/// each cursor again.
+#[test]
+fn insert_dot_repeat_moves_every_cursor() {
+    let mut session = session_with_cursors("xyz\nxyz", &[0, 4]);
+    feed(&mut session, "iab<Esc>u..");
+    assert_eq!(session.text(), "aabbxyz\naabbxyz");
+}
+
+/// A dot-repeated o, O or A with Enter replays the typed text on the line
+/// that each cursor opened or moved to, not in the text before the repeat.
+#[test]
+fn insert_dot_repeat_after_opening_a_line() {
+    let mut session = session_with_cursors("ab\ncd\nef\ngh\n", &[0, 6]);
+    feed(&mut session, "ox<Esc>.");
+    assert_eq!(session.text(), "ab\nx\nx\ncd\nef\nx\nx\ngh\n");
+    let heads: Vec<usize> = session.cursor_positions().iter().map(|p| p.2).collect();
+    assert_eq!(heads, [5, 15]);
+
+    let mut session = session_with_cursors("ab\ncd\n", &[0, 3]);
+    feed(&mut session, "Ox<Esc>.");
+    assert_eq!(session.text(), "x\nx\nab\nx\nx\ncd\n");
+
+    let mut session = session_with_cursors("ab\ncd\nef\ngh\n", &[0, 6]);
+    feed(&mut session, "Ax<CR>y<Esc>.");
+    assert_eq!(session.text(), "abx\nyx\ny\ncd\nefx\nyx\ny\ngh\n");
+
+    let mut session = session_with_cursors("ab\ncd\nef\ngh\n", &[6, 0]);
+    feed(&mut session, "ox<Esc>.");
+    assert_eq!(session.text(), "ab\nx\nx\ncd\nef\nx\nx\ngh\n");
+}
