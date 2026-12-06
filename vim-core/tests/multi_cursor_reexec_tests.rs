@@ -1665,3 +1665,21 @@ fn replace_dot_repeat_over_multibyte_text() {
     feed(&mut session, "Rxy<Esc>u.");
     assert_eq!(session.text(), "xyc\nxy語");
 }
+
+/// A dot-repeated Replace over adjacent cursors overwrites what the cursor
+/// above just put there, as typing does, instead of deleting bytes the
+/// cursor above has already rewritten. Over multibyte text that ran into
+/// the middle of a character.
+#[test]
+fn replace_dot_repeat_over_adjacent_cursors() {
+    for (text, cursors) in [("日本語日本語", [0, 3]), ("abcdef", [0, 1])] {
+        let mut typed = session_with_cursors(text, &cursors);
+        feed(&mut typed, "Rab<Esc>");
+        let mut repeated = session_with_cursors(text, &cursors);
+        feed(&mut repeated, "Rab<Esc>u.");
+        assert_eq!(repeated.text(), typed.text(), "{text:?}");
+    }
+    let mut session = session_with_cursors("日本語日本語", &[0, 3]);
+    feed(&mut session, "Rab<Esc>u.");
+    assert_eq!(session.text(), "abb日本語");
+}

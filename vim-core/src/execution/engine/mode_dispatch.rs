@@ -2859,23 +2859,33 @@ impl VimEngine {
                     heads.sort_unstable_by(|a, b| b.cmp(a));
                     heads.dedup();
                     let mut ends: Vec<(usize, usize, i64)> = Vec::with_capacity(heads.len());
-                    // Where the edits at the cursors after this one start.
-                    let mut limit = usize::MAX;
+                    // The text as the cursors after this one left it: a
+                    // cursor whose repeat reaches into the text a later
+                    // cursor changed, as Replace mode can on one line,
+                    // overwrites what that cursor put there, as typing does.
+                    // The edits of the later cursors start at or after this
+                    // cursor, so its offsets are the same in both texts.
+                    let mut working = text.to_owned();
                     for head in heads {
+                        let text = working.as_str();
                         // `A`, `I`, `a` and `gI` type where they put a cursor
                         // on that line alone.
-                        repeat.last_cursor_offset =
-                            Some(own_entry.as_ref().map_or(head, |&(entry_type, _)| {
-                                Offset::new(crate::commands::insert::entry::entry_offset(
-                                    text,
-                                    head.get().min(text.len()),
-                                    entry_type,
-                                ))
-                            }));
+                        let at = own_entry.as_ref().map_or(head, |&(entry_type, _)| {
+                            Offset::new(crate::commands::insert::entry::entry_offset(
+                                text,
+                                head.get().min(text.len()),
+                                entry_type,
+                            ))
+                        });
+                        let own_repeat = super::super::effect_processor::RepeatText {
+                            last_cursor_offset: Some(at),
+                            doc_text: Some(text),
+                            ..repeat
+                        };
                         let Some(mut positional) =
                             super::super::effect_processor::build_repeat_positional_effects(
                                 &self.state,
-                                &repeat,
+                                &own_repeat,
                             )
                         else {
                             continue;
@@ -2883,17 +2893,10 @@ impl VimEngine {
                         if repeat.format.is_active() {
                             format_repeated_text(&mut positional, text, &repeat.format);
                         }
-                        // A cursor whose repeat reaches into the text a later
-                        // cursor changed, as Replace mode can on one line,
-                        // repeats nothing.
-                        match super::per_cursor::mutation_span(positional.as_slice()) {
-                            Some((_, end)) if end > limit => {
-                                ends.push((head.get(), head.get(), 0));
-                                continue;
-                            }
-                            Some((start, _)) => limit = start,
-                            None => {}
-                        }
+                        let next = crate::commands::insert::wrap::apply_text_effects(
+                            text,
+                            positional.as_slice(),
+                        );
                         ends.push((
                             head.get(),
                             Self::last_cursor_in_effects(positional.as_slice())
@@ -2905,10 +2908,13 @@ impl VimEngine {
                                 &mut self.state,
                                 &mut self.parser,
                                 &mut effect,
-                                doc_text,
+                                Some(text),
                                 self.options.undolevels(),
                             );
                             response.effects.push(effect);
+                        }
+                        if let Some(next) = next {
+                            working = next;
                         }
                     }
                     // Every cursor ends on the last character it repeated,
