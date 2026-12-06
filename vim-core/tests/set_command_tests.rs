@@ -344,3 +344,17 @@ fn langremap_is_on_by_default() {
     let mut engine = VimEngine::new();
     assert_eq!(run_ex(&mut engine, "set langremap?").0, ["langremap"]);
 }
+
+/// `:silent` hides what `:set` shows and `:silent!` its error too, as
+/// Vim's ex_docmd.c `apply_cmdmod()` sets `msg_silent` and `emsg_silent`
+/// for the command.
+#[test]
+fn silent_hides_what_set_shows() {
+    let mut engine = VimEngine::new();
+    assert_eq!(run_ex(&mut engine, "silent set tw?"), (vec![], vec![]));
+    assert_eq!(run_ex(&mut engine, "silent! set nosuch"), (vec![], vec![]));
+    assert_eq!(
+        run_ex(&mut engine, "set tw?"),
+        (vec!["textwidth=0".to_owned()], vec![])
+    );
+}

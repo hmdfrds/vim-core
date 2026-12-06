@@ -1017,12 +1017,26 @@ impl VimSession<SessionHost> {
         key: KeyEvent,
         callbacks: &mut dyn super::host_callbacks::HostCallbacks,
     ) -> HostResponse {
+        // Bounds a mapping that asks again forever; each pass runs a key.
+        const MAX_PASSES: usize = 10_000;
         let response = self.process_key_host(key);
-        let requests: Vec<HostRequest> = response.host_requests.clone();
+        let mut requests: Vec<HostRequest> = response.host_requests.clone();
         if requests.is_empty() {
             return response;
         }
-        self.dispatch_callbacks(&requests, callbacks, 0);
+        // An answered file request lets the keys it held run, which may ask
+        // again.
+        for _ in 0..MAX_PASSES {
+            self.dispatch_callbacks(&requests, callbacks, 0);
+            requests = self.drain_pending();
+            if requests.is_empty() {
+                break;
+            }
+        }
+        if !requests.is_empty() {
+            self.engine_mut().abort_replay();
+            self.dispatch_callbacks(&requests, callbacks, usize::MAX);
+        }
         // Rebuild response with empty host_requests.
         let (engine, host) = self.engine_and_host_mut();
         Self::build_host_response_impl(engine, host, true, Vec::new())

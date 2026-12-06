@@ -406,10 +406,13 @@ pub enum ExCommand {
         /// Force quit without saving (`:q!`).
         force: bool,
     },
-    /// Write and quit: `:wq`
+    /// Write and quit: `:wq`, or `:x[it]` and `:exi[t]`, which write only
+    /// a changed buffer.
     WriteQuit {
         /// Force (`:wq!`).
         force: bool,
+        /// `:x[it]` or `:exi[t]`: write only when the buffer changed.
+        changed_only: bool,
     },
     /// Edit file: `:e {path}`
     Edit {

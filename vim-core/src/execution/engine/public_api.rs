@@ -1474,6 +1474,9 @@ impl VimEngine {
     pub fn drain_next_key(&mut self) -> Option<super::macro_replay::MacroOutput> {
         use super::macro_replay::MacroOutput;
 
+        if !self.fork_active && !self.host.deferred_files.is_empty() {
+            return None;
+        }
         // Priority 1: Typeahead buffer (mapping expansion RHS, feedkeys)
         if let Some(entry) = self.typeahead.buffer.pop_front() {
             self.typeahead.last_drained_flags = entry.flags;
@@ -1503,6 +1506,13 @@ impl VimEngine {
             .undo_tree_mut()
             .end_merge(cursor, timestamp, None);
         trace_event!(self, TraceEvent::UndoMergeEnd);
+        // Priority 3: keys typed behind a file request, run as typed.
+        if !self.fork_active {
+            if let Some(key) = self.host.held_keys.pop_front() {
+                self.typeahead.last_drained_flags = super::typeahead::TypeaheadFlags::user_typed();
+                return Some(MacroOutput::Key(key));
+            }
+        }
         None
     }
 
@@ -1517,7 +1527,9 @@ impl VimEngine {
     #[inline]
     #[must_use]
     pub fn has_pending_keys(&self) -> bool {
-        !self.typeahead.buffer.is_empty() || !self.typeahead.macro_stack.is_empty()
+        !self.typeahead.buffer.is_empty()
+            || !self.typeahead.macro_stack.is_empty()
+            || !self.host.held_keys.is_empty()
     }
 
     /// Abort all pending replay (macros + mapping expansion + feedkeys).
@@ -1564,6 +1576,8 @@ impl VimEngine {
     /// Remove a pending host request by ID without completing it.
     ///
     /// Returns the request if found, `None` if the ID is not pending.
+    /// It ends the hold the request put on keys but runs nothing: the held
+    /// keys run on the next key.
     /// Used by `VimSession::cancel_request()` to extract the request
     /// before applying its fallback.
     pub fn remove_pending_host_request(
@@ -1571,9 +1585,48 @@ impl VimEngine {
         id: crate::execution::host::HostRequestId,
     ) -> Option<crate::execution::HostRequest> {
         self.host.source_depths.remove(&id);
+        self.host.deferred_files.retain(|&d| d != id);
         self.run_tags.request_done(id);
         self.run_tags.expr.remove(&id);
         self.host.pending.remove(&id)
+    }
+
+    /// Drop the keys typed behind deferred file requests, and the rest of
+    /// a mapping or macro waiting in typeahead ([`abort_replay`](Self::abort_replay)),
+    /// and stop holding keys for those requests
+    /// ([`KeyHold::FileRequest`](crate::keymap::KeyHold::FileRequest)).
+    ///
+    /// For a host that leaves the buffer the keys were typed for (a detach)
+    /// or recovers from a panic: the keys would otherwise run later, in
+    /// whatever buffer is current then. The requests stay pending; a late
+    /// answer to one still completes it but holds and runs nothing.
+    /// [`reset`](Self::reset) drops the same keys.
+    pub fn discard_held_keys(&mut self) {
+        self.abort_replay();
+        self.end_file_holds();
+    }
+
+    fn end_file_holds(&mut self) {
+        self.host.deferred_files.clear();
+        self.host.held_keys.clear();
+    }
+
+    /// Whether typed keys wait behind a file request, or after one.
+    pub(crate) fn holds_typed_keys(&self) -> bool {
+        !self.host.held_keys.is_empty()
+    }
+
+    /// The host deferred request `id`: a file request holds keys until it is
+    /// answered ([`KeyHold::FileRequest`](crate::keymap::KeyHold::FileRequest)).
+    pub(crate) fn note_deferred(&mut self, id: crate::execution::host::HostRequestId) {
+        let is_file = self
+            .host
+            .pending
+            .get(&id)
+            .is_some_and(|request| request.kind().is_file_request());
+        if is_file && !self.host.deferred_files.contains(&id) {
+            self.host.deferred_files.push(id);
+        }
     }
 
     /// Number of pending (unfulfilled) async host requests.
@@ -1769,6 +1822,20 @@ impl VimEngine {
 
     // ─── Shadow Execution API ────────────────────────────────────────
 
+    /// Declare the options the host owns, replacing those declared before:
+    /// `:set` then skips an argument that would change one, with a warning.
+    #[inline]
+    pub fn set_host_owned_options(&mut self, owned: crate::execution::HostOwnedOptions) {
+        self.host_owned = owned;
+    }
+
+    /// The options the host owns.
+    #[inline]
+    #[must_use]
+    pub const fn host_owned_options(&self) -> &crate::execution::HostOwnedOptions {
+        &self.host_owned
+    }
+
     /// Enable or disable shadow execution for macro replays.
     ///
     /// When enabled, executing a macro (`@q`) processes all pending keys
@@ -1944,6 +2011,7 @@ impl VimEngine {
         self.typeahead.buffer.clear();
         self.host.pending.clear();
         self.host.source_depths.clear();
+        self.end_file_holds();
         self.typeahead.last_drained_flags = super::typeahead::TypeaheadFlags::empty();
         // Apply configurable default mode (state.reset() sets Normal; override if needed)
         let default_mode = self.resolved_options.default_mode();
@@ -2522,6 +2590,7 @@ impl From<VimState> for VimEngine {
             options: VimOptions::default(),
             buffer_overrides: OptionOverrides::default(),
             window_overrides: OptionOverrides::default(),
+            host_owned: crate::execution::HostOwnedOptions::new(),
             resolved_options: VimOptions::default(),
             options_dirty: false,
             digraph_registry: crate::primitives::DigraphRegistry::new(),

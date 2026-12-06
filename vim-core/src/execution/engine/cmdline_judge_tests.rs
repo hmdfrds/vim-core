@@ -1077,7 +1077,7 @@ fn the_tag_of_windo_ends_with_its_request() {
                 message: None,
             });
         } else {
-            assert!(session.cancel_request(request.id()));
+            assert!(session.cancel_request(request.id()).is_some());
         }
         let _ = host_runs(&mut session, "nnoremap y :noh<CR>");
         assert_eq!(mapping_tag(&session, 'y'), Some(0), "complete: {complete}");

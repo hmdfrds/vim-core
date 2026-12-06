@@ -399,6 +399,12 @@ impl CoreKeymap {
             KeyClass::Action,
         );
 
+        // === Window prefix ===
+        map.insert(
+            KeyEvent::new(Key::Char('w'), Modifiers::CTRL),
+            KeyClass::Action,
+        );
+
         // === Named special keys ===
         map.insert(Key::Delete.into(), KeyClass::Action);
 

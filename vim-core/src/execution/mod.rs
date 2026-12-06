@@ -88,6 +88,7 @@ pub mod host_api;
 mod host_callbacks;
 pub mod host_defaults;
 mod host_notification;
+mod host_owned;
 mod host_response;
 mod host_session;
 mod key_notation;
@@ -138,6 +139,7 @@ pub use host_api::{
 };
 pub use host_defaults::ExpectedResultKind;
 pub use host_notification::HostNotification;
+pub use host_owned::HostOwnedOptions;
 pub use pipeline::{PipelineError, PlannedAction};
 pub use replay::{ReplayEntry, SessionRecorder, SessionReplayer};
 pub use response::{Response, ResponseKind};

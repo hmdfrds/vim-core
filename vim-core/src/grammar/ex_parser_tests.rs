@@ -5723,7 +5723,35 @@ fn xmap_no_prefix_conflict_with_xit() {
 
     // :xit should still work
     let cmd = parse_ex_command("xit").unwrap();
-    assert!(matches!(cmd, ExCommand::WriteQuit { .. }));
+    assert!(matches!(
+        cmd,
+        ExCommand::WriteQuit {
+            changed_only: true,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn wq_writes_always_and_x_only_when_changed() {
+    for (line, force, changed_only) in [
+        ("wq", false, false),
+        ("wq!", true, false),
+        ("x", false, true),
+        ("xi", false, true),
+        ("x!", true, true),
+        ("exi", false, true),
+        ("exit!", true, true),
+    ] {
+        assert_eq!(
+            parse_ex_command(line).unwrap(),
+            ExCommand::WriteQuit {
+                force,
+                changed_only
+            },
+            "{line}"
+        );
+    }
 }
 
 #[test]

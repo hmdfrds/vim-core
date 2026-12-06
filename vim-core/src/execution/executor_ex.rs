@@ -7,10 +7,10 @@ use crate::commands::ex::effects as ex_effects;
 use crate::commands::ex::types::ExContext;
 use crate::dispatch::dispatch_resolve_ex_range;
 use crate::document::Document;
-use crate::effects::Effects;
+use crate::effects::{Effect, Effects};
 use crate::errors::VimError;
 use crate::execution::host::{HostRequestSequencer, HostResult, SplitDirection};
-use crate::execution::{HostRequest, HostRequestMeta};
+use crate::execution::{HostOwnedOptions, HostRequest, HostRequestMeta};
 use crate::grammar::ex_parser::parse_ex_piece_at;
 use crate::grammar::types::{ExCommand, ExRange, LineSpec, ModifierFlags, TimeAmount};
 use crate::keymap::{Handler, KeyEvent, MappingMode};
@@ -346,9 +346,13 @@ pub(crate) fn execute_ex_command<D: Document>(
             meta: sequencer.next_meta(),
             force: *force,
         }),
-        ExCommand::WriteQuit { force } => host_only(HostRequest::WriteQuit {
+        ExCommand::WriteQuit {
+            force,
+            changed_only,
+        } => host_only(HostRequest::WriteQuit {
             meta: sequencer.next_meta(),
             force: *force,
+            write: !changed_only || ctx.state.undo_tree().is_changed(),
         }),
         ExCommand::Edit { path, force } => host_only(HostRequest::EditFile {
             meta: sequencer.next_meta(),
@@ -1075,6 +1079,7 @@ pub(crate) fn apply_set_commands(
     global: &mut crate::primitives::VimOptions,
     buffer_overrides: &mut OptionOverrides,
     window_overrides: &mut OptionOverrides,
+    owned: &HostOwnedOptions,
     commands: &[SetCommand],
 ) -> Effects {
     let mut effects = Effects::new();
@@ -1084,6 +1089,7 @@ pub(crate) fn apply_set_commands(
             global,
             buffer_overrides,
             window_overrides,
+            owned,
             &command.assignments,
         ));
     }
@@ -1103,12 +1109,14 @@ pub(crate) fn apply_set_commands(
 ///
 /// As Vim's `do_set()` does, the first argument that fails ends the
 /// command: the ones before it stay applied, and its error follows the
-/// values the command showed.
+/// values the command showed. An argument that would change what the host
+/// owns is skipped, and one warning names each such option.
 pub(crate) fn apply_set_assignments(
     scope: SetScope,
     global: &mut crate::primitives::VimOptions,
     buffer_overrides: &mut OptionOverrides,
     window_overrides: &mut OptionOverrides,
+    owned: &HostOwnedOptions,
     assignments: &[crate::grammar::types::SetAssignment],
 ) -> Effects {
     let mut layers = SetLayers {
@@ -1116,6 +1124,8 @@ pub(crate) fn apply_set_assignments(
         global,
         buffer: buffer_overrides,
         window: window_overrides,
+        owned,
+        skipped: Vec::new(),
     };
     let mut messages = Vec::new();
     let failed = assignments
@@ -1126,6 +1136,12 @@ pub(crate) fn apply_set_assignments(
     } else {
         ex_effects::show_message(messages.join("\n").into())
     };
+    if !layers.skipped.is_empty() {
+        effects.push(Effect::show_warning(format!(
+            "Owned by the editor, not set: {}",
+            layers.skipped.join(", ")
+        )));
+    }
     if let Some(error) = failed {
         effects.extend(ex_effects::show_error(error));
     }
@@ -1145,6 +1161,8 @@ pub(crate) fn let_option_error(
         global: &mut global,
         buffer: &mut OptionOverrides::default(),
         window: &mut OptionOverrides::default(),
+        owned: &HostOwnedOptions::new(),
+        skipped: Vec::new(),
     };
     let error = layers.apply(assignment, &mut Vec::new()).err()?;
     let suffix = format!(": {}", set_argument(assignment));
@@ -1163,6 +1181,30 @@ struct SetLayers<'a> {
     global: &'a mut crate::primitives::VimOptions,
     buffer: &'a mut OptionOverrides,
     window: &'a mut OptionOverrides,
+    owned: &'a HostOwnedOptions,
+    /// What the command skipped because the host owns it, as its warning
+    /// names it.
+    skipped: Vec<String>,
+}
+
+/// What the host owns of one `:set` argument.
+struct OwnedPart {
+    /// The argument with the host's part taken out; `None` when nothing is
+    /// left of it.
+    rest: Option<crate::grammar::types::SetAssignment>,
+    /// The warning's name for each owned part.
+    names: Vec<String>,
+}
+
+/// `value`, a `'whichwrap'` value as `:set` writes it, without the flags
+/// `flags`.
+fn without_flags(value: &str, flags: &[char]) -> String {
+    value
+        .split(',')
+        .map(|item| item.replace(flags, ""))
+        .filter(|item| !item.is_empty())
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// The type of an option as `:set` reads its arguments.
@@ -1285,8 +1327,35 @@ fn set_error(message: &str, argument: &str) -> VimError {
 }
 
 impl SetLayers<'_> {
-    /// Apply one argument, as Vim's `do_set_option()` does.
+    /// Apply one argument, without what the host owns.
     fn apply(
+        &mut self,
+        assignment: &crate::grammar::types::SetAssignment,
+        messages: &mut Vec<String>,
+    ) -> Result<(), VimError> {
+        use crate::grammar::types::SetAssignment as A;
+        if let A::Query(name) = assignment {
+            if let Some(full) = self.owned_without_value(name) {
+                messages.push(format!("{full}: owned by the editor"));
+                return Ok(());
+            }
+        }
+        if let Some(part) = self.owned_part(assignment) {
+            for name in part.names {
+                if !self.skipped.contains(&name) {
+                    self.skipped.push(name);
+                }
+            }
+            return match part.rest {
+                Some(rest) => self.apply_unowned(&rest, messages),
+                None => Ok(()),
+            };
+        }
+        self.apply_unowned(assignment, messages)
+    }
+
+    /// Apply one argument, as Vim's `do_set_option()` does.
+    fn apply_unowned(
         &mut self,
         assignment: &crate::grammar::types::SetAssignment,
         messages: &mut Vec<String>,
@@ -1437,6 +1506,134 @@ impl SetLayers<'_> {
         })
     }
 
+    /// The full name of an option the host owns and vim-core does not
+    /// keep, which `name` names with or without a `no` or `inv` prefix.
+    fn owned_without_value(&self, name: &str) -> Option<&'static str> {
+        let bare = match hidden_option(self.global, name) {
+            Some(_) => name,
+            None => strip_set_prefix(name).filter(|n| hidden_option(self.global, n).is_some())?,
+        };
+        let full = crate::primitives::option_table::option_name(bare).full?;
+        self.owned.owns(full).then_some(full)
+    }
+
+    /// What `assignment` would change that the host owns; `None` for
+    /// nothing, a query or an error.
+    fn owned_part(&self, assignment: &crate::grammar::types::SetAssignment) -> Option<OwnedPart> {
+        use crate::grammar::types::SetAssignment as A;
+        if self.owned.is_empty() {
+            return None;
+        }
+        let kind =
+            |name: &str| set_kind(self.global, name).or_else(|| hidden_option(self.global, name));
+        let name: &str = match assignment {
+            A::SetBool(name) | A::UnsetBool(name) => name,
+            A::InvertBool(name) => name,
+            A::ToggleBool(name) => match kind(name) {
+                Some(_) => name,
+                None => strip_set_prefix(name)?,
+            },
+            A::Assign(name, _) | A::Append(name, _) | A::Remove(name, _) | A::Prepend(name, _) => {
+                name
+            }
+            A::Reset { name, .. } => name,
+            A::ShowAll | A::Query(_) | A::Invalid { .. } => return None,
+        };
+        // A bare name of a number or string option shows it.
+        let shows = matches!(
+            assignment,
+            A::SetBool(_) | A::UnsetBool(_) | A::InvertBool(_) | A::ToggleBool(_)
+        ) && kind(name)? != SetKind::Bool;
+        if shows {
+            return None;
+        }
+        let full = crate::primitives::option_table::option_name(name).full?;
+        if self.owned.owns(full) {
+            return Some(OwnedPart {
+                rest: None,
+                names: vec![format!("'{full}'")],
+            });
+        }
+        if full == "whichwrap" {
+            return self.owned_whichwrap_flags(assignment);
+        }
+        None
+    }
+
+    /// The owned `'whichwrap'` flags an assignment names, or that `=`
+    /// would remove; the rest of the assignment goes on.
+    fn owned_whichwrap_flags(
+        &self,
+        assignment: &crate::grammar::types::SetAssignment,
+    ) -> Option<OwnedPart> {
+        use crate::grammar::types::SetAssignment as A;
+        let flags = self.owned.whichwrap_flags();
+        let (A::Assign(name, value)
+        | A::Append(name, value)
+        | A::Remove(name, value)
+        | A::Prepend(name, value)) = assignment
+        else {
+            return None;
+        };
+        let mut rest = without_flags(value, flags);
+        // `=` keeps the owned flags of the value in use, so it changes them
+        // when it leaves one out.
+        let base = match (assignment, self.operator_base(OptionId::WhichWrap)) {
+            (A::Assign(..), OptionValue::Str(base)) => base,
+            _ => VimString::default(),
+        };
+        for &flag in flags.iter().filter(|&&f| base.contains(f)) {
+            if !rest.is_empty() {
+                rest.push(',');
+            }
+            rest.push(flag);
+        }
+        let named: Vec<char> = flags
+            .iter()
+            .copied()
+            .filter(|&f| value.contains(f) || base.contains(f))
+            .collect();
+        if named.is_empty() {
+            return None;
+        }
+        let rest: VimString = rest.into();
+        let rest = match assignment {
+            A::Assign(..) => Some(A::Assign(name.clone(), rest)),
+            _ if rest.is_empty() => None,
+            A::Append(..) => Some(A::Append(name.clone(), rest)),
+            A::Remove(..) => Some(A::Remove(name.clone(), rest)),
+            _ => Some(A::Prepend(name.clone(), rest)),
+        };
+        Some(OwnedPart {
+            rest,
+            names: named
+                .into_iter()
+                .map(|flag| format!("'whichwrap' flag {flag}"))
+                .collect(),
+        })
+    }
+
+    /// The value `+=`, `-=` and `^=` work from: the global one for
+    /// `:setglobal`, else the one in use.
+    fn operator_base(&self, id: OptionId) -> OptionValue {
+        let global_value = self.global.get_option(id);
+        let local_value = crate::primitives::resolve_option(
+            id,
+            self.global,
+            Some(self.buffer),
+            Some(self.window),
+        );
+        // A local layer that holds another type is not the value in use,
+        // as in the resolved options.
+        if self.scope == SetScope::Global
+            || std::mem::discriminant(&local_value) != std::mem::discriminant(&global_value)
+        {
+            global_value
+        } else {
+            local_value
+        }
+    }
+
     /// The name `:set` knows, and whether a `no` or `inv` prefix came off
     /// it, which `?` and `!` ignore.
     fn resolve<'n>(&self, name: &'n str) -> Option<(&'n str, bool)> {
@@ -1528,22 +1725,7 @@ impl SetLayers<'_> {
         // `:setglobal` works from the global value; `:set` and `:setlocal`
         // from the effective one, and `:set` then writes the result to both
         // layers, as in Vim.
-        let global_value = self.global.get_option(id);
-        let local_value = crate::primitives::resolve_option(
-            id,
-            self.global,
-            Some(self.buffer),
-            Some(self.window),
-        );
-        // A local layer that holds another type is not the value in use,
-        // as in the resolved options.
-        let base = if self.scope == SetScope::Global
-            || std::mem::discriminant(&local_value) != std::mem::discriminant(&global_value)
-        {
-            global_value
-        } else {
-            local_value
-        };
+        let base = self.operator_base(id);
         let new = apply_set_operator(id.kind(), id == OptionId::WhichWrap, &base, op, value)
             .map_err(str::to_owned)?;
         let new = match new {

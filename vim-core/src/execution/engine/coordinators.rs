@@ -25,6 +25,11 @@ pub(super) struct HostCoordinator {
     /// to the host runs, so that a file which sources itself through the
     /// host stops at Vim's depth.
     pub(in crate::execution::engine) source_depths: ahash::AHashMap<HostRequestId, u32>,
+    /// The file requests the host deferred and has not answered: while
+    /// one is open, keys wait.
+    pub(in crate::execution::engine) deferred_files: Vec<HostRequestId>,
+    /// Keys typed while a deferred file request was open, in order.
+    pub(in crate::execution::engine) held_keys: std::collections::VecDeque<crate::keymap::KeyEvent>,
 }
 
 impl HostCoordinator {
@@ -33,6 +38,8 @@ impl HostCoordinator {
             sequencer: HostRequestSequencer::default(),
             pending: ahash::AHashMap::new(),
             source_depths: ahash::AHashMap::new(),
+            deferred_files: Vec::new(),
+            held_keys: std::collections::VecDeque::new(),
         }
     }
 }

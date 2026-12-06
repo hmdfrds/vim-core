@@ -46,7 +46,7 @@ const MAX_RECURSION_DEPTH: u8 = 100;
 /// macro (10) = 10,000. Prevents unbounded memory growth from
 /// pathological mapping/macro expansion without being stricter than the
 /// recursion limits already in place.
-const MAX_TYPEAHEAD_LEN: usize = 10_000;
+pub(in crate::execution::engine) const MAX_TYPEAHEAD_LEN: usize = 10_000;
 
 // ═══════════════════════════════════════════════════════════════════════
 // ResolveResult

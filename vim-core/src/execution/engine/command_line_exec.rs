@@ -72,6 +72,7 @@ impl VimEngine {
                 &mut self.options,
                 &mut self.buffer_overrides,
                 &mut self.window_overrides,
+                &self.host_owned,
                 &output.set_commands,
             );
             self.rebuild_resolved_cache();

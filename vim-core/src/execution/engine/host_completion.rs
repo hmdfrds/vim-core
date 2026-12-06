@@ -257,11 +257,18 @@ impl super::VimEngine {
     pub fn complete_host_request(&mut self, result: &HostResult) -> Response {
         let id = result.id();
         self.run_tags.request_done(id);
+        self.host.deferred_files.retain(|&d| d != id);
         let Some(pending) = self.host.pending.remove(&id) else {
             return Response::ignored()
                 .with_message(format!("unexpected host result id {}", id.get()));
         };
         let depth = self.host.source_depths.remove(&id);
+        // The error of a failed write drops the rest of a mapping or macro
+        // and keeps typed keys: message.c `emsg_core()` calls
+        // `flush_buffers(FLUSH_MINIMAL)`.
+        if matches!(result, HostResult::Failure { .. }) && pending.kind().is_file_request() {
+            self.abort_replay();
+        }
 
         // ── <expr> mapping completion ────────────────────────────────
         // EvaluateMapping returns keys as a string. Parse them and inject

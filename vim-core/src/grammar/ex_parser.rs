@@ -559,8 +559,16 @@ fn parse_named_command(
         })
     } else if matches_abbrev(name, "q", "quit") {
         Ok(ExCommand::Quit { force })
-    } else if name.eq_ignore_ascii_case("wq") || matches_abbrev(name, "x", "xit") {
-        Ok(ExCommand::WriteQuit { force })
+    } else if name.eq_ignore_ascii_case("wq") {
+        Ok(ExCommand::WriteQuit {
+            force,
+            changed_only: false,
+        })
+    } else if matches_abbrev(name, "x", "xit") || matches_abbrev(name, "exi", "exit") {
+        Ok(ExCommand::WriteQuit {
+            force,
+            changed_only: true,
+        })
     } else if matches_abbrev(name, "e", "edit") {
         parse_required_path_command(tail, |path| ExCommand::Edit { path, force })
     } else if matches_abbrev(name, "r", "read") {

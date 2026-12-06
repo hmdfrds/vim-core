@@ -3066,6 +3066,10 @@ fn a_cmd_mapping_and_at_colon_split_a_line_as_typed() {
     let response = process_keys(&mut session, "x");
     assert!(edits_only(&response, "foo"), "{:?}", response.host_requests);
     assert_eq!(session.options().textwidth(), 1);
+    // The keys after `:e` wait for the host's answer.
+    for request in &response.host_requests {
+        assert!(session.cancel_request(request.id()).is_some());
+    }
     process_keys(&mut session, ":sp | set tw+=1<CR>");
     process_keys(&mut session, "@:");
     assert_eq!(session.options().textwidth(), 3);

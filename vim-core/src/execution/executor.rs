@@ -858,17 +858,31 @@ fn execute_raw<D: Document>(command: Command, ctx: &ExecutionContext<'_, D>) -> 
                     )
                 }
                 // Ctrl-W window commands
-                PrefixCommand::WindowSplit => Effects::new().window_split(),
-                PrefixCommand::WindowNew => Effects::new().window_new(),
-                PrefixCommand::WindowVSplit => Effects::new().window_vsplit(),
-                PrefixCommand::WindowClose => Effects::new().window_close(),
-                PrefixCommand::WindowOnly => Effects::new().window_only(),
-                PrefixCommand::WindowNext => Effects::new().window_next(),
-                PrefixCommand::WindowPrev => Effects::new().window_prev(),
-                PrefixCommand::WindowMoveLeft => Effects::new().window_move_left(),
-                PrefixCommand::WindowMoveRight => Effects::new().window_move_right(),
-                PrefixCommand::WindowMoveUp => Effects::new().window_move_up(),
-                PrefixCommand::WindowMoveDown => Effects::new().window_move_down(),
+                PrefixCommand::WindowSplit => {
+                    leave_visual_first(ctx, Effects::new().window_split())
+                }
+                PrefixCommand::WindowNew => leave_visual_first(ctx, Effects::new().window_new()),
+                PrefixCommand::WindowVSplit => {
+                    leave_visual_first(ctx, Effects::new().window_vsplit())
+                }
+                PrefixCommand::WindowClose => {
+                    leave_visual_first(ctx, Effects::new().window_close())
+                }
+                PrefixCommand::WindowOnly => leave_visual_first(ctx, Effects::new().window_only()),
+                PrefixCommand::WindowNext => leave_visual_first(ctx, Effects::new().window_next()),
+                PrefixCommand::WindowPrev => leave_visual_first(ctx, Effects::new().window_prev()),
+                PrefixCommand::WindowMoveLeft => {
+                    leave_visual_first(ctx, Effects::new().window_move_left())
+                }
+                PrefixCommand::WindowMoveRight => {
+                    leave_visual_first(ctx, Effects::new().window_move_right())
+                }
+                PrefixCommand::WindowMoveUp => {
+                    leave_visual_first(ctx, Effects::new().window_move_up())
+                }
+                PrefixCommand::WindowMoveDown => {
+                    leave_visual_first(ctx, Effects::new().window_move_down())
+                }
                 PrefixCommand::WindowEqualSize => Effects::new().window_equal_size(),
                 PrefixCommand::WindowIncreaseHeight => {
                     Effects::new().window_increase_height(count_u32)
@@ -882,8 +896,12 @@ fn execute_raw<D: Document>(command: Command, ctx: &ExecutionContext<'_, D>) -> 
                 PrefixCommand::WindowDecreaseWidth => {
                     Effects::new().window_decrease_width(count_u32)
                 }
-                PrefixCommand::WindowRotateDown => Effects::new().window_rotate_down(),
-                PrefixCommand::WindowRotateUp => Effects::new().window_rotate_up(),
+                PrefixCommand::WindowRotateDown => {
+                    leave_visual_first(ctx, Effects::new().window_rotate_down())
+                }
+                PrefixCommand::WindowRotateUp => {
+                    leave_visual_first(ctx, Effects::new().window_rotate_up())
+                }
                 // z-prefix remaining fold commands
                 PrefixCommand::FoldOpenRecursive => {
                     use crate::commands::helpers::line_of;
@@ -1350,6 +1368,20 @@ fn execute_visual_command<D: Document>(cmd: &Command, ctx: &ExecutionContext<'_,
     visual_ctx.fold_provider = ctx.providers().fold;
 
     dispatch_visual(cmd, &visual_ctx).effects
+}
+
+/// A window command from Visual mode ends Visual first, as `do_window()`
+/// (window.c) does with `reset_VIsual_and_resel()` before it splits, closes
+/// or rotates. Going to another window ends it too: Vim keeps Visual only
+/// when that window shows the same buffer (`win_goto()`), which the engine
+/// cannot see. Resizing keeps Visual, as in Vim.
+fn leave_visual_first<D: Document>(ctx: &ExecutionContext<'_, D>, window: Effects) -> Effects {
+    if !ctx.state.mode().is_visual() {
+        return window;
+    }
+    let mut effects = execute_visual_command(&Command::Visual(VisualKind::Exit), ctx);
+    effects.extend(window);
+    effects
 }
 
 /// Toggle between Visual and Select mode (Ctrl-G).

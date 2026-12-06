@@ -2018,6 +2018,22 @@ impl UndoTree {
         self.nodes[self.current.index()].save_nr = self.save_counter;
     }
 
+    /// Whether the text differs from the last save point
+    /// ([`mark_save`](Self::mark_save)), or from the start when nothing was
+    /// saved: Vim's `curbufIsChanged()`. An open group with an edit counts.
+    #[must_use]
+    pub fn is_changed(&self) -> bool {
+        if self.pending.as_ref().is_some_and(|p| p.has_edits) {
+            return true;
+        }
+        if self.save_counter == 0 {
+            return self.current != NodeId::ROOT;
+        }
+        self.nodes
+            .get(self.current.index())
+            .is_none_or(|node| node.save_nr != self.save_counter)
+    }
+
     /// Peek backward by `count` file saves along the ancestor path.
     ///
     /// Walks up the ancestor chain counting nodes where `save_nr > 0`.
