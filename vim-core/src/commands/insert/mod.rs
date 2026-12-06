@@ -32,10 +32,7 @@ pub mod wrap;
 
 pub use autoindent::{compute_newline_insert, compute_tab_spaces};
 pub use entry::enter_insert_at;
-pub use exit::{
-    build_insert_exit_effects, compute_block_insert_offsets, compute_exit_cursor,
-    compute_repeat_text,
-};
+pub use exit::{build_insert_exit_effects, compute_block_insert_offsets, compute_exit_cursor};
 pub use types::{
     InsertContext, InsertExitContext, InsertExitParams, InsertPrecomputed, NewlineInsert,
     ReplaceRestoreAction,

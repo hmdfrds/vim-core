@@ -723,8 +723,32 @@ impl<H: VimHost> VimSession<H> {
     /// Returns a [`ProcessResult`] with the consumed flag and any async
     /// host requests.
     pub fn notify_external_edit(&mut self, edit: crate::execution::ExternalEdit) -> ProcessResult {
+        self.external_edit(edit, None)
+    }
+
+    /// Report an edit the host made for `key` it typed in Insert mode.
+    ///
+    /// See [`VimEngine::reconcile_typed_edit`](crate::execution::VimEngine::reconcile_typed_edit):
+    /// the engine records the edit as if it had typed `key`, without running
+    /// it. Call it after the host applied the edit, with the caret it left.
+    pub fn reconcile_typed_edit(
+        &mut self,
+        edit: crate::execution::ExternalEdit,
+        key: KeyEvent,
+    ) -> ProcessResult {
+        self.external_edit(edit, Some(key))
+    }
+
+    fn external_edit(
+        &mut self,
+        edit: crate::execution::ExternalEdit,
+        typed_key: Option<KeyEvent>,
+    ) -> ProcessResult {
         let pre_text = self.host.text().to_owned();
-        let response = self.engine.apply_external_edit(edit);
+        let response = match typed_key {
+            Some(key) => self.engine.reconcile_typed_edit(edit, key),
+            None => self.engine.apply_external_edit(edit),
+        };
         let consumed = response.consumed();
         self.deliver_effects(response.effects());
         self.sync_shadow_after_undo_redo(response.effects());
@@ -783,6 +807,32 @@ impl<H: VimHost> VimSession<H> {
 
         let drain_requests = self.drain_pending();
         host_requests.extend(drain_requests);
+
+        ProcessResult {
+            consumed,
+            host_requests,
+            deferred_actions: std::mem::take(&mut self.pending_deferred),
+        }
+    }
+
+    /// Tell the engine the host moved its caret to `pos` itself, and why.
+    ///
+    /// See [`VimEngine::apply_host_cursor`]. Unlike
+    /// [`process_click`](Self::process_click) it keeps the mode, the
+    /// jumplist and pending keys; it delivers the effects (a caret the
+    /// engine keeps elsewhere, an undo break in Insert mode).
+    pub fn apply_host_cursor(
+        &mut self,
+        pos: Offset,
+        cause: crate::execution::HostCursorCause,
+    ) -> ProcessResult {
+        let ctx = Self::build_context(&self.host, &self.safety);
+        let response = self.engine.apply_host_cursor(pos, cause, &ctx);
+        let consumed = response.consumed();
+        self.deliver_effects(response.effects());
+
+        let mut host_requests = Vec::new();
+        self.handle_sync_requests(response.host_requests(), &mut host_requests, 0);
 
         ProcessResult {
             consumed,

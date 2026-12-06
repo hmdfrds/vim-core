@@ -30,8 +30,10 @@ impl VimEngine {
     /// types: the engine claims only Vim's own Insert keys (`<Esc>`,
     /// `<Insert>`, and the Ctrl commands with exactly Ctrl held), and every
     /// key while Vim multi-cursor, Visual-block insert or a bracketed paste
-    /// is active. A key that types text and starts an Insert mapping is
-    /// `Prefix`. Replace and Virtual Replace claim every key they act on.
+    /// is active. A key that types text and starts a longer Insert mapping,
+    /// without being one itself, is `Prefix` (`Engine` with
+    /// [`engine_held_prefixes`](Self::engine_held_prefixes)). Replace and
+    /// Virtual Replace claim every key they act on.
     ///
     /// Without the document, an abbreviation or `'textwidth'` break the key
     /// would cause is not seen; [`claim_key_at`](Self::claim_key_at) sees
@@ -173,16 +175,18 @@ impl VimEngine {
                 return KeyClaim::Engine;
             }
         }
-        if mapped {
+        if !mapped {
+            KeyClaim::Host
+        } else if !self.engine_held_prefixes && self.waits_for_more(&[key]) {
             KeyClaim::Prefix
         } else {
-            KeyClaim::Host
+            KeyClaim::Engine
         }
     }
 
     /// Vim multi-cursor, Visual-block insert and bracketed paste type
     /// through the engine.
-    fn engine_types(&self) -> bool {
+    pub(super) fn engine_types(&self) -> bool {
         self.state.multi_cursor().is_active()
             || self
                 .state
@@ -255,7 +259,7 @@ fn insert_acts(key: &KeyEvent) -> bool {
 
 /// The character Insert mode types for the key: a printable character,
 /// `<CR>` or `<Tab>`, or `None` for any other key.
-fn typed_char(key: &KeyEvent) -> Option<char> {
+pub(super) fn typed_char(key: &KeyEvent) -> Option<char> {
     match Parser::insert_key(key) {
         GrammarResult::Execute(Command::Insert(InsertKind::Char { char })) => Some(char),
         _ => None,

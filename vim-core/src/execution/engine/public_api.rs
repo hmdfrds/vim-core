@@ -1481,6 +1481,7 @@ impl VimEngine {
         if let Some(entry) = self.typeahead.buffer.pop_front() {
             self.typeahead.last_drained_flags = entry.flags;
             self.typeahead.last_drained_tags = entry.tags;
+            self.typeahead.last_drained_stroke = entry.stroke;
             return Some(MacroOutput::Key(entry.key));
         }
         // Priority 2: Macro frame stack
@@ -1934,6 +1935,31 @@ impl VimEngine {
         self.native_insert = enabled;
     }
 
+    /// Whether Insert mapping prefixes are held by the engine.
+    ///
+    /// `false` (default): with [`native_insert`](Self::native_insert), a
+    /// key that starts a longer Insert mapping is
+    /// [`KeyClaim::Prefix`](crate::keymap::KeyClaim::Prefix): the host types
+    /// it at once and notes it with
+    /// [`note_host_prefix`](Self::note_host_prefix). `true`: such a key is
+    /// claimed by the engine, which holds it until the mapping completes,
+    /// breaks or times out, and types it then.
+    #[inline]
+    #[must_use]
+    pub const fn engine_held_prefixes(&self) -> bool {
+        self.engine_held_prefixes
+    }
+
+    /// Choose engine-held Insert mapping prefixes (`true`) or prefixes the
+    /// host types at once (`false`, the default). See
+    /// [`engine_held_prefixes`](Self::engine_held_prefixes).
+    pub fn set_engine_held_prefixes(&mut self, held: bool) {
+        if held {
+            self.commit_host_prefix();
+        }
+        self.engine_held_prefixes = held;
+    }
+
     // ─── Engine Tracing API ──────────────────────────────────────────
 
     /// Enable or disable structured trace event collection.
@@ -2009,6 +2035,7 @@ impl VimEngine {
         self.state.reset();
         self.typeahead.macro_stack.clear();
         self.typeahead.buffer.clear();
+        self.typeahead.host_prefix = None;
         self.host.pending.clear();
         self.host.source_depths.clear();
         self.end_file_holds();
@@ -2610,6 +2637,7 @@ impl From<VimState> for VimEngine {
             last_external_edit_node: None,
             last_force_committed_node: None,
             native_insert: false,
+            engine_held_prefixes: false,
             cmd_buffer: None,
             pending_macro_error: None,
             nesting: 0,

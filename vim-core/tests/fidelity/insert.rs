@@ -407,6 +407,8 @@ neovim_test!(insert, ctrl_a_after_insert, "world\n", "ihello<Esc>ji<C-a><Esc>");
 
 // Ctrl-O (one-shot normal) breaks the repeat block like arrow keys
 neovim_test!(insert, ctrl_o_breaks_repeat, "hello\nworld\n", "ihello<C-o>lX<Esc>j.");
+// Ctrl-O drops the insert count (edit.c `case Ctrl_O:` sets `count = 0`)
+neovim_test!(insert, ctrl_o_drops_count, "xyz\nxyz", "3ia<C-o>lb<Esc>j.");
 
 // S on indented line + type + undo restores cursor to pre-S position
 neovim_test!(insert, S_type_undo, "    hello\n", "Snew<Esc>u");

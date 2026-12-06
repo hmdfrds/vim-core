@@ -243,7 +243,7 @@ impl VimEngine {
                 } else {
                     None
                 };
-                self.handle_mode_change(new_mode, intent, count)
+                self.handle_mode_change(new_mode, intent, count, ctx.cursor_offset())
             }
             PlannedAction::Pending => {
                 let mut response = Response::pending_response();
@@ -266,6 +266,7 @@ impl VimEngine {
         new_mode: Mode,
         intent: Option<CommandLineIntent>,
         count: Option<u32>,
+        cursor: crate::primitives::Offset,
     ) -> Response {
         if new_mode == Mode::CommandLine {
             return self.enter_command_line(intent, count);
@@ -303,6 +304,7 @@ impl VimEngine {
                 false,
                 &mut response,
             );
+            self.state.undo_tree_mut().note_pending_entry_cursor(cursor);
             response
         } else {
             self.state.set_mode(new_mode);
@@ -325,6 +327,7 @@ impl VimEngine {
         // After executing in Normal mode, check if return_to is set (Ctrl-O flow).
         let return_to = self.state.take_return_to();
         if let Some(target_mode) = return_to.target_mode() {
+            self.state.set_dot_reads_old_record(false);
             self.state.set_mode(target_mode);
             // Restore last_command from before Ctrl-O so that `.` after
             // returning to insert replays the original command, not the
@@ -551,6 +554,23 @@ impl VimEngine {
         if let Some(response) = self.try_intercept_insert_host_command(&command, &ctx) {
             return response;
         }
+        // `<C-a>`, `<C-@>` and `<C-r>.` type the last record again (edit.c
+        // `stuff_inserted()`, `ins_reg()`).
+        match command {
+            Command::Insert(InsertKind::LastInserted) => return self.stuff_last_insert(false),
+            Command::Insert(InsertKind::LastInsertedAndExit) => {
+                return self.stuff_last_insert(true)
+            }
+            Command::Insert(InsertKind::Register { register })
+                if register == crate::primitives::RegisterName::LAST_INSERT
+                    && self.state.insert_state().is_some_and(|is| {
+                        is.record().held() == [crate::keymap::KeyEvent::ctrl('r')]
+                    }) =>
+            {
+                return self.stuff_last_insert(false);
+            }
+            _ => {}
+        }
 
         // Capture static tag for provenance before any potential move (zero-alloc).
         let command_name = command.tag();
@@ -585,17 +605,23 @@ impl VimEngine {
                     is.reset_accumulated_text();
                     is.set_arrow_used();
                 }
+                super::insert_redo::close_insert_record(&mut self.state);
                 let undo_break =
                     crate::effects::Effects::<crate::effects::undo_state::UndoOpen>::resume_open()
                         .end_undo()
                         .begin_undo()
                         .into_raw_closed();
                 let mut r = Response::with_effects(undo_break);
-                super::super::effect_processor::process_effects(
+                super::super::effect_processor::process_effects_with_text(
                     &mut self.state,
                     &mut self.parser,
                     false,
                     &mut r,
+                    Some(ctx.doc().text()),
+                    self.options.undolevels(),
+                    self.options.tabstop(),
+                    self.options.undo_auto_group_ms(),
+                    self.resolved_options.cursor_shape_overrides(),
                 );
                 r
             };
@@ -720,13 +746,7 @@ impl VimEngine {
         );
         if let Command::Insert(kind) = &command {
             if kind.is_mutating() {
-                Self::restart_record_after_arrow(
-                    &mut self.state,
-                    &mut self.parser,
-                    insert_mode,
-                    text,
-                    cursor,
-                );
+                Self::restart_record_after_arrow(&mut self.state, insert_mode, text, cursor);
             }
         }
         if let crate::dispatch::InsertPrecomputed::LineErase { start } = precomputed {
@@ -776,10 +796,24 @@ impl VimEngine {
                 .set_return_to(return_to_for_insert_mode(insert_mode));
             // Save current last_command as previous_command for C-o . replay.
             self.parser.save_previous_command();
+            // `.` repeats the change before this session unless a caret move
+            // closed its record (normal.c `nv_dot()` reads the old redo
+            // buffer while `arrow_used` is false).
+            if self
+                .state
+                .insert_state()
+                .is_some_and(|is| !is.record().is_closed() && !is.is_replaying())
+            {
+                self.parser.repeat_old_command();
+                self.state.set_dot_reads_old_record(true);
+            }
             if let Some(is) = self.state.insert_state_mut() {
                 is.reset_accumulated_text();
                 is.set_arrow_used();
+                // edit.c `case Ctrl_O:` sets `count = 0`.
+                is.drop_count();
             }
+            super::insert_redo::close_insert_record(&mut self.state);
         }
         // Ctrl-G U: set dont_sync_undo flag so next cursor movement skips undo break.
         if matches!(command, Command::Insert(InsertKind::DontSyncUndo)) {
@@ -1428,6 +1462,18 @@ impl VimEngine {
                 );
             }
             response.effects.extend(expansion);
+            let back = text
+                .get(word_start..cursor)
+                .map_or(0, |w| u32::try_from(w.chars().count()).unwrap_or(u32::MAX));
+            let mut typed = replacement.clone();
+            typed.push(trigger_char);
+            let typed_chars = u32::try_from(typed.chars().count()).unwrap_or(u32::MAX);
+            self.typeahead.stroke_note = Some(crate::state::InsertStroke::Edit {
+                back,
+                forward: 0,
+                text: typed,
+                cursor: typed_chars,
+            });
 
             // Fix accumulated_text: replace the trigger word
             // with the expansion. Currently it's
@@ -1566,7 +1612,7 @@ impl VimEngine {
     /// An arrow key ends the change: Vim edit.c `start_arrow()` stops the
     /// insert, so `.` and Ctrl-A get what was typed before it, unless an
     /// arrow already did since the last change.
-    fn finish_record_at_arrow(&mut self) {
+    pub(super) fn finish_record_at_arrow(&mut self) {
         let Some(is) = self
             .state
             .insert_state()
@@ -1586,10 +1632,10 @@ impl VimEngine {
     }
 
     /// The first change after an arrow key starts a new insert at the cursor
-    /// that `.` repeats as `1i` (Vim edit.c `stop_arrow()`).
-    fn restart_record_after_arrow(
+    /// (Vim edit.c `stop_arrow()`); the record it reopens makes `.` repeat
+    /// it as `1i`.
+    pub(super) fn restart_record_after_arrow(
         state: &mut crate::state::VimState,
-        parser: &mut crate::grammar::Parser,
         insert_mode: InsertMode,
         text: &str,
         cursor: usize,
@@ -1607,11 +1653,6 @@ impl VimEngine {
                 .erase_start()
                 .is_some_and(|s| col(cursor) > col(s.get().min(text.len())));
         is.restart_after_arrow(Offset::new(cursor), keep_floor);
-        parser.set_last_command(Command::InsertEntry {
-            count: std::num::NonZeroU32::MIN,
-            entry_type: crate::primitives::InsertEntryType::BeforeCursor,
-            register: None,
-        });
     }
 
     /// The abbreviation that typing `command` expands, as the number of
@@ -1631,6 +1672,10 @@ impl VimEngine {
             return None;
         };
         if self.abbrev_table.is_empty()
+            || self
+                .typeahead
+                .key_flags
+                .contains(super::typeahead::TypeaheadFlags::STUFFED)
             || insert_mode != InsertMode::Insert
             || self.state.multi_cursor().is_active()
             || self.state.insert_state().is_some_and(InsertState::pasting)
@@ -1683,6 +1728,10 @@ impl VimEngine {
         if mode != Mode::Insert
             || key == crate::keymap::KeyEvent::ctrl('c')
             || self.abbrev_table.is_empty()
+            || self
+                .typeahead
+                .key_flags
+                .contains(super::typeahead::TypeaheadFlags::STUFFED)
             || self.state.multi_cursor().is_active()
             || self.state.insert_state().is_some_and(InsertState::pasting)
         {
@@ -1709,6 +1758,17 @@ impl VimEngine {
             is.push_str(&replacement);
             is.clear_mark_dot_override();
         }
+        let chars = |s: &str| u32::try_from(s.chars().count()).unwrap_or(u32::MAX);
+        super::insert_redo::record_insert_stroke(
+            &mut self.state,
+            &mut self.parser,
+            crate::state::InsertStroke::Edit {
+                back: chars(&text[word_start..cursor]),
+                forward: 0,
+                text: replacement.clone(),
+                cursor: chars(&replacement),
+            },
+        );
         Some((effects, expanded, new_cursor))
     }
 
@@ -1759,6 +1819,9 @@ impl VimEngine {
     /// consistent state synchronization.
     #[inline]
     fn handle_insert_exit(&mut self, cursor: usize, text: &str) -> Response {
+        if let Some(response) = self.repeat_counted_insert(text, cursor) {
+            return response;
+        }
         let keystroke_seq = self.keystroke_seq;
         // Capture o/O auto-indent info before insert state is consumed.
         // Neovim preserves curswant at the indent level after o/O<Esc> with
@@ -2598,11 +2661,16 @@ impl VimEngine {
             None
         };
 
+        // A `.` that enters Insert types the record again into the session
+        // it starts. With several cursors, and in a `<C-o>` command, which
+        // returns to the session it came from, the entry is intercepted.
+        let intercept_repeat = was_repeat
+            && (self.state.multi_cursor().is_active() || self.state.return_to().is_some());
         // Single-pass: sync state + intercept dot-repeat + collect macros + track cursor
         let result = super::super::effect_processor::process_effects_with_text(
             &mut self.state,
             &mut self.parser,
-            was_repeat,
+            intercept_repeat,
             &mut response,
             doc_text,
             self.options.undolevels(),
@@ -2666,6 +2734,10 @@ impl VimEngine {
         if result.ended_repeat {
             self.is_repeating = false;
         }
+        if was_repeat && !intercept_repeat && self.state.insert_state().is_some() {
+            self.is_repeating = false;
+            self.replay_into_insert();
+        }
 
         // Handle macro recording signals from effect processor
         if let Some(register) = result.recording_started {
@@ -2686,7 +2758,17 @@ impl VimEngine {
         // Inject saved text for dot-repeat if intercepted.
         // With multi-cursor active, build the positional effects, replicate
         // them per cursor, then emit the global effects exactly once.
-        if let Some(count) = result.repeat_count {
+        if let (Some(count), false) = (result.repeat_count, self.state.multi_cursor().is_active()) {
+            // `<C-o>.`: the record is typed into the session the command
+            // returns to.
+            let strokes = self.state.dot_insert_strokes().to_vec();
+            let open_line = matches!(
+                self.state.last_insert_entry_type(),
+                crate::primitives::InsertEntryType::NewLineBelow
+                    | crate::primitives::InsertEntryType::NewLineAbove
+            );
+            self.push_insert_frame(&[], &strokes, open_line, count, false, true);
+        } else if let Some(count) = result.repeat_count {
             let indent_provider = self.engine_providers.indent.as_deref();
             let mut repeat = super::super::effect_processor::RepeatText {
                 count,
@@ -2700,7 +2782,7 @@ impl VimEngine {
                     &self.resolved_options,
                 ),
             };
-            if self.state.multi_cursor().is_active() {
+            {
                 let primary_offset = self.state.multi_cursor().selections().primary().head();
                 repeat.last_cursor_offset = Some(primary_offset);
                 // Vim retypes the text at every cursor, so each cursor
@@ -2872,14 +2954,6 @@ impl VimEngine {
                     &mut response,
                     doc_text,
                     self.options.undolevels(),
-                );
-            } else {
-                super::super::effect_processor::inject_repeat_text(
-                    &mut self.state,
-                    &mut self.parser,
-                    &mut response,
-                    self.options.undolevels(),
-                    &repeat,
                 );
             }
         }

@@ -147,6 +147,10 @@ pub fn execute(
 
     // Set cursor to the position computed by compute_entry_offset()
     effects = effects.set_cursor(Offset::new(entry_offset));
+    // `.` of `R` types its keys again in Replace mode.
+    if entry_type == InsertEntryType::ReplaceMode {
+        effects = effects.set_mode(crate::primitives::Mode::Replace);
+    }
 
     CommandResult::effects_only(effects.into_raw_closed())
 }

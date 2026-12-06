@@ -11,11 +11,12 @@ use crate::VimString;
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum ExternalEditKind {
-    /// Plain insert/replace typed in insert mode.
+    /// The host typed a key in Insert mode itself. The engine updates the
+    /// Insert session, marks and the change list as if it had typed the key,
+    /// and records it for `.`; the host records the key in a macro. Report
+    /// these through `VimEngine::reconcile_typed_edit`, which takes the key.
     #[default]
-    Insert,
-    /// Replace-mode overwrite semantics.
-    Replace,
+    Typed,
     /// Host-level paste/IME commit.
     PasteOrIme,
     /// Cursor-only synchronization.
@@ -105,8 +106,7 @@ impl ExternalEditKind {
     pub const fn merges_undo_group(&self) -> bool {
         matches!(
             self,
-            Self::Insert
-                | Self::Replace
+            Self::Typed
                 | Self::PasteOrIme
                 | Self::AutoPair
                 | Self::Completion
@@ -116,19 +116,10 @@ impl ExternalEditKind {
         )
     }
 
-    /// Whether this edit is recorded for dot-repeat.
-    #[must_use]
-    pub const fn recorded_for_repeat(&self) -> bool {
-        matches!(self, Self::Completion | Self::Snippet)
-    }
-
     /// Whether this edit is recorded in macros.
     #[must_use]
     pub const fn recorded_for_macro(&self) -> bool {
-        matches!(
-            self,
-            Self::Insert | Self::Replace | Self::PasteOrIme | Self::Completion | Self::Snippet
-        )
+        matches!(self, Self::PasteOrIme | Self::Completion | Self::Snippet)
     }
 }
 
@@ -152,29 +143,19 @@ mod tests {
     }
 
     #[test]
-    fn completion_records_for_repeat() {
-        assert!(ExternalEditKind::Completion.recorded_for_repeat());
-    }
-
-    #[test]
-    fn auto_pair_not_recorded_for_repeat() {
-        assert!(!ExternalEditKind::AutoPair.recorded_for_repeat());
-    }
-
-    #[test]
     fn format_on_type_not_recorded_for_macro() {
         assert!(!ExternalEditKind::FormatOnType.recorded_for_macro());
     }
 
     #[test]
-    fn insert_recorded_for_macro() {
-        assert!(ExternalEditKind::Insert.recorded_for_macro());
+    fn typed_not_recorded_for_macro() {
+        assert!(ExternalEditKind::Typed.merges_undo_group());
+        assert!(!ExternalEditKind::Typed.recorded_for_macro());
     }
 
     #[test]
     fn snippet_merges_and_records() {
         assert!(ExternalEditKind::Snippet.merges_undo_group());
-        assert!(ExternalEditKind::Snippet.recorded_for_repeat());
         assert!(ExternalEditKind::Snippet.recorded_for_macro());
     }
 
@@ -188,8 +169,7 @@ mod tests {
     #[test]
     fn merges_undo_group_truth_table() {
         let expected = [
-            (ExternalEditKind::Insert, true),
-            (ExternalEditKind::Replace, true),
+            (ExternalEditKind::Typed, true),
             (ExternalEditKind::PasteOrIme, true),
             (ExternalEditKind::CaretOnly, true),
             (ExternalEditKind::Completion, true),
@@ -209,39 +189,12 @@ mod tests {
         }
     }
 
-    // ── Complete truth table: recorded_for_repeat ────────────────────────
-
-    #[test]
-    fn recorded_for_repeat_truth_table() {
-        let expected = [
-            (ExternalEditKind::Insert, false),
-            (ExternalEditKind::Replace, false),
-            (ExternalEditKind::PasteOrIme, false),
-            (ExternalEditKind::CaretOnly, false),
-            (ExternalEditKind::Completion, true),
-            (ExternalEditKind::AutoPair, false),
-            (ExternalEditKind::FormatOnType, false),
-            (ExternalEditKind::Snippet, true),
-            (ExternalEditKind::Refactor, false),
-            (ExternalEditKind::HostNotified, false),
-            (ExternalEditKind::HostDrift, false),
-        ];
-        for (variant, should_record) in expected {
-            assert_eq!(
-                variant.recorded_for_repeat(),
-                should_record,
-                "{variant:?}.recorded_for_repeat() expected {should_record}"
-            );
-        }
-    }
-
     // ── Complete truth table: recorded_for_macro ─────────────────────────
 
     #[test]
     fn recorded_for_macro_truth_table() {
         let expected = [
-            (ExternalEditKind::Insert, true),
-            (ExternalEditKind::Replace, true),
+            (ExternalEditKind::Typed, false),
             (ExternalEditKind::PasteOrIme, true),
             (ExternalEditKind::CaretOnly, false),
             (ExternalEditKind::Completion, true),
@@ -276,8 +229,7 @@ mod tests {
         // If a variant is added without updating this test, compilation fails.
         fn classify(k: ExternalEditKind) -> &'static str {
             match k {
-                ExternalEditKind::Insert => "insert",
-                ExternalEditKind::Replace => "replace",
+                ExternalEditKind::Typed => "typed",
                 ExternalEditKind::PasteOrIme => "paste_or_ime",
                 ExternalEditKind::CaretOnly => "caret_only",
                 ExternalEditKind::Completion => "completion",
@@ -290,7 +242,7 @@ mod tests {
             }
         }
         // Ensure the function is actually exercised.
-        assert_eq!(classify(ExternalEditKind::Insert), "insert");
+        assert_eq!(classify(ExternalEditKind::Typed), "typed");
         assert_eq!(classify(ExternalEditKind::HostDrift), "host_drift");
     }
 
@@ -300,8 +252,7 @@ mod tests {
     #[cfg(feature = "serde")]
     fn serde_round_trip_all_variants() {
         let all_variants = [
-            ExternalEditKind::Insert,
-            ExternalEditKind::Replace,
+            ExternalEditKind::Typed,
             ExternalEditKind::PasteOrIme,
             ExternalEditKind::CaretOnly,
             ExternalEditKind::Completion,
@@ -324,7 +275,7 @@ mod tests {
     // ── Default trait ────────────────────────────────────────────────────
 
     #[test]
-    fn default_is_insert() {
-        assert_eq!(ExternalEditKind::default(), ExternalEditKind::Insert);
+    fn default_is_typed() {
+        assert_eq!(ExternalEditKind::default(), ExternalEditKind::Typed);
     }
 }

@@ -874,6 +874,7 @@ fn emergency_reset_field_inventory() {
         ref shadow,
         ref shadow_generation,
         ref native_insert,
+        ref engine_held_prefixes,
         ref sticky_prefixes,
         ref key_interest_dirty,
         ref viewport_first_line,
@@ -1061,6 +1062,7 @@ fn emergency_reset_field_inventory() {
     let _ = shadow; // Self-healing shadow document (preserved across reset).
     let _ = shadow_generation; // Last-seen generation counter (preserved across reset).
     let _ = native_insert; // Host capability for native insert mode.
+    let _ = engine_held_prefixes; // Host switch for Insert mapping prefixes.
     let _ = sticky_prefixes; // User-configured sticky prefix bitflags (config, not session).
     let _ = cold; // Cold state (pipeline, recorder, overlays, federation).
     let _ = viewport_first_line; // Host-pushed viewport state (preserved).

@@ -6461,6 +6461,306 @@
     "reg": "",
     "regtype": ""
    }
+  },
+  {
+   "name": ". of an insert ending with a line break",
+   "lines": [
+    ""
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "ox<CR><Esc>.",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "",
+     "x",
+     "",
+     "x",
+     ""
+    ],
+    "cursor": [
+     4,
+     0
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "replace_count_newline_autoindent",
+   "lines": [
+    "  foo bar"
+   ],
+   "cursor": [
+    0,
+    2
+   ],
+   "keys": "2Rx<CR>e<Esc>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "  x",
+     "  ex",
+     "  ear"
+    ],
+    "cursor": [
+     2,
+     2
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": ". of an insert ending on a Tab leaves curswant at the last column of the Tab",
+   "lines": [
+    "llo wörld",
+    "n"
+   ],
+   "cursor": [
+    1,
+    0
+   ],
+   "keys": "I<Tab><Esc>.k",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 4,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "llo wörld",
+     "\t\tn"
+    ],
+    "cursor": [
+     0,
+     8
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": ". of an insert after Tabs takes curswant with the tabstop",
+   "lines": [
+    "",
+    "xxxxxxxxxxxxxxxxxxxx"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "i<Tab>x<Esc>.j",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 4,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "\t\txx",
+     "xxxxxxxxxxxxxxxxxxxx"
+    ],
+    "cursor": [
+     1,
+     8
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": ". of A<BS> that empties a line leaves the cursor on it",
+   "lines": [
+    ".",
+    "x ",
+    "r"
+   ],
+   "cursor": [
+    1,
+    0
+   ],
+   "keys": "A<BS><Esc>.",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     ".",
+     "",
+     "r"
+    ],
+    "cursor": [
+     1,
+     0
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "dot repeat of an append whose backspaces join lines",
+   "lines": [
+    "abc",
+    "def"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "a<BS><BS>x<Esc>j.",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "xcxef"
+    ],
+    "cursor": [
+     0,
+     2
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "counted append that backspaced first",
+   "lines": [
+    "abc",
+    "def"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "3a<BS>x<Esc>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "axc",
+     "def"
+    ],
+    "cursor": [
+     0,
+     1
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "dot repeat of an A that only backspaced",
+   "lines": [
+    "abc",
+    "def"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "A<BS><Esc>.",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "a",
+     "def"
+    ],
+    "cursor": [
+     0,
+     0
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "counted o with a join then text",
+   "lines": [
+    "abc",
+    "de"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "3o<BS><BS>xy<Esc>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "abxxxy",
+     "de"
+    ],
+    "cursor": [
+     0,
+     5
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
   }
  ]
 }

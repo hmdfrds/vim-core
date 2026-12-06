@@ -64,24 +64,6 @@ pub fn compute_exit_cursor(ctx: &InsertExitContext<'_>) -> usize {
     }
 }
 
-/// Compute the repeat text for counted insert (e.g., `3iX<Esc>` produces "XXX").
-///
-/// Pure: `(accumulated_text, entry_type) -> repeat_text`.
-/// For o/O entry, prepends a newline to each repetition.
-#[must_use]
-pub fn compute_repeat_text(
-    accumulated_text: &VimString,
-    entry_type: crate::primitives::InsertEntryType,
-) -> VimString {
-    match entry_type {
-        crate::primitives::InsertEntryType::NewLineBelow
-        | crate::primitives::InsertEntryType::NewLineAbove => {
-            VimString::from(format!("\n{accumulated_text}"))
-        }
-        _ => accumulated_text.clone(),
-    }
-}
-
 /// Compute byte offsets for block visual insert replication.
 ///
 /// Pure: `(&InsertExitContext) -> Vec<(offset, text)>`.
@@ -140,62 +122,15 @@ pub fn build_insert_exit_effects(
 ) -> (crate::effects::Effects, usize) {
     let mut all_effects = crate::effects::Effects::new();
     let mut insert_offset = params.cursor.get();
-    // The buffer once the repeats are in: the exit cursor is found in it,
-    // as the end of the repeats can be on another line in the buffer
-    // before them.
-    let mut repeated_text: Option<String> = None;
 
-    // 1. Repeat accumulated text count-1 more times
-    if params.count > 1 {
-        let repeat_text =
-            compute_repeat_text(&VimString::from(params.accumulated_text), params.entry_type);
-        if !repeat_text.is_empty() {
-            let is_replace = params.entry_type == crate::primitives::InsertEntryType::ReplaceMode;
-            let (mut repeat_fx, mut new_offset) = super::effects::repeat_text(
-                insert_offset,
-                &repeat_text,
-                params.count,
-                is_replace,
-                params.text,
-            );
-            // Vim types the repeats, so they break lines like the first
-            // round did. In Replace mode only the text past the end of the
-            // line formats.
-            if let Some(policy) = params.format {
-                let overwritten = super::wrap::overwritten_chars(
-                    repeat_fx.as_slice(),
-                    params.text,
-                    insert_offset,
-                );
-                if let Some(cursor) = super::wrap::format_inserted_text(
-                    &mut repeat_fx,
-                    params.text,
-                    &[],
-                    insert_offset..new_offset,
-                    policy,
-                    params.insert_start,
-                    overwritten,
-                ) {
-                    new_offset = cursor;
-                }
-            }
-            repeated_text = super::wrap::apply_text_effects(params.text, repeat_fx.as_slice());
-            all_effects.extend(repeat_fx);
-            // For counted inserts (3iX<Esc>), mark '.' should point to
-            // the last character of the repeated text. sync_change_marks
-            // only records the first edit's start, so we override here.
-            if new_offset > 0 {
-                all_effects = all_effects.set_mark(
-                    crate::primitives::MarkName::LAST_CHANGE,
-                    Offset::new(new_offset.saturating_sub(1)),
-                    None,
-                );
-            }
-            insert_offset = new_offset;
-        }
-    }
+    // A count was typed into the session as further rounds (edit.c
+    // `ins_esc()`), so the exit has none to add.
+    debug_assert!(
+        params.count <= 1,
+        "counted rounds are typed before the exit"
+    );
 
-    // 2. Strip auto-indentation for o/O with no text typed
+    // 1. Strip auto-indentation for o/O with no text typed
     let is_open_line_no_text = params.accumulated_text.is_empty()
         && matches!(
             params.entry_type,
@@ -273,10 +208,7 @@ pub fn build_insert_exit_effects(
     }
 
     // 4. Compute exit cursor position
-    let final_cursor = match repeated_text.as_deref() {
-        Some(text) => compute_exit_cursor(&InsertExitContext { text, ..exit_ctx }),
-        None => compute_exit_cursor(&exit_ctx),
-    };
+    let final_cursor = compute_exit_cursor(&exit_ctx);
 
     // 5. Finalize exit (delegated to commands)
     let is_replace = params.entry_type == crate::primitives::InsertEntryType::ReplaceMode;
@@ -350,19 +282,5 @@ mod tests {
         };
         let result = compute_exit_cursor(&ctx);
         assert_eq!(result, 6);
-    }
-
-    #[test]
-    fn test_repeat_text_for_o() {
-        let text = VimString::from("abc");
-        let result = compute_repeat_text(&text, crate::primitives::InsertEntryType::NewLineBelow);
-        assert_eq!(result.as_str(), "\nabc");
-    }
-
-    #[test]
-    fn test_repeat_text_for_normal() {
-        let text = VimString::from("abc");
-        let result = compute_repeat_text(&text, crate::primitives::InsertEntryType::BeforeCursor);
-        assert_eq!(result.as_str(), "abc");
     }
 }

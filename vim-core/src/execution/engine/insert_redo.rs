@@ -1,0 +1,547 @@
+//! The Insert record and its replay by `.`, a count at `<Esc>`, `<C-a>` and
+//! `<C-r>.` (Vim's redo buffer: getchar.c `AppendToRedobuff()`,
+//! `start_redo()`, `start_redo_ins()`).
+
+use std::num::NonZeroU32;
+
+use super::typeahead::{TypeaheadEntry, TypeaheadFlags};
+use super::{Response, VimEngine};
+use crate::effects::Effect;
+use crate::execution::response::ResponseKind;
+use crate::execution::{ExternalEdit, ExternalEditKind};
+use crate::grammar::{Command, Parser};
+use crate::keymap::{Key, KeyEvent, Modifiers};
+use crate::primitives::{InsertEntryType, Mode, Offset, Range};
+use crate::state::{InsertStroke, SelectionEnd, VimState};
+
+const fn insert_like(mode: Mode) -> bool {
+    mode.is_insert() || mode.is_replace()
+}
+
+fn char_count(s: &str) -> u32 {
+    u32::try_from(s.chars().count()).unwrap_or(u32::MAX)
+}
+
+/// Close the record at a caret move: what it holds becomes the last change
+/// (edit.c `start_arrow()`).
+pub(crate) fn close_insert_record(state: &mut VimState) {
+    let Some(is) = state.insert_state_mut() else {
+        return;
+    };
+    if is.is_replaying() {
+        return;
+    }
+    if let Some(strokes) = is.record_mut().close() {
+        state.store_last_insert_strokes(strokes);
+    }
+}
+
+/// Record `stroke`. A closed record starts again, with `i` as the command
+/// `.` repeats (edit.c `stop_arrow()`).
+pub(crate) fn record_insert_stroke(
+    state: &mut VimState,
+    parser: &mut Parser,
+    stroke: InsertStroke,
+) {
+    let Some(is) = state.insert_state_mut() else {
+        return;
+    };
+    if is.is_replaying() {
+        return;
+    }
+    let record = is.record_mut();
+    if record.reopen() {
+        parser.record_for_repeat(Command::InsertEntry {
+            count: NonZeroU32::MIN,
+            entry_type: InsertEntryType::BeforeCursor,
+            register: None,
+        });
+    }
+    match stroke {
+        InsertStroke::Key(key) => record.push_key(key),
+        other => record.push(other),
+    }
+}
+
+/// The stroke for an edit of `pre` that replaced `old_len` bytes at `offset`
+/// with `inserted` and left the caret at `caret_after`, with whether it was
+/// at `caret`. An edit away from the caret deletes before where it ends.
+pub(crate) fn edit_stroke(
+    pre: &str,
+    caret: Option<usize>,
+    offset: usize,
+    old_len: usize,
+    inserted: &str,
+    caret_after: usize,
+) -> (InsertStroke, bool) {
+    let end = offset.saturating_add(old_len).min(pre.len());
+    let span = |a: usize, b: usize| pre.get(a..b).map_or(0, char_count);
+    let at = caret.filter(|&c| offset <= c && c <= end && pre.is_char_boundary(c));
+    let (back, forward) = match at {
+        Some(c) => (span(offset, c), span(c, end)),
+        None => (span(offset, end), 0),
+    };
+    let rel = caret_after.saturating_sub(offset).min(inserted.len());
+    let cursor = inserted
+        .get(..rel)
+        .map_or_else(|| char_count(inserted), char_count);
+    (
+        InsertStroke::Edit {
+            back,
+            forward,
+            text: inserted.into(),
+            cursor,
+        },
+        at.is_some(),
+    )
+}
+
+/// The stroke for `key` the host typed: the key, when its edit is the one
+/// the engine's own typing of it makes, else the edit.
+pub(crate) fn typed_key_stroke(
+    key: KeyEvent,
+    pre: &str,
+    caret: Option<usize>,
+    edit: &ExternalEdit,
+) -> (InsertStroke, bool) {
+    let offset = edit.deleted.start().get().min(pre.len());
+    let old_len = edit.deleted.len().min(pre.len() - offset);
+    let inserted = edit.inserted.as_str();
+    let after = edit.caret_after.get();
+    let (stroke, at) = edit_stroke(pre, caret, offset, old_len, inserted, after);
+    let typed_at_end = old_len == 0 && caret == Some(offset) && after == offset + inserted.len();
+    let blank = |s: &str| !s.is_empty() && s.chars().all(|c| c == ' ' || c == '\t');
+    let engine_like = match key.key() {
+        _ if !at => false,
+        Key::Char(c) => {
+            typed_at_end && key.modifiers() & !Modifiers::SHIFT == Modifiers::NONE && {
+                let mut buf = [0u8; 4];
+                inserted == c.encode_utf8(&mut buf)
+            }
+        }
+        Key::Enter => {
+            typed_at_end
+                && inserted
+                    .strip_prefix('\n')
+                    .is_some_and(|rest| rest.is_empty() || blank(rest))
+        }
+        Key::Tab => typed_at_end && blank(inserted),
+        Key::Backspace => inserted.is_empty() && old_len > 0 && caret == Some(offset + old_len),
+        Key::Delete => {
+            inserted.is_empty()
+                && caret == Some(offset)
+                && pre
+                    .get(offset..offset + old_len)
+                    .is_some_and(|d| d.chars().count() == 1)
+        }
+        _ => false,
+    };
+    if engine_like {
+        (InsertStroke::Key(key), true)
+    } else {
+        (stroke, at)
+    }
+}
+
+/// The stroke for the edit `effects` make to `pre` at `caret`, when they
+/// make one edit there.
+fn effects_stroke(pre: &str, caret: usize, effects: &[Effect]) -> Option<InsertStroke> {
+    let post = crate::commands::insert::wrap::apply_text_effects(pre, effects)?;
+    let caret_after = effects.iter().rev().find_map(|e| match e {
+        Effect::SetCursor { offset } => Some(offset.get()),
+        _ => None,
+    })?;
+    let caret = caret.min(pre.len());
+    let mut p = pre
+        .bytes()
+        .zip(post.bytes())
+        .take_while(|(a, b)| a == b)
+        .count()
+        .min(caret);
+    while !pre.is_char_boundary(p) {
+        p -= 1;
+    }
+    let mut s = pre
+        .bytes()
+        .rev()
+        .zip(post.bytes().rev())
+        .take_while(|(a, b)| a == b)
+        .count()
+        .min(pre.len() - caret)
+        .min(post.len() - p);
+    while !pre.is_char_boundary(pre.len() - s) || !post.is_char_boundary(post.len() - s) {
+        s -= 1;
+    }
+    let inserted = post.get(p..post.len() - s)?;
+    let (stroke, at) = edit_stroke(
+        pre,
+        Some(caret),
+        p,
+        pre.len() - s - p,
+        inserted,
+        caret_after,
+    );
+    at.then_some(stroke)
+}
+
+/// Byte offset `n` characters before (`back`) or after `at` in `text`.
+fn step_chars(text: &str, at: usize, n: u32, back: bool) -> usize {
+    let n = n as usize;
+    if back {
+        if n == 0 {
+            return at;
+        }
+        text[..at]
+            .char_indices()
+            .rev()
+            .nth(n - 1)
+            .map_or(0, |(i, _)| i)
+    } else {
+        text[at..]
+            .char_indices()
+            .nth(n)
+            .map_or(text.len(), |(i, _)| at + i)
+    }
+}
+
+impl VimEngine {
+    /// Queue `strokes` at the front of the typeahead, `rounds` times, with
+    /// `<CR>` before each round after the first for `o`/`O` (edit.c
+    /// `start_redo_ins()`), then `<Esc>` when `esc`.
+    pub(super) fn push_insert_frame(
+        &mut self,
+        lead: &[InsertStroke],
+        strokes: &[InsertStroke],
+        open_line: bool,
+        rounds: u32,
+        esc: bool,
+        redo: bool,
+    ) {
+        let flags = if redo {
+            TypeaheadFlags::REDO
+        } else {
+            TypeaheadFlags::empty()
+        };
+        let mut entries: Vec<TypeaheadEntry> = lead
+            .iter()
+            .cloned()
+            .map(|s| TypeaheadEntry::stroke(s, flags))
+            .collect();
+        for round in 0..rounds {
+            if round > 0 && open_line {
+                entries.push(TypeaheadEntry::stroke(
+                    InsertStroke::Key(KeyEvent::enter()),
+                    flags,
+                ));
+            }
+            entries.extend(
+                strokes
+                    .iter()
+                    .cloned()
+                    .map(|s| TypeaheadEntry::stroke(s, flags)),
+            );
+        }
+        if esc {
+            entries.push(TypeaheadEntry::stroke(
+                InsertStroke::Key(KeyEvent::escape()),
+                flags,
+            ));
+        }
+        self.typeahead.buffer.inject_front(entries);
+    }
+
+    /// After a `.` entered Insert: replay the last record into it.
+    pub(super) fn replay_into_insert(&mut self) {
+        if !insert_like(self.state.mode()) {
+            return;
+        }
+        let Some(is) = self.state.insert_state_mut() else {
+            return;
+        };
+        is.set_replaying();
+        self.state.undo_tree_mut().restore_pending_entry_cursor();
+        let strokes = self.state.last_insert_strokes().to_vec();
+        self.push_insert_frame(&[], &strokes, false, 1, true, true);
+    }
+
+    /// `<Esc>` of a counted insert: type the record again for each round
+    /// left (edit.c `ins_esc()`). `None` when the insert ends.
+    pub(super) fn repeat_counted_insert(&mut self, text: &str, cursor: usize) -> Option<Response> {
+        let is = self.state.insert_state_mut()?;
+        let count = is.count().get();
+        if count <= 1 {
+            return None;
+        }
+        if is.block_insert().is_some() || is.record().is_closed() || is.arrow_pending() {
+            is.set_count(NonZeroU32::MIN);
+            return None;
+        }
+        let own = (!is.is_replaying()).then(|| is.record().strokes().to_vec());
+        let strokes = own.unwrap_or_else(|| self.state.last_insert_strokes().to_vec());
+        let is = self.state.insert_state()?;
+        let open_line = matches!(
+            is.entry_type(),
+            InsertEntryType::NewLineBelow | InsertEntryType::NewLineAbove
+        );
+        // Text the session left after the caret (an auto-closed bracket) is
+        // stepped over, so each round follows the last.
+        let trailing = crate::VimString::from(is.trailing_text());
+        let lead: Vec<InsertStroke> = if !trailing.is_empty()
+            && text.get(cursor..cursor + trailing.len()) == Some(&*trailing)
+        {
+            let n = char_count(&trailing);
+            vec![InsertStroke::Edit {
+                back: 0,
+                forward: n,
+                text: trailing.clone(),
+                cursor: n,
+            }]
+        } else {
+            Vec::new()
+        };
+        let mut first = crate::VimString::from(is.accumulated_text());
+        first.push_str(&trailing);
+        let is = self.state.insert_state_mut()?;
+        is.set_first_round_text(first);
+        is.set_count(NonZeroU32::MIN);
+        self.state.undo_tree_mut().restore_pending_entry_cursor();
+        let lead = if open_line {
+            let mut l = lead;
+            l.push(InsertStroke::Key(KeyEvent::enter()));
+            l
+        } else {
+            lead
+        };
+        self.push_insert_frame(&lead, &strokes, open_line, count - 1, true, true);
+        Some(Response::consumed_empty())
+    }
+
+    /// `<C-a>`, `<C-@>` and `<C-r>.`: type the last record again, recorded
+    /// as typed (edit.c `stuff_inserted()`).
+    pub(super) fn stuff_last_insert(&mut self, esc: bool) -> Response {
+        let strokes = self.state.last_insert_strokes().to_vec();
+        self.push_insert_frame(&[], &strokes, false, 1, esc, false);
+        Response::consumed_empty()
+    }
+
+    /// Record what an Insert key did, after the engine ran it.
+    pub(super) fn record_insert_key(
+        &mut self,
+        before: Mode,
+        key: KeyEvent,
+        response: &Response,
+        pre_text: &str,
+        pre_caret: usize,
+    ) {
+        let flags = self.typeahead.key_flags;
+        let note = self.typeahead.stroke_note.take();
+        if !insert_like(before) || flags.contains(TypeaheadFlags::REDO) {
+            return;
+        }
+        let mode = self.state.mode();
+        let Some(is) = self.state.insert_state_mut() else {
+            return;
+        };
+        // `<Esc>` of a counted insert stays in Insert for the rounds left; an
+        // abbreviation it expanded recorded itself.
+        if !insert_like(mode) || key == KeyEvent::escape() {
+            is.record_mut().drop_held();
+            return;
+        }
+        if response.kind == ResponseKind::Pending {
+            is.record_mut().hold(key);
+            return;
+        }
+        let held = is.record().held().to_vec();
+        // `<C-g>U` keeps the session over the move after it (edit.c
+        // `ins_left()`), which Vim records.
+        let ctrl_g = KeyEvent::ctrl('g');
+        if held == [ctrl_g] && key == KeyEvent::char('U') {
+            is.record_mut().hold(key);
+            return;
+        }
+        let kept_move =
+            held == [ctrl_g, KeyEvent::char('U')] && matches!(key.key(), Key::Left | Key::Right);
+        // A key that only moves the caret inside the session, as a
+        // Replace-mode `<BS>` does, is recorded; an arrow closed the record.
+        let moved = !is.record().is_closed()
+            && response
+                .effects
+                .iter()
+                .rev()
+                .find_map(|e| match e {
+                    Effect::SetCursor { offset } => Some(offset.get()),
+                    _ => None,
+                })
+                .is_some_and(|after| after != pre_caret);
+        let changed = kept_move
+            || moved
+            || mode != before
+            || key.key() == Key::Insert
+            || response.effects.iter().any(Effect::is_text_mutation);
+        let stroke = if note.is_some() {
+            note
+        } else if !changed {
+            None
+        } else if held.first() == Some(&KeyEvent::ctrl('r'))
+            && !matches!(held.get(1), Some(k) if *k == KeyEvent::ctrl('o') || *k == KeyEvent::ctrl('p'))
+        {
+            // Vim stuffs the register and records what it typed
+            // (edit.c `ins_reg()`).
+            effects_stroke(pre_text, pre_caret, &response.effects)
+        } else {
+            Some(InsertStroke::Key(key))
+        };
+        match stroke {
+            Some(stroke) => record_insert_stroke(&mut self.state, &mut self.parser, stroke),
+            None => {
+                if let Some(is) = self.state.insert_state_mut() {
+                    is.record_mut().drop_held();
+                }
+            }
+        }
+    }
+
+    /// Replay a stroke that is not a key: make its edit at the caret.
+    pub(super) fn replay_stroke(
+        &mut self,
+        stroke: InsertStroke,
+        flags: TypeaheadFlags,
+        text: &str,
+        caret: usize,
+    ) -> Response {
+        let caret = caret.min(text.len());
+        match stroke {
+            InsertStroke::Key(_) => Response::ignored(),
+            InsertStroke::Edit {
+                back,
+                forward,
+                text: inserted,
+                cursor,
+            } => {
+                let response = self.replay_edit(text, caret, back, forward, &inserted, cursor);
+                if flags.contains(TypeaheadFlags::RETRACT) {
+                    self.restore_after_retract();
+                }
+                if !flags.intersects(TypeaheadFlags::REDO | TypeaheadFlags::RETRACT) {
+                    record_insert_stroke(
+                        &mut self.state,
+                        &mut self.parser,
+                        InsertStroke::Edit {
+                            back,
+                            forward,
+                            text: inserted,
+                            cursor,
+                        },
+                    );
+                }
+                response
+            }
+            InsertStroke::Selected { other_end, key } => {
+                let (back, forward) = match other_end {
+                    SelectionEnd::Before(n) => (n, 0),
+                    SelectionEnd::After(n) => (0, n),
+                };
+                let response = self.replay_edit(text, caret, back, forward, "", 0);
+                if !flags.contains(TypeaheadFlags::REDO) {
+                    record_insert_stroke(
+                        &mut self.state,
+                        &mut self.parser,
+                        InsertStroke::Edit {
+                            back,
+                            forward,
+                            text: crate::VimString::default(),
+                            cursor: 0,
+                        },
+                    );
+                }
+                self.typeahead.buffer.inject_front([TypeaheadEntry::stroke(
+                    InsertStroke::Key(key),
+                    flags & TypeaheadFlags::REDO,
+                )]);
+                response
+            }
+        }
+    }
+
+    fn replay_edit(
+        &mut self,
+        text: &str,
+        caret: usize,
+        back: u32,
+        forward: u32,
+        inserted: &str,
+        cursor: u32,
+    ) -> Response {
+        let start = step_chars(text, caret, back, true);
+        let end = step_chars(text, caret, forward, false);
+        let caret_after = start + step_chars(inserted, 0, cursor, false);
+        let edit = ExternalEdit::new(
+            Range::new(Offset::new(start), Offset::new(end)),
+            inserted,
+            Offset::new(caret_after),
+            ExternalEditKind::Typed,
+        );
+        if self.typed_edit_reaches_session() {
+            return self.apply_typed_edit(&edit, None, false);
+        }
+        let range = edit.deleted;
+        let mut response = Response::consumed_empty();
+        match (range.is_empty(), inserted.is_empty()) {
+            (true, true) => {}
+            (true, false) => response.effects.push(Effect::Insert {
+                offset: range.start(),
+                text: inserted.into(),
+            }),
+            (false, true) => response.effects.push(Effect::Delete { range }),
+            (false, false) => response.effects.push(Effect::Replace {
+                range,
+                text: inserted.into(),
+            }),
+        }
+        response.effects.push(Effect::SetCursor {
+            offset: Offset::new(caret_after),
+        });
+        super::super::effect_processor::process_effects_with_text(
+            &mut self.state,
+            &mut self.parser,
+            false,
+            &mut response,
+            Some(text),
+            self.options.undolevels(),
+            self.options.tabstop(),
+            self.options.undo_auto_group_ms(),
+            self.resolved_options.cursor_shape_overrides(),
+        );
+        self.update_shadow_from_effects(&response.effects);
+        response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edit_at_the_caret_counts_characters_around_it() {
+        let (stroke, at) = edit_stroke("aé|b", Some(3), 1, 3, "xy", 3);
+        assert!(at);
+        assert_eq!(
+            stroke,
+            InsertStroke::Edit {
+                back: 1,
+                forward: 1,
+                text: "xy".into(),
+                cursor: 2
+            }
+        );
+    }
+
+    #[test]
+    fn steps_count_characters() {
+        assert_eq!(step_chars("aéb", 3, 1, true), 1);
+        assert_eq!(step_chars("aéb", 1, 1, false), 3);
+        assert_eq!(step_chars("aéb", 1, 0, true), 1);
+        assert_eq!(step_chars("aéb", 1, 5, false), 4);
+    }
+}

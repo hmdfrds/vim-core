@@ -9,7 +9,7 @@ use common::{apply_effect, TestDocument};
 use proptest::prelude::*;
 use vim_core::document::Document;
 use vim_core::effects::Effect;
-use vim_core::execution::{InputContext, VimEngine};
+use vim_core::execution::{InputContext, MacroOutput, VimEngine};
 use vim_core::keymap::{Key, KeyEvent, Modifiers};
 use vim_core::primitives::Mode;
 use vim_core::primitives::{LinewiseText, Offset, RegisterName};
@@ -132,12 +132,22 @@ proptest! {
             }
         }
 
-        // Now press Escape
+        // Now press Escape. A counted insert types its further rounds from
+        // the typeahead first, as Vim's `ins_esc()` stuffs them.
         if let Ok(ctx) = InputContext::new(&doc, cursor.get()).validate() {
             let response = engine.process(KeyEvent::escape(), ctx);
             if let Some(new_cursor) = extract_cursor(response.effects()) {
                 let text_len = doc.text().len();
-                let _ = Offset::new(new_cursor.get().min(if text_len > 0 { text_len - 1 } else { 0 }));
+                cursor = Offset::new(new_cursor.get().min(if text_len > 0 { text_len - 1 } else { 0 }));
+            }
+        }
+        while let Some(MacroOutput::Key(key)) = engine.drain_next_key() {
+            if let Ok(ctx) = InputContext::new(&doc, cursor.get()).validate() {
+                let response = engine.process(key, ctx);
+                if let Some(new_cursor) = extract_cursor(response.effects()) {
+                    let text_len = doc.text().len();
+                    cursor = Offset::new(new_cursor.get().min(if text_len > 0 { text_len - 1 } else { 0 }));
+                }
             }
         }
 

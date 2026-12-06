@@ -28,7 +28,10 @@ mod ex_line;
 mod external_edit;
 pub(crate) mod hooks;
 mod host_completion;
+mod host_cursor;
+mod host_prefix;
 mod insert;
+mod insert_redo;
 mod key_claim;
 mod macro_replay;
 mod mapping;
@@ -43,12 +46,14 @@ mod source;
 #[cfg(test)]
 mod source_seam_tests;
 mod substitute_confirm;
+mod typed_edit;
 mod undo;
 
 pub mod buffer_state;
 mod key_interest;
 
 pub use hooks::{HookAction, HookContext, HookHandler, HookId, HookPoint};
+pub use host_cursor::HostCursorCause;
 pub use key_interest::KeyInterestSet;
 pub use macro_replay::{parse_keys_from_string, MacroOutput};
 pub use public_api::HostMapping;
@@ -246,6 +251,9 @@ pub struct VimEngine {
     /// keystrokes through the full pipeline. Set from `HostCapability::NativeInsert`
     /// by `VimSession` at construction.
     native_insert: bool,
+    /// Insert mapping prefixes go to the engine, which holds them, instead
+    /// of being typed by the host at once.
+    engine_held_prefixes: bool,
 
     // ── <Cmd> collection buffer ───────────────────────────────────────
     /// Accumulates the ex command text between `<Cmd>` and `<CR>` in a mapping RHS.
@@ -634,6 +642,19 @@ impl VimEngine {
         // A `:normal` of a tagged line was routed by the call that ran it.
         self.run_tags.norm_line = crate::primitives::Tags::new();
         let is_typed_key = drained_flags.is_none_or(|f| f.contains(TypeaheadFlags::TYPED));
+        self.typeahead.key_flags = drained_flags.unwrap_or_else(TypeaheadFlags::user_typed);
+        self.typeahead.stroke_note = None;
+        let drained_stroke = self.typeahead.last_drained_stroke.take();
+
+        // A key for a mapping prefix the host typed: take the typed text back
+        // before the key runs, or keep it.
+        if drained_flags.is_none() && !self.fork_active {
+            if let Some(response) =
+                self.host_prefix_meets(key, ctx.doc().text(), ctx.cursor_offset().get())
+            {
+                return response;
+            }
+        }
 
         // ── Shadow text snapshot ─────────────────────────────────
         // Capture document state for shadow execution BEFORE any processing.
@@ -654,6 +675,15 @@ impl VimEngine {
         let was_recording = self.recording.buffer.is_some();
 
         let mode = self.state.mode();
+
+        // A stroke of an Insert record that is not a key.
+        if let Some(stroke) = drained_stroke {
+            if !mode.is_insert() && !mode.is_replace() {
+                return Response::consumed_empty();
+            }
+            let flags = self.typeahead.key_flags;
+            return self.replay_stroke(*stroke, flags, ctx.doc().text(), ctx.cursor_offset().get());
+        }
 
         // ── sethandler delegation ─────────────────────────────────
         // If this key is delegated to the host in the current mode,
@@ -822,7 +852,19 @@ impl VimEngine {
                     resolved_flags = flags;
                     break;
                 }
-                ResolveResult::Pending => return Response::pending_response(),
+                ResolveResult::Pending => {
+                    // Vim getchar.c `handle_mapping()` records every typed
+                    // key of a left-hand side, this one too.
+                    let mut response = Response::pending_response();
+                    if !self.fork_active
+                        && was_recording
+                        && self.recording.buffer.is_some()
+                        && is_typed_key
+                    {
+                        self.record_key(key, &mut response);
+                    }
+                    return response;
+                }
                 ResolveResult::Consumed => return Response::consumed_empty(),
                 ResolveResult::ExprMapping {
                     expression,
@@ -1070,7 +1112,12 @@ impl VimEngine {
             self.typeahead.buffer.inject_front_noremap(reprocess, tags);
         }
 
+        let pre_doc = ctx.doc();
+        let pre_caret = ctx.cursor_offset().get();
         let mut response = self.execute_mode_action(action, mode, resolved_key, ctx);
+        if !self.fork_active {
+            self.record_insert_key(mode, resolved_key, &response, pre_doc.text(), pre_caret);
+        }
         if response
             .effects
             .iter()

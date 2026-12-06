@@ -18,9 +18,12 @@ pub enum KeyClaim {
     Engine,
     /// vim-core does nothing with the key here: the host keeps it.
     Host,
-    /// Insert mode with a host that types: the key types text and starts an
-    /// Insert mapping. The host types it at once or passes it to the engine,
-    /// which then waits for the rest of the mapping.
+    /// Insert mode with a host that types: the key types text and starts a
+    /// longer Insert mapping. The host types it at once and notes it with
+    /// [`VimEngine::note_host_prefix`](crate::execution::VimEngine::note_host_prefix);
+    /// the next key asks
+    /// [`VimEngine::resolve_host_prefix`](crate::execution::VimEngine::resolve_host_prefix)
+    /// where it goes.
     Prefix,
 }
 
@@ -45,8 +48,9 @@ pub enum KeyHold {
     /// A mapping's left-hand side is partly typed and waits for its next key
     /// or the timeout.
     PendingMapping,
-    /// Keys wait in typeahead: a mapping's right-hand side, a macro or keys
-    /// fed by the host, behind a request the host has not answered.
+    /// Keys wait in typeahead to run: a mapping's right-hand side, a macro,
+    /// keys fed by the host, the Insert record that `.`, a count, `<C-a>` or
+    /// `<C-r>.` types again, or the removal of a host-typed mapping prefix.
     Typeahead,
     /// A sticky `<C-w>` or `z` session takes the next key as its command.
     StickyPrefix,

@@ -1,6 +1,8 @@
 //! Key claims and holds through a host session that types in Insert mode.
 
-use vim_core::execution::{parse_keys_from_string, HostSession};
+use vim_core::execution::{
+    parse_keys_from_string, HostSession, InputContext, OwnedDocument, VimEngine,
+};
 use vim_core::keymap::{KeyClaim, KeyEvent, KeyHold};
 use vim_core::primitives::StickyTarget;
 
@@ -41,6 +43,18 @@ fn hold_scenarios() -> Vec<(&'static str, HostSession)> {
     ]
 }
 
+/// Holds a bare engine reaches when the host feeds it key by key and
+/// drains nothing: a host session drains typeahead inside each key.
+fn engine_hold_scenarios() -> Vec<(&'static str, VimEngine)> {
+    let doc = OwnedDocument::new("abc\n");
+    let mut replay = VimEngine::new();
+    for key in parse_keys_from_string("ix<Esc>.") {
+        let ctx = InputContext::new(&doc, 0).validate_clamped();
+        let _ = replay.process(key, ctx);
+    }
+    vec![("Typeahead", replay)]
+}
+
 /// The `KeyHold` variants, read from the source.
 fn hold_variants() -> Vec<String> {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/keymap/claim.rs");
@@ -62,8 +76,15 @@ fn hold_variants() -> Vec<String> {
 #[test]
 fn every_hold_is_listed_and_reached() {
     let scenarios = hold_scenarios();
-    let mut listed: Vec<String> = scenarios.iter().map(|(n, _)| (*n).to_owned()).collect();
+    let engines = engine_hold_scenarios();
+    let mut listed: Vec<String> = scenarios
+        .iter()
+        .map(|(n, _)| *n)
+        .chain(engines.iter().map(|(n, _)| *n))
+        .map(str::to_owned)
+        .collect();
     listed.sort();
+    listed.dedup();
     let mut variants = hold_variants();
     variants.sort();
     assert_eq!(listed, variants);
@@ -73,6 +94,13 @@ fn every_hold_is_listed_and_reached() {
         assert!(session.holds_keys(), "{name}");
         for key in [KeyEvent::char('a'), KeyEvent::enter(), KeyEvent::ctrl('s')] {
             assert_eq!(session.claim_key(key), KeyClaim::Engine, "{name}");
+        }
+    }
+    for (name, engine) in &engines {
+        let hold = engine.key_hold();
+        assert_eq!(hold.map(|h| format!("{h:?}")).as_deref(), Some(*name));
+        for key in [KeyEvent::char('a'), KeyEvent::enter(), KeyEvent::ctrl('s')] {
+            assert_eq!(engine.claim_key(key), KeyClaim::Engine, "{name}");
         }
     }
 }
