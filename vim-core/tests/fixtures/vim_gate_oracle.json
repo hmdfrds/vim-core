@@ -7147,6 +7147,171 @@
     "reg": "",
     "regtype": ""
    }
+  },
+  {
+   "name": "cc without autoindent drops the indent",
+   "lines": [
+    "\tab",
+    "  c"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "ccx<Esc>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "x",
+     "  c"
+    ],
+    "cursor": [
+     0,
+     0
+    ],
+    "mode": "n",
+    "reg": "\tab\n",
+    "regtype": "V"
+   }
+  },
+  {
+   "name": "cc with autoindent and nothing typed drops the indent on Esc",
+   "lines": [
+    "\tab",
+    "  c"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "cc<Esc>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "",
+     "  c"
+    ],
+    "cursor": [
+     0,
+     0
+    ],
+    "mode": "n",
+    "reg": "\tab\n",
+    "regtype": "V"
+   }
+  },
+  {
+   "name": "cc with autoindent keeps the indent for typed text",
+   "lines": [
+    "\tab",
+    "  c"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "cc<CR>x<Esc>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "",
+     "\tx",
+     "  c"
+    ],
+    "cursor": [
+     1,
+     1
+    ],
+    "mode": "n",
+    "reg": "\tab\n",
+    "regtype": "V"
+   }
+  },
+  {
+   "name": "linewise change with autoindent, then a line break at once",
+   "lines": [
+    "\tab",
+    "  c"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "cc<CR>x<Esc>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "",
+     "\tx",
+     "  c"
+    ],
+    "cursor": [
+     1,
+     1
+    ],
+    "mode": "n",
+    "reg": "\tab\n",
+    "regtype": "V"
+   }
+  },
+  {
+   "name": "cc with autoindent drops the indent a backspace leaves past column 1",
+   "lines": [
+    "\t\t\t"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "cc<BS>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     ""
+    ],
+    "cursor": [
+     0,
+     0
+    ],
+    "mode": "n",
+    "reg": "\t\t\t\n",
+    "regtype": "V"
+   }
   }
  ]
 }

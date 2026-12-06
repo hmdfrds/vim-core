@@ -2080,7 +2080,14 @@ fn sync_begin_insert(state: &mut VimState, effect: &Effect) {
     }
     let insert_count = std::num::NonZeroU32::new(*count).unwrap_or(std::num::NonZeroU32::MIN);
     let mut insert_state = InsertState::with_count(*entry_type, insert_count);
-    insert_state.set_auto_indent_len(*auto_indent_len);
+    // A linewise change that kept the indent sets Vim's did_ai (ops.c
+    // op_change()), which what is typed then clears. The length is for o
+    // and O only.
+    if *entry_type == InsertEntryType::ChangeOperator {
+        insert_state.set_did_ai(*auto_indent_len > 0);
+    } else {
+        insert_state.set_auto_indent_len(*auto_indent_len);
+    }
     insert_state.set_entry_offset(*entry_offset);
     state.start_insert(insert_state);
 }
