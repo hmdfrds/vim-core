@@ -11,6 +11,7 @@
 //! - [`KeyClass`] - Grammatical classification of keys
 //! - [`CoreKeymap`] - Default Vim keybindings
 //! - [`Keymap`] - Three-layer keymap (buffer-local + user + core)
+//! - [`KeyClaim`] and [`KeyHold`] - Which keys the engine takes from a host
 //!
 //! # Layering
 //!
@@ -18,6 +19,7 @@
 //! not import `commands`, `grammar`, `effects` or `execution`. Keymap is a low
 //! layer, consumed by grammar for key classification.
 
+mod claim;
 mod core;
 mod handler_map;
 mod key;
@@ -32,6 +34,8 @@ mod modifiers;
 mod name_registry;
 mod trie;
 
+pub(crate) use claim::{candidate_keys, is_ctrl_backslash, is_escape_class, is_vim_insert_key};
+pub use claim::{KeyClaim, KeyHold};
 pub use core::{CoreKeymap, CORE_KEYMAP};
 pub use handler_map::{Handler, HandlerMap};
 pub use key::Key;

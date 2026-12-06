@@ -28,35 +28,36 @@ impl Parser {
     /// Note: Escape/Ctrl-C/Ctrl-[ are classified as `KeyClass::Escape` by
     /// the keymap and intercepted by the mode handler before reaching here.
     pub fn handle_insert(&mut self, key: KeyEvent) -> GrammarResult {
-        // Try special keys first (Tab, Enter, Backspace, Delete, arrows, Home, End)
-        if let Some(result) = handle_insert_special_key(&key) {
+        Self::insert_key(&key)
+    }
+
+    /// What a key does in Insert mode with the parser ready, with exact
+    /// modifiers: the one table that both dispatch and the key claims read.
+    pub(crate) fn insert_key(key: &KeyEvent) -> GrammarResult {
+        if let Some(result) = handle_insert_special_key(key) {
             return result;
         }
-
-        // Try Ctrl-modified character keys
-        if let Some(result) = handle_insert_ctrl(&key) {
+        if let Some(result) = handle_insert_ctrl(key) {
             return result;
         }
-
-        // Printable characters are inserted
         if let Some(c) = key.as_char() {
             if c >= ' ' || c == '\t' || c == '\n' || c == '\r' {
                 return GrammarResult::Execute(Command::Insert(InsertKind::Char { char: c }));
             }
         }
-
         GrammarResult::Invalid
     }
 }
 
 /// Handle special (non-character) keys in insert mode.
 ///
-/// Dispatches named keys with explicit modifier handling:
+/// Dispatches named keys with exact modifiers:
 /// 1. Ctrl+Left/Right → word movement
 /// 2. Shift+Left/Right/Up/Down → word/page movement
 /// 3. Reject remaining Ctrl/Alt/Meta-modified named keys
 /// 4. Shift+Tab → outdent (Ctrl+D equivalent)
-/// 5. Shift+Home/End/PageUp/PageDown → pass through (no Vim semantics)
+/// 5. Shift+Enter and Shift+Backspace act as Enter and Backspace; other
+///    Shift+named keys pass through (no Vim semantics)
 /// 6. Bare named keys (Tab, Enter, arrows, etc.)
 ///
 /// Returns `None` if the key is not handled here.
@@ -64,7 +65,7 @@ const fn handle_insert_special_key(key: &KeyEvent) -> Option<GrammarResult> {
     use crate::grammar::types::Motion;
 
     // Ctrl+Left/Right: word movement (before the modifier guard)
-    if key.modifiers.contains(Modifiers::CTRL) {
+    if key.modifiers.bits() == Modifiers::CTRL.bits() {
         match key.key {
             Key::Left => {
                 return Some(GrammarResult::Execute(Command::Motion {
@@ -86,7 +87,7 @@ const fn handle_insert_special_key(key: &KeyEvent) -> Option<GrammarResult> {
     }
 
     // Shift+arrows: word/page movement (before the modifier guard)
-    if key.modifiers.contains(Modifiers::SHIFT) {
+    if key.modifiers.bits() == Modifiers::SHIFT.bits() {
         match key.key {
             Key::Left => {
                 return Some(GrammarResult::Execute(Command::Motion {
@@ -135,13 +136,10 @@ const fn handle_insert_special_key(key: &KeyEvent) -> Option<GrammarResult> {
         return Some(GrammarResult::Execute(Command::Insert(InsertKind::Outdent)));
     }
 
-    // Shift+Home/End/PageUp/PageDown: no Vim semantics, pass through.
-    if key.modifiers.contains(Modifiers::SHIFT) {
-        match key.key {
-            Key::Home | Key::End | Key::PageUp | Key::PageDown => return None,
-            // drift: other Shift+named keys (e.g. Shift+Insert) are not pass-through; fall to the bare-key dispatcher
-            _ => {}
-        }
+    // Shift+Enter and Shift+Backspace stay Enter and Backspace; other
+    // Shift+named keys have no Vim meaning here and pass through.
+    if key.modifiers.contains(Modifiers::SHIFT) && !matches!(key.key, Key::Enter | Key::Backspace) {
+        return None;
     }
 
     // Bare named keys (no command modifiers at this point).
@@ -211,8 +209,9 @@ const fn handle_insert_special_key(key: &KeyEvent) -> Option<GrammarResult> {
 /// Dispatches Ctrl-H (backspace), Ctrl-J/M (newline), Ctrl-I (tab),
 /// Ctrl-T (indent), Ctrl-D (outdent), Ctrl-W (delete word),
 /// Ctrl-U (delete to start), Ctrl-O (one-shot), Ctrl-A (last inserted),
-/// Ctrl-V (paste), and Ctrl-R (register). Returns `None` if the key
-/// is not a Ctrl-modified character or is an unhandled Ctrl combination.
+/// Ctrl-V (literal), and Ctrl-R (register), with exactly Ctrl held (Shift
+/// too on a symbol). Returns `None` if the key is not a Ctrl-modified
+/// character.
 const fn handle_insert_ctrl(key: &KeyEvent) -> Option<GrammarResult> {
     use crate::grammar::input_state::InputState;
 
@@ -220,7 +219,10 @@ const fn handle_insert_ctrl(key: &KeyEvent) -> Option<GrammarResult> {
         return None;
     }
 
-    if let Key::Char(c) = key.key {
+    if let Key::Char(_) = key.key {
+        let Some(c) = key.exact_ctrl_char() else {
+            return Some(GrammarResult::Invalid);
+        };
         return Some(match c {
             'h' => GrammarResult::Execute(Command::Insert(InsertKind::Backspace)),
             'j' | 'm' => GrammarResult::Execute(Command::Insert(InsertKind::Char { char: '\n' })),
@@ -260,6 +262,36 @@ const fn handle_insert_ctrl(key: &KeyEvent) -> Option<GrammarResult> {
 mod tests {
     use super::*;
     use crate::keymap::Modifiers;
+
+    #[test]
+    fn modified_keys_are_not_their_plain_keys() {
+        let mut parser = Parser::new();
+        for (key, modifiers) in [
+            (Key::Char('v'), Modifiers::CTRL | Modifiers::SHIFT),
+            (Key::Char('@'), Modifiers::CTRL | Modifiers::ALT),
+            (Key::Char('w'), Modifiers::CTRL | Modifiers::META),
+            (Key::Left, Modifiers::CTRL | Modifiers::SHIFT),
+            (Key::Up, Modifiers::ALT | Modifiers::SHIFT),
+            (Key::Delete, Modifiers::SHIFT),
+            (Key::Insert, Modifiers::SHIFT),
+        ] {
+            let result = parser.handle_insert(KeyEvent::new(key, modifiers));
+            assert_eq!(result, GrammarResult::Invalid, "{key:?} {modifiers:?}");
+        }
+    }
+
+    #[test]
+    fn shift_enter_and_shift_backspace_stay_enter_and_backspace() {
+        let mut parser = Parser::new();
+        assert_eq!(
+            parser.handle_insert(KeyEvent::new(Key::Enter, Modifiers::SHIFT)),
+            GrammarResult::Execute(Command::Insert(InsertKind::Char { char: '\n' }))
+        );
+        assert_eq!(
+            parser.handle_insert(KeyEvent::new(Key::Backspace, Modifiers::SHIFT)),
+            GrammarResult::Execute(Command::Insert(InsertKind::Backspace))
+        );
+    }
 
     #[test]
     fn test_insert_char() {

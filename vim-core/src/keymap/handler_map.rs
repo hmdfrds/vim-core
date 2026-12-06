@@ -29,8 +29,8 @@ pub enum Handler {
 
 /// Per-key, per-mode handler delegation map.
 ///
-/// Sparse storage: only keys with explicit handler assignments are stored.
-/// Keys not in the map default to `Handler::Vim`.
+/// Sparse storage: only keys with explicit handler assignments are stored,
+/// an explicit `Vim` included. Keys not in the map default to `Handler::Vim`.
 #[derive(Debug, Clone, Default)]
 pub struct HandlerMap {
     /// (key, mode) → handler
@@ -45,13 +45,17 @@ impl HandlerMap {
     }
 
     /// Set the handler for a key in a specific mode.
+    ///
+    /// An explicit `Vim` is kept, so [`explicit`](Self::explicit) can tell it
+    /// from a key nobody set; [`remove`](Self::remove) goes back to unset.
     pub fn set(&mut self, key: KeyEvent, mode: MappingMode, handler: Handler) {
-        if handler == Handler::Vim {
-            // Remove entry to save memory — Vim is the default
-            self.entries.remove(&(key, mode));
-        } else {
-            self.entries.insert((key, mode), handler);
-        }
+        self.entries.insert((key, mode), handler);
+    }
+
+    /// The handler set for a key in a mode, or `None` when nothing set it.
+    #[must_use]
+    pub fn explicit(&self, key: KeyEvent, mode: MappingMode) -> Option<Handler> {
+        self.entries.get(&(key, mode)).copied()
     }
 
     /// Set the handler for a key across all modes at once.
@@ -132,13 +136,17 @@ mod tests {
     }
 
     #[test]
-    fn set_vim_removes_entry() {
+    fn set_vim_is_explicit() {
         let mut map = HandlerMap::new();
-        map.set(KeyEvent::ctrl('a'), MappingMode::Normal, Handler::Host);
+        let key = KeyEvent::ctrl('a');
+        assert_eq!(map.explicit(key, MappingMode::Normal), None);
+        map.set(key, MappingMode::Normal, Handler::Host);
+        map.set(key, MappingMode::Normal, Handler::Vim);
+        assert_eq!(map.explicit(key, MappingMode::Normal), Some(Handler::Vim));
+        assert_eq!(map.get(key, MappingMode::Normal), Handler::Vim);
         assert_eq!(map.len(), 1);
-
-        map.set(KeyEvent::ctrl('a'), MappingMode::Normal, Handler::Vim);
-        assert!(map.is_empty());
+        map.remove(key, MappingMode::Normal);
+        assert_eq!(map.explicit(key, MappingMode::Normal), None);
     }
 
     #[test]

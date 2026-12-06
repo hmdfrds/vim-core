@@ -690,18 +690,9 @@ fn sethandler_dash_separated_modes() {
 }
 
 #[test]
-fn sethandler_no_key_global() {
-    let cmd = parse_ex_command("sethandler n:vim i:ide").unwrap();
-    match cmd {
-        ExCommand::SetHandler { key, assignments } => {
-            assert!(key.is_none());
-            assert_eq!(assignments.len(), 2);
-            assert_eq!(assignments[0].0.as_str(), "n");
-            assert_eq!(assignments[0].1.as_str(), "vim");
-            assert_eq!(assignments[1].0.as_str(), "i");
-            assert_eq!(assignments[1].1.as_str(), "ide");
-        }
-        other => panic!("expected SetHandler, got {other:?}"),
+fn sethandler_without_a_key_is_an_error() {
+    for line in ["sethandler n:vim i:ide", "sethandler i:vim"] {
+        assert!(parse_ex_command(line).is_err(), "{line}");
     }
 }
 

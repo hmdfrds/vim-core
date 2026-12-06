@@ -132,6 +132,12 @@ impl Parser {
             return GrammarResult::Continue(InputState::AwaitingCtrlBackslashN);
         }
 
+        // An Insert argument wait ends with Insert mode: a key run in another
+        // mode (`<Cmd>normal` from a mapping) must not complete it.
+        if !mode.is_insert() && self.state.is_insert_argument() {
+            self.state = InputState::default();
+        }
+
         // Derive effective mode from current state
         let effective_mode = self.effective_mode(mode);
 

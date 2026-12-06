@@ -67,6 +67,8 @@ impl Parser {
     ///
     /// After Ctrl-R in insert mode, we need a register name.
     /// Special case: `=` enters expression input mode instead of looking up a register.
+    /// A key that names no register is used up (Vim edit.c `ins_reg()` beeps
+    /// and stops waiting).
     pub(crate) fn handle_awaiting_insert_register(key: KeyEvent) -> GrammarResult {
         for prefix in ['r', 'o', 'p'] {
             if key == KeyEvent::ctrl(prefix) {
@@ -75,7 +77,7 @@ impl Parser {
                 });
             }
         }
-        Self::insert_register_name(key)
+        Self::handle_awaiting_insert_register_literally(key)
     }
 
     /// Handle `AwaitingInsertRegisterLiterally` state: a key that names no

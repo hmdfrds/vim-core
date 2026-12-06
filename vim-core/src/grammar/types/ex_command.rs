@@ -817,9 +817,10 @@ pub enum ExCommand {
     /// Syntax:
     /// - `:sethandler <C-A> n:vim i:ide` — Ctrl-A: Vim in Normal, IDE in Insert
     /// - `:sethandler <C-C> n-v:ide i:vim` — dash-separated modes
-    /// - `:sethandler n:vim i:ide` — no key → applies to ALL keys (global default)
+    ///
+    /// A line without a key is a parse error.
     SetHandler {
-        /// Optional key notation (e.g., `<C-A>`). If `None`, applies to all keys.
+        /// Key notation (e.g., `<C-A>`). `None` is refused when executed.
         key: Option<VimString>,
         /// Mode:handler assignments (e.g., `("n", "vim")`, `("i", "ide")`).
         ///

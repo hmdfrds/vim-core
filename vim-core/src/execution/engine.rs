@@ -29,6 +29,7 @@ mod external_edit;
 pub(crate) mod hooks;
 mod host_completion;
 mod insert;
+mod key_claim;
 mod macro_replay;
 mod mapping;
 mod mapping_reach;
@@ -43,7 +44,6 @@ mod source;
 mod source_seam_tests;
 mod substitute_confirm;
 mod undo;
-mod would_handle;
 
 pub mod buffer_state;
 mod key_interest;
@@ -642,8 +642,10 @@ impl VimEngine {
         // ── sethandler delegation ─────────────────────────────────
         // If this key is delegated to the host in the current mode,
         // return Ignored immediately — the host handles it natively.
+        // Only a typed key goes to the host: a key replayed from a mapping,
+        // a macro or `:normal` runs in Vim, so live and replay agree.
         // Skipped during fork/shadow execution (no host delegation inside fork).
-        if !self.fork_active {
+        if !self.fork_active && is_typed_key {
             if let Some(mm) = crate::keymap::MappingMode::from_mode(mode) {
                 if self.handler_map.is_host_handled(key, mm) {
                     return Response::ignored();

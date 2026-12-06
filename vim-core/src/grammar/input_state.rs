@@ -735,6 +735,13 @@ impl InputState {
         )
     }
 
+    /// Whether an Insert-mode command waits for its argument: the states only
+    /// Insert mode reads.
+    #[must_use]
+    pub const fn is_insert_argument(&self) -> bool {
+        self.takes_insert_escape() || matches!(self, Self::AwaitingInsertCtrlX)
+    }
+
     /// Whether this state expects the next key to be a literal character
     /// (as opposed to a command/motion/action key).
     ///

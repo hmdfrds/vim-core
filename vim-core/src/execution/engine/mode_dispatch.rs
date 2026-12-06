@@ -311,6 +311,17 @@ impl VimEngine {
     }
 
     fn maybe_return_to_mode(&mut self, response: &mut Response, text: Option<&str>) {
+        // Vim normal.c normal_end(): Insert restarts only once Visual has
+        // ended, so `<C-o>v` stays in Visual until an operator or `<Esc>`.
+        if self.state.mode().is_visual_or_select()
+            && self
+                .state
+                .return_to()
+                .target_mode()
+                .is_some_and(|m| m.is_insert() || m.is_replace())
+        {
+            return;
+        }
         // After executing in Normal mode, check if return_to is set (Ctrl-O flow).
         let return_to = self.state.take_return_to();
         if let Some(target_mode) = return_to.target_mode() {
@@ -1453,6 +1464,16 @@ impl VimEngine {
                 }
             }
             is.set_insert_start_cursor(final_cursor);
+        }
+        if !self.state.multi_cursor().is_active()
+            && matches!(
+                command,
+                Command::Insert(
+                    InsertKind::Backspace | InsertKind::DeleteWord | InsertKind::DeleteToStart
+                )
+            )
+        {
+            self.move_entry_offset_on_delete(cursor, final_cursor.get());
         }
 
         // 6. Tag provenance for insert commands.
@@ -3150,6 +3171,28 @@ fn format_repeated_text(
         None,
         overwritten,
     );
+}
+
+impl VimEngine {
+    /// Vim edit.c `ins_bs()`: "If deleted before the insertion point, adjust
+    /// it". A delete from `cursor` back to `after` takes the bytes before the
+    /// entry offset with it.
+    fn move_entry_offset_on_delete(&mut self, cursor: usize, after: usize) {
+        let Some(is) = self.state.insert_state_mut() else {
+            return;
+        };
+        let Some(entry) = is.entry_offset().map(Offset::get) else {
+            return;
+        };
+        let moved = if cursor <= entry {
+            entry - cursor.saturating_sub(after)
+        } else {
+            entry.min(after)
+        };
+        if moved != entry {
+            is.set_entry_offset(Offset::new(moved));
+        }
+    }
 }
 
 /// Vim's ins_bs(): a backspace at the start of the line the insert started
