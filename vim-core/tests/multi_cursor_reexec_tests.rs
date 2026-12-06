@@ -1576,3 +1576,24 @@ fn autoindent_enter_keeps_a_tab_indent_under_another_cursor() {
 fn autoindent_two_enters_after_I_keep_each_cursors_indent() {
     assert_matches_single_runs("    a\n    b", &[4, 10], "I<CR><CR><Esc>");
 }
+
+/// Backspace in Replace mode puts back the character each cursor overwrote,
+/// not the one the host cursor overwrote.
+#[test]
+fn replace_backspace_restores_each_cursors_own_characters() {
+    let mut session = session_with_cursors("abc\nxyz", &[0, 4]);
+    feed(&mut session, "Rq<BS><Esc>");
+    assert_eq!(session.text(), "abc\nxyz");
+
+    let mut session = session_with_cursors("abc\nxyz", &[0, 4]);
+    feed(&mut session, "Rqr<BS><BS><Esc>");
+    assert_eq!(session.text(), "abc\nxyz");
+
+    let mut session = session_with_cursors("日本語\nabc", &[0, 10]);
+    feed(&mut session, "Rxy<BS><Esc>");
+    assert_eq!(session.text(), "x本語\nxbc");
+
+    let mut session = session_with_cursors("ab\ncd", &[0, 3]);
+    feed(&mut session, "Rx<CR>y<BS><BS><BS><Esc>");
+    assert_eq!(session.text(), "ab\ncd");
+}

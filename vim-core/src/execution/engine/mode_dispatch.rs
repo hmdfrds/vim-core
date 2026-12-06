@@ -765,6 +765,10 @@ impl VimEngine {
             .filter(|is| !is.accumulated_text().is_empty())
             .and_then(InsertState::entry_offset);
 
+        let nothing_typed = self
+            .state
+            .insert_state()
+            .is_none_or(|is| is.accumulated_text().is_empty());
         // 3. Apply state mutations using precomputed data
         super::insert::apply_insert_mutations(&mut self.state, &command, &precomputed);
         // edit.c ins_bs(): a Replace backspace that only moves back still
@@ -994,7 +998,7 @@ impl VimEngine {
 
             let mut all_effects: Vec<crate::effects::Effect> = Vec::new();
             let mut cursor_deltas: Vec<(usize, crate::primitives::Offset, i64)> = Vec::new();
-            let mut secondary_starts: Vec<(usize, usize, crate::state::InsertStart)> = Vec::new();
+            let mut secondaries: Vec<(usize, crate::state::CursorInsert)> = Vec::new();
             let mut primary_own: Option<usize> = None;
 
             // For CopyCharAbove/CopyCharBelow, maintain a working text
@@ -1023,6 +1027,12 @@ impl VimEngine {
                     // Use working text for CopyChar, T0 for everything else.
                     let exec_text: &str = working_text.as_deref().unwrap_or(text);
 
+                    // This cursor's own state stands in while it runs.
+                    let mut own = self.state.insert_state_mut().map(|is| {
+                        let mut own = is.take_cursor(crate::primitives::Offset::new(cur));
+                        is.swap_cursor(&mut own);
+                        own
+                    });
                     let precomputed_i = super::insert::precompute_insert(
                         &self.state,
                         &command,
@@ -1034,6 +1044,16 @@ impl VimEngine {
                         ctx.providers().indent,
                         &self.options,
                     );
+                    if let (Some(own), Some(is)) = (own.as_mut(), self.state.insert_state_mut()) {
+                        super::insert::apply_cursor_mutations(
+                            is,
+                            &command,
+                            &precomputed_i,
+                            insert_mode != InsertMode::Insert,
+                            nothing_typed,
+                        );
+                        is.swap_cursor(own);
+                    }
 
                     let entry_offset_i = self
                         .state
@@ -1053,25 +1073,21 @@ impl VimEngine {
                     }
 
                     let mut r = crate::dispatch::dispatch_insert(&command, &insert_ctx_i);
-                    if format_active {
+                    let mut own_cursor = Self::last_cursor_in_effects(r.effects.as_slice())
+                        .map_or(cur, crate::primitives::Offset::get);
+                    if let (true, Some(own)) = (format_active, own.as_mut()) {
                         // Every cursor has its own insert start for 'l', 'v' and
                         // 'b', recorded again when an insert command did not
                         // leave the cursor here, as for the primary cursor.
                         let line_i = crate::commands::helpers::line_of(exec_text, cur);
-                        let mut start_i = self
-                            .state
-                            .insert_state()
-                            .and_then(|is| {
-                                is.cursor_start(crate::primitives::Offset::new(cur), line_i)
-                            })
-                            .unwrap_or_else(|| {
-                                crate::commands::insert::wrap::insert_start_at(
-                                    exec_text,
-                                    cur,
-                                    self.resolved_options.tabstop(),
-                                    None,
-                                )
-                            });
+                        let mut start_i = own.start_at(line_i).unwrap_or_else(|| {
+                            crate::commands::insert::wrap::insert_start_at(
+                                exec_text,
+                                cur,
+                                self.resolved_options.tabstop(),
+                                None,
+                            )
+                        });
                         // Two cursors on one line would break it under each
                         // other, so such a line is left alone.
                         let shares_line = cursor_shares_line(
@@ -1093,7 +1109,7 @@ impl VimEngine {
                                 Some(&mut start_i),
                             );
                         }
-                        let own_cursor = Self::last_cursor_in_effects(r.effects.as_slice())
+                        own_cursor = Self::last_cursor_in_effects(r.effects.as_slice())
                             .map_or(cur, crate::primitives::Offset::get);
                         if matches!(command, Command::Insert(InsertKind::Backspace)) {
                             move_insert_start_on_backspace(
@@ -1107,12 +1123,15 @@ impl VimEngine {
                             cursor_line_after(exec_text, r.effects.as_slice(), cur, own_cursor)
                                 .unwrap_or(line_i)
                                 .saturating_sub(start_i.line);
-                        secondary_starts.push((own_cursor, lines_below, start_i));
+                        own.set_start(lines_below, start_i);
+                    }
+                    if let Some(own) = own {
+                        secondaries.push((own_cursor, own));
                     }
                     r.effects
                 };
 
-                if format_active && cur == primary_offset {
+                if cur == primary_offset {
                     primary_own = Some(
                         Self::last_cursor_in_effects(effects_i.as_slice())
                             .map_or(cur, crate::primitives::Offset::get),
@@ -1190,20 +1209,16 @@ impl VimEngine {
                     .sum();
                 crate::primitives::Offset::new(byte_delta::shift(own, shift))
             };
-            let new_starts = secondary_starts
+            let cursors = secondaries
                 .into_iter()
-                .map(
-                    |(own, lines_below, start)| crate::state::CursorInsertStart {
-                        head: shifted(own),
-                        lines_below,
-                        start,
-                    },
-                )
+                .map(|(own_cursor, mut own)| {
+                    own.set_head(shifted(own_cursor));
+                    own
+                })
                 .collect();
             let primary_head = primary_own.map(shifted);
             if let Some(is) = self.state.insert_state_mut() {
-                is.set_cursor_starts(new_starts);
-                is.set_primary_head(primary_head);
+                is.set_cursors(cursors, primary_head);
             }
             insert_cd_deltas = Some(cursor_deltas);
             all_effects.into_iter().collect()
@@ -1309,9 +1324,24 @@ impl VimEngine {
                         );
                     }
                 }
+                // The other cursors' state follows them.
+                let moves: Vec<_> = mc_sels
+                    .ranges()
+                    .iter()
+                    .zip(&new_ranges)
+                    .enumerate()
+                    .filter(|&(i, _)| i != primary_idx)
+                    .map(|(_, (from, to))| (from.head(), to.head()))
+                    .collect();
+                let primary_head = new_ranges.get(primary_idx).map(|r| r.head());
+                if let Some(is) = self.state.insert_state_mut() {
+                    is.move_cursors(&moves, primary_head);
+                }
                 self.state.multi_cursor_mut().set_selections(
                     crate::primitives::Selections::from_vec(new_ranges, primary_idx),
                 );
+            } else if let Some(is) = self.state.insert_state_mut() {
+                is.move_cursors(&[], None);
             }
             replicated
         } else {
