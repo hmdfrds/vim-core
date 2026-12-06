@@ -3071,6 +3071,9 @@ impl VimEngine {
         // by its head before the command.
         if let Some(heads) = repeat_heads {
             move_other_cursors(&mut self.state, &heads);
+            if let Some(end) = Self::last_cursor_in_effects(&response.effects) {
+                move_primary_cursor(&mut self.state, end);
+            }
         } else if let Some(primary_delta) = rebase_primary_net_delta {
             super::per_cursor::update_selections_after_rebase(
                 &mut self.state,

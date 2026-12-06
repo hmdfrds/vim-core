@@ -209,7 +209,8 @@ pub(crate) fn process_effects_with_text(
             EffectDisposition::Keep => true,
             EffectDisposition::Consume => false,
             EffectDisposition::InterceptRepeatSetMode => {
-                repeat_intercept_count = Some(1);
+                // R sets its mode after BeginInsert, whose count stays.
+                repeat_intercept_count.get_or_insert(1);
                 ended_repeat = true;
                 false
             }
@@ -494,7 +495,10 @@ fn process_one_effect(
 ) -> EffectDisposition {
     match effect {
         // ── Dot-repeat interception ──────────────────────────────────────
-        Effect::SetMode { mode, .. } if is_repeating && *mode == Mode::Insert => {
+        Effect::SetMode { mode, .. }
+            if is_repeating
+                && matches!(mode, Mode::Insert | Mode::Replace | Mode::VirtualReplace) =>
+        {
             EffectDisposition::InterceptRepeatSetMode
         }
         Effect::BeginInsert { count, .. } if is_repeating => {

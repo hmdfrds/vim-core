@@ -1646,3 +1646,22 @@ fn replace_with_the_primary_cursor_below_another() {
     feed(&mut session, "Rqr<BS><Esc>");
     assert_eq!(session.text(), "q本語\naqc\nxqz");
 }
+
+/// A dot-repeated Replace over multibyte text replays at every cursor
+/// against that cursor's own text, and the cursors follow the edits.
+#[test]
+fn replace_dot_repeat_over_multibyte_text() {
+    let mut session = session_with_cursors("日本語日本語\n日本語日本語", &[0, 19]);
+    feed(&mut session, "Rab<Esc>u..");
+    assert_eq!(session.text(), "aab日本語\naab日本語");
+    let heads: Vec<usize> = session.cursor_positions().iter().map(|p| p.2).collect();
+    assert_eq!(heads, [2, 15]);
+
+    let mut session = session_with_cursors("日本語日本語\n日本語日本語", &[0, 19]);
+    feed(&mut session, "Rab<Esc>j.");
+    assert_eq!(session.text(), "ab語日本語\naab日本語");
+
+    let mut session = session_with_cursors("abc\n日本語", &[0, 4]);
+    feed(&mut session, "Rxy<Esc>u.");
+    assert_eq!(session.text(), "xyc\nxy語");
+}
