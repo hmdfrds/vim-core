@@ -838,7 +838,19 @@ impl VimEngine {
                     resolved_flags = flags;
                     break;
                 }
-                ResolveResult::Pending => return Response::pending_response(),
+                ResolveResult::Pending => {
+                    // Vim getchar.c `handle_mapping()` records every typed
+                    // key of a left-hand side, this one too.
+                    let mut response = Response::pending_response();
+                    if !self.fork_active
+                        && was_recording
+                        && self.recording.buffer.is_some()
+                        && is_typed_key
+                    {
+                        self.record_key(key, &mut response);
+                    }
+                    return response;
+                }
                 ResolveResult::Consumed => return Response::consumed_empty(),
                 ResolveResult::ExprMapping {
                     expression,
