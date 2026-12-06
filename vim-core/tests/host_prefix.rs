@@ -484,6 +484,22 @@ fn engine_held_timeout_types_j() {
     assert_eq!(s.mode(), Mode::Insert);
 }
 
+/// `jjk`: the second `j` starts the mapping again after the first breaks
+/// it, as with the host typing (`et_jj`). Vim getchar.c
+/// `handle_mapping()` takes only the first key unmapped and looks up the
+/// rest again.
+#[test]
+fn engine_held_jjk_runs_the_mapping_on_the_second_j() {
+    let mut s = held("abc\n");
+    normal(&mut s, "qqA");
+    type_keys(&mut s, "jjk");
+    assert_eq!(s.text(), "abcj\n");
+    assert_eq!(s.mode(), Mode::Normal);
+    assert_eq!(last_inserted(&s), "j");
+    normal(&mut s, "q");
+    assert_eq!(s.get_register('q').map(|(t, _)| t).as_deref(), Some("Ajjk"));
+}
+
 /// Vim getchar.c `gotchars()` records the keys a mapping took, `j` too.
 #[test]
 fn engine_held_macro_records_the_prefix() {

@@ -952,9 +952,9 @@ impl TypeaheadBuffer {
 
     /// Flush all pending keys as literals when no match is found.
     ///
-    /// The first pending key is dispatched (returned). All remaining pending
-    /// keys plus are injected at the buffer front with `NOREMAP` flags to
-    /// prevent re-capture as mapping prefixes.
+    /// The first pending key is dispatched (returned) as a literal. The
+    /// remaining pending keys go back to the buffer front still remappable,
+    /// so they can start a mapping of their own.
     ///
     /// # Precondition
     ///
@@ -974,17 +974,17 @@ impl TypeaheadBuffer {
             None => return ResolveResult::Consumed,
         };
 
-        // Remaining pending keys go to buffer front as NOREMAP.
-        // Prevents re-entering the mapping trie (e.g., second 'g' of 'gg'
-        // re-triggering pending state from 'gh'/'gd' mappings). Consistent
-        // with flush_pending_to_front (timeout path). Matches Vim behavior.
+        // Vim getchar.c handle_mapping(): with no match, only the first key
+        // leaves typeahead unmapped; the rest is looked up again, so `jjk`
+        // runs `jk`. They were recorded as typed already, so they come back
+        // without TYPED.
         let tags = self.take_literal_tags();
         if self.pending.len() > 1 {
             let remaining: Vec<TypeaheadEntry> = self
                 .pending
                 .iter()
                 .skip(1)
-                .map(|k| TypeaheadEntry::tagged(*k, TypeaheadFlags::NOREMAP, tags.clone()))
+                .map(|k| TypeaheadEntry::tagged(*k, TypeaheadFlags::REMAPPABLE, tags.clone()))
                 .collect();
             self.inject_front(remaining);
         }
@@ -1826,7 +1826,6 @@ mod tests {
 
         // Feed 'x' → NoMatch for 'jx' → flush: dispatch 'j' (NOREMAP), queue 'x' (REMAPPABLE).
         // The first key 'j' is NOREMAP to prevent re-capture as prefix of 'jk'.
-        // All flushed keys use NOREMAP to prevent trie re-entry.
         let r2 = buf.resolve_key(
             KeyEvent::char('x'),
             TypeaheadFlags::user_typed(),
@@ -1839,7 +1838,7 @@ mod tests {
         assert_eq!(buf.len(), 1);
         let x_entry = buf.pop_front().unwrap();
         assert_eq!(x_entry.key, KeyEvent::char('x'));
-        assert_eq!(x_entry.flags, TypeaheadFlags::NOREMAP);
+        assert_eq!(x_entry.flags, TypeaheadFlags::REMAPPABLE);
     }
 
     // ─── resolve_key: NOREMAP bypass ────────────────────────────────────
@@ -2330,7 +2329,7 @@ mod tests {
         assert_eq!(buf.len(), 1);
         let p_entry = buf.pop_front().unwrap();
         assert_eq!(p_entry.key, KeyEvent::char('p'));
-        assert_eq!(p_entry.flags, TypeaheadFlags::NOREMAP);
+        assert_eq!(p_entry.flags, TypeaheadFlags::REMAPPABLE);
     }
 
     #[test]
