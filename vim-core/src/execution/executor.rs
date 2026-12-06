@@ -991,6 +991,7 @@ fn execute_raw<D: Document>(command: Command, ctx: &ExecutionContext<'_, D>) -> 
                 count.get(),
                 register,
                 ctx.options.tabstop(),
+                ctx.options.expandtab(),
                 ctx.options.autoindent(),
                 ctx.providers().indent,
             )

@@ -1,0 +1,28 @@
+{
+  "nvim_version": "vim-9.1-source",
+  "generated_at": "0",
+  "input": {
+    "text": "abcdef\nabcdef\nabcdef\nabcdef\nabcdef\nabcdef",
+    "cursor": [
+      0,
+      3
+    ],
+    "mode": "Normal",
+    "keys": "i<PageDown>X<Esc>"
+  },
+  "expected": {
+    "text": "abcdef\nabcdef\nabcdef\nabcdef\nabcdef\nabcXdef",
+    "cursor_offset": 38,
+    "cursor_line": 5,
+    "cursor_col": 3,
+    "mode": "Normal",
+    "registers": {},
+    "window": {
+      "topline": 6,
+      "botline": 6,
+      "height": 22,
+      "width": 80
+    },
+    "curswant": 3
+  }
+}

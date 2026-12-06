@@ -41,7 +41,37 @@ impl VimEngine {
         match action {
             ModeAction::Pipeline(result) => self.process_pipeline_result(result, mode, key, ctx),
             ModeAction::InsertExit => {
-                self.handle_insert_exit(ctx.cursor_offset().get(), ctx.doc().text())
+                let cursor = ctx.cursor_offset().get();
+                let text = ctx.doc().text();
+                let ctrl_c = key == crate::keymap::KeyEvent::ctrl('c');
+                if ctrl_c {
+                    // A typed Ctrl-C sets got_int: no count repeat, no block
+                    // copy (ops.c op_insert()) and no InsertLeave.
+                    if let Some(is) = self.state.insert_state_mut() {
+                        is.drop_count();
+                        let _ = is.take_block_insert();
+                    }
+                }
+                let mut response = match self.expand_abbreviation_on_esc(mode, key, text, cursor) {
+                    Some((mut effects, expanded, cursor)) => {
+                        let mut response = self.handle_insert_exit(cursor, &expanded);
+                        effects.extend(std::mem::take(&mut response.effects));
+                        response.effects = effects.into_inner();
+                        response
+                    }
+                    None => self.handle_insert_exit(cursor, text),
+                };
+                if ctrl_c {
+                    response.effects.retain(|e| {
+                        !matches!(
+                            e,
+                            Effect::Event {
+                                kind: crate::primitives::VimEvent::InsertLeave
+                            }
+                        )
+                    });
+                }
+                response
             }
             ModeAction::InsertCommand {
                 command,
@@ -376,11 +406,10 @@ impl VimEngine {
             self.maybe_reenter_sticky();
         }
 
-        // Neovim emits E354 when @{register} is cancelled by Ctrl-C
-        // (the register name is effectively empty).
+        // A typed Ctrl-C cancels without a message: it sets got_int, so
+        // normal.c nv_at() does not run the register.
         if let PipelineError::Cancelled { key, .. } = err {
             if key.is_ctrl_c() {
-                // Also clear secondary cursors on Ctrl-C — same semantics as Escape.
                 if self.state.multi_cursor().is_active() {
                     let mc_ctx = crate::execution::multi_cursor_executor::MultiCursorContext {
                         text: "",
@@ -393,9 +422,7 @@ impl VimEngine {
                         &mc_ctx,
                     );
                 }
-                let effects = crate::effects::Effects::new()
-                    .show_error(crate::errors::VimError::InvalidRegisterName("^C".into()));
-                return Response::with_effects(effects);
+                return Response::with_effects(crate::effects::Effects::new().clear_message());
             }
         }
 
@@ -542,6 +569,7 @@ impl VimEngine {
                 // Arrow keys in INSERT break the repeat block (Neovim's start_arrow).
                 // Reset accumulated_text so dot-repeat only replays text typed AFTER
                 // the arrow, and set arrow_used so insert exit knows marks were split.
+                self.finish_record_at_arrow();
                 if let Some(is) = self.state.insert_state_mut() {
                     is.reset_accumulated_text();
                     is.set_arrow_used();
@@ -679,6 +707,26 @@ impl VimEngine {
             ctx.providers().indent,
             &self.options,
         );
+        if let Command::Insert(kind) = &command {
+            if kind.is_mutating() {
+                Self::restart_record_after_arrow(
+                    &mut self.state,
+                    &mut self.parser,
+                    insert_mode,
+                    text,
+                    cursor,
+                );
+            }
+        }
+        if let crate::dispatch::InsertPrecomputed::LineErase { start } = precomputed {
+            if start < cursor
+                && start >= crate::commands::helpers::line_start_for_offset(text, cursor)
+            {
+                if let Some(is) = self.state.insert_state_mut() {
+                    is.lower_erase_floor(Offset::new(start));
+                }
+            }
+        }
         // 2. Read entry_offset BEFORE mutations (read-only)
         let entry_offset = self
             .state
@@ -1494,6 +1542,57 @@ impl VimEngine {
         Some(out)
     }
 
+    /// An arrow key ends the change: Vim edit.c `start_arrow()` stops the
+    /// insert, so `.` and Ctrl-A get what was typed before it, unless an
+    /// arrow already did since the last change.
+    fn finish_record_at_arrow(&mut self) {
+        let Some(is) = self
+            .state
+            .insert_state()
+            .filter(|is| !is.arrow_pending() && arrow_restarts_record(is, &self.state))
+        else {
+            return;
+        };
+        let text = crate::VimString::from(is.accumulated_text());
+        let entry_type = is.entry_type();
+        let indent_lens = is.newline_indent_lens().to_vec();
+        self.state.store_last_inserted_text(&text);
+        self.state.store_last_insert_entry_type(entry_type);
+        self.state.store_last_insert_indent_lens(&indent_lens);
+        if let Some(is) = self.state.insert_state_mut() {
+            is.set_arrow_pending();
+        }
+    }
+
+    /// The first change after an arrow key starts a new insert at the cursor
+    /// that `.` repeats as `1i` (Vim edit.c `stop_arrow()`).
+    fn restart_record_after_arrow(
+        state: &mut crate::state::VimState,
+        parser: &mut crate::grammar::Parser,
+        insert_mode: InsertMode,
+        text: &str,
+        cursor: usize,
+    ) {
+        let Some(is) = state
+            .insert_state_mut()
+            .filter(|is| insert_mode == InsertMode::Insert && is.arrow_pending())
+        else {
+            return;
+        };
+        // stop_arrow() compares columns only.
+        let col = |o: usize| o - crate::commands::helpers::line_start_for_offset(text, o);
+        let keep_floor = is.had_text_mutation()
+            && is
+                .erase_start()
+                .is_some_and(|s| col(cursor) > col(s.get().min(text.len())));
+        is.restart_after_arrow(Offset::new(cursor), keep_floor);
+        parser.set_last_command(Command::InsertEntry {
+            count: std::num::NonZeroU32::MIN,
+            entry_type: crate::primitives::InsertEntryType::BeforeCursor,
+            register: None,
+        });
+    }
+
     /// The abbreviation that typing `command` expands, as the number of
     /// bytes of the trigger word before the cursor and its replacement.
     ///
@@ -1521,10 +1620,22 @@ impl VimEngine {
         // accumulated_text already includes the trigger char at the end.
         // Compute text_before = everything before the trigger char.
         let text_before = acc.get(..acc.len().checked_sub(trigger_char.len_utf8())?)?;
+        self.abbreviation_before(*trigger_char, text_before, text, cursor)
+    }
+
+    /// The abbreviation that ends `text_before`, the text typed in this
+    /// insert, when `trigger` follows it at `cursor`.
+    fn abbreviation_before(
+        &self,
+        trigger: char,
+        text_before: &str,
+        text: &str,
+        cursor: usize,
+    ) -> Option<(usize, crate::VimString)> {
         let wcs = self.options.word_char_set().clone();
         let is_keyword = |c: char| wcs.contains(c);
         let (delete_count, replacement) = self.abbrev_table.try_expand(
-            *trigger_char,
+            trigger,
             text_before,
             crate::primitives::AbbrevMode::Insert,
             &is_keyword,
@@ -1536,6 +1647,48 @@ impl VimEngine {
         let word_start = cursor.checked_sub(delete_count)?;
         let trigger_word = text_before.get(text_before.len().checked_sub(delete_count)?..)?;
         (text.get(word_start..cursor) == Some(trigger_word)).then_some((delete_count, replacement))
+    }
+
+    /// Expand an abbreviation before leaving Insert with Esc, as Vim edit.c
+    /// does with `echeck_abbr(ESC + ABBR_OFF)`; Ctrl-C does not. Returns the
+    /// expansion effects and the text and cursor after them.
+    fn expand_abbreviation_on_esc(
+        &mut self,
+        mode: Mode,
+        key: crate::keymap::KeyEvent,
+        text: &str,
+        cursor: usize,
+    ) -> Option<(Effects, String, usize)> {
+        if mode != Mode::Insert
+            || key == crate::keymap::KeyEvent::ctrl('c')
+            || self.abbrev_table.is_empty()
+            || self.state.multi_cursor().is_active()
+            || self.state.insert_state().is_some_and(InsertState::pasting)
+        {
+            return None;
+        }
+        let acc = self.state.insert_state()?.accumulated_text();
+        let (delete_count, replacement) = self.abbreviation_before('\x1b', acc, text, cursor)?;
+        let word_start = cursor - delete_count;
+        let new_cursor = word_start + replacement.len();
+        let mut expanded = String::with_capacity(text.len() + replacement.len());
+        expanded.push_str(&text[..word_start]);
+        expanded.push_str(&replacement);
+        expanded.push_str(&text[cursor..]);
+        let mut effects = Effects::new();
+        effects.push(Effect::Replace {
+            range: crate::primitives::Range::new(Offset::new(word_start), Offset::new(cursor)),
+            text: replacement.clone(),
+        });
+        effects.push(Effect::SetCursor {
+            offset: Offset::new(new_cursor),
+        });
+        if let Some(is) = self.state.insert_state_mut() {
+            is.truncate_tail_bytes(delete_count);
+            is.push_str(&replacement);
+            is.clear_mark_dot_override();
+        }
+        Some((effects, expanded, new_cursor))
     }
 
     /// Format an abbreviation expansion and its trigger character as typed
@@ -1603,7 +1756,14 @@ impl VimEngine {
                     .take_while(|&b| b == b' ' || b == b'\t')
                     .count();
                 if actual_ws >= is.auto_indent_len() {
-                    Some(is.auto_indent_len())
+                    // The curswant is a screen column: a tab indent is wider
+                    // than its bytes.
+                    let indent = &before[before.len() - is.auto_indent_len()..];
+                    Some(crate::commands::helpers::byte_to_vcol(
+                        indent,
+                        indent.len(),
+                        self.options.tabstop(),
+                    ))
                 } else {
                     None
                 }
@@ -3111,6 +3271,14 @@ fn cursor_shares_line(text: &str, cursor: usize, others: impl Iterator<Item = us
     others
         .filter(|&head| head != cursor)
         .any(|head| (start..=end).contains(&head))
+}
+
+/// Whether an arrow key restarts the `.` record here: not for a block
+/// insert, several cursors or Replace mode, which keep their own record.
+fn arrow_restarts_record(is: &InsertState, state: &crate::state::VimState) -> bool {
+    is.block_insert().is_none()
+        && !state.multi_cursor().is_active()
+        && is.entry_type() != crate::primitives::InsertEntryType::ReplaceMode
 }
 
 /// Correct the auto-emitted `SetStickyColumn` when text mutations made the

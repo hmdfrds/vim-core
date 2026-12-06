@@ -2031,13 +2031,12 @@ fn stress_cjk_emoji_full_pipeline() {
         "should be in Normal mode after Escape"
     );
 
-    // After Escape, last_inserted_text reflects accumulated_text, which was
-    // reset by <Left> (Neovim's start_arrow). No text was typed after the
-    // arrow, so last_inserted_text is empty — dot-repeat would replay nothing.
+    // <Left> ended the insert (Vim edit.c start_arrow()) and nothing was
+    // typed after it, so the text typed before it stays the repeat text.
     let last_inserted = session.engine().state().last_inserted_text().to_owned();
     assert_eq!(
-        last_inserted, "",
-        "last_inserted_text should be empty: arrow key reset the repeat block"
+        last_inserted, "café",
+        "last_inserted_text should keep what was typed before the arrow key"
     );
 
     // Record undo sequence before the second external edit.

@@ -410,3 +410,128 @@ neovim_test!(insert, ctrl_o_breaks_repeat, "hello\nworld\n", "ihello<C-o>lX<Esc>
 
 // S on indented line + type + undo restores cursor to pre-S position
 neovim_test!(insert, S_type_undo, "    hello\n", "Snew<Esc>u");
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// OPEN LINE INDENT UNDER NOEXPANDTAB
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// Expected from Vim, not recorded: change.c open_line() gives the new line
+// the width of the line's indent through indent.c set_indent(), which writes
+// tabs per 'tabstop' when 'expandtab' is off. The curswant after o<Esc> stays
+// at the screen column after the removed indent (edit.c ins_esc()).
+
+neovim_test!(insert, o_noexpandtab_keeps_tab, "\thello", ":set noet ts=8 sw=4<CR>onew<Esc>");
+neovim_test!(insert, O_noexpandtab_tab_and_spaces, "\t  hello", ":set noet ts=4 sw=4<CR>Onew<Esc>");
+neovim_test!(insert, o_noexpandtab_spaces_become_tab, "        hello", ":set noet ts=8 sw=4<CR>onew<Esc>");
+neovim_test!(insert, o_noexpandtab_dot_repeat, "\thello", ":set noet ts=8 sw=4<CR>onew<Esc>.");
+neovim_test!(insert, o_noexpandtab_esc_curswant, "\thello", ":set noet ts=8 sw=4<CR>o<Esc>");
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// INSERT ARROWS AND 'WHICHWRAP'
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// Expected from Vim, not recorded: edit.c ins_left() wraps to past the end of
+// the line above only with '[' in 'whichwrap', ins_right() wraps from past
+// the end to the next line only with ']'. The 'h' and 'l' flags are for the
+// Normal mode keys (options.txt 'whichwrap'). Replace mode uses the same
+// functions.
+
+neovim_test!(insert, ww_bracket_left_wraps, "abc\ndef", cursor(1, 0), ":set ww=[<CR>i<Left>X<Esc>");
+neovim_test!(insert, ww_h_left_does_not_wrap, "abc\ndef", cursor(1, 0), ":set ww=h<CR>i<Left>X<Esc>");
+neovim_test!(insert, ww_bracket_right_wraps, "abc\ndef", cursor(0, 2), ":set ww=]<CR>A<Right>X<Esc>");
+neovim_test!(insert, ww_l_right_does_not_wrap, "abc\ndef", cursor(0, 2), ":set ww=l<CR>A<Right>X<Esc>");
+neovim_test!(insert, ww_bracket_left_replace, "abc\ndef", cursor(1, 0), ":set ww+=[<CR>R<Left>X<Esc>");
+neovim_test!(insert, ww_full_list_wraps_both_ways, "abc\ndef", cursor(1, 0), ":set ww=b,s,<,>,[,]<CR>i<Left><Right><Right>X<Esc>");
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// INSERT UP AND DOWN PAST THE LAST CHARACTER
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// Expected from Vim, not recorded: edit.c ins_up() and ins_down() move by
+// cursor_up() and cursor_down(), which go to the curswant through move.c
+// coladvance(); in Insert mode a curswant at or past the end of the line
+// puts the cursor past its last character, not on it.
+
+neovim_test!(insert, down_keeps_curswant_past_end, "abc\nx\nxyzw", cursor(0, 2), "apri<Down><Down>Z<Esc>");
+neovim_test!(insert, down_down_up_keeps_curswant, "ab\nabcd\nx", "Acd<Down><Down><Up>Z<Esc>");
+neovim_test!(insert, down_to_shorter_line_end, "abc\nxy", cursor(0, 2), "a<Down>Z<Esc>");
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// INSERT PAGE KEYS KEEP THE COLUMN
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// Expected from Vim with 'nostartofline', not recorded: edit.c ins_pagedown()
+// pages through move.c onepage(), which leaves the cursor on the curswant
+// when 'startofline' is off (options.txt 'startofline'), as Neovim's default.
+
+neovim_test!(insert, pagedown_keeps_column, "abcdef\nabcdef\nabcdef\nabcdef\nabcdef\nabcdef", cursor(0, 3), "i<PageDown>X<Esc>");
+neovim_test!(insert, pagedown_past_end_of_shorter_line, "abcdef\nab\nab\nab\nab\nab", "A<PageDown>X<Esc>");
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// CTRL-U IN STAGES
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// Expected from Vim, not recorded: edit.c ins_bs() with BACKSPACE_LINE stops
+// at the insert start, then with 'autoindent' at the first non-blank, then at
+// the start of the line. Without "start" in 'backspace' it beeps at the insert
+// start; with "nostop" it does not stop there (option.c can_bs()).
+
+neovim_test!(insert, ctrl_u_typed_text_first, "    foo", "Abar<C-u>X<Esc>");
+neovim_test!(insert, ctrl_u_then_to_indent, "    foo", "Abar<C-u><C-u>X<Esc>");
+neovim_test!(insert, ctrl_u_then_indent, "    foo", "Abar<C-u><C-u><C-u>X<Esc>");
+neovim_test!(insert, ctrl_u_noai_then_line_start, "    foo", ":set noai<CR>Abar<C-u><C-u>X<Esc>");
+neovim_test!(insert, ctrl_u_at_insert_start_keeps_indent, "    foo", "A<C-u>X<Esc>");
+neovim_test!(insert, ctrl_u_no_bs_start_stays, "    foo", ":set bs=indent,eol<CR>Abar<C-u><C-u>X<Esc>");
+neovim_test!(insert, ctrl_u_after_enter_keeps_indent, "    foo", "Abar<CR>baz<C-u>X<Esc>");
+neovim_test!(insert, ctrl_u_nostop_to_indent, "    foo", ":set bs=indent,eol,nostop<CR>Abar<C-u>X<Esc>");
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ARROW KEYS SPLIT THE INSERT
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// Expected from Vim, not recorded: edit.c start_arrow() ends the insert, so
+// "." repeats what was typed before the arrow; the next change runs
+// stop_arrow(), which starts a new insert at the cursor that "." repeats as
+// "1i". ins_esc() after an arrow with no change skips the count. Ctrl-U stops
+// at Insstart_orig, which stays put once the cursor moved right after a change
+// (stop_arrow() clears update_Insstart_orig).
+
+neovim_test!(insert, arrow_dot_repeats_text_before_arrow, "abc\nabc", "ifoo<Left><Esc>j.");
+neovim_test!(insert, arrow_dot_repeats_text_after_arrow, "abc\nabc", "Afoo<Left>X<Esc>j.");
+neovim_test!(insert, arrow_esc_skips_count, "abc\nabc", "3ifoo<Left><Esc>j.");
+neovim_test!(insert, arrow_count_repeats_text_after_arrow, "abc\nabc", "3Ade<Left>X<Esc>j.");
+neovim_test!(insert, arrow_after_o_dot_inserts, "abc\ndef\nghi", "oxy<Left>Z<Esc>jj.");
+neovim_test!(insert, arrow_twice_dot_repeats_last_part, "abc\nabc", "ifoo<Left><Left>XY<Left>Z<Esc>j.");
+neovim_test!(insert, arrow_left_ctrl_u_stops_at_new_start, "abc", "Ade<Left><Left><Left><Left>X<C-u>Y<Esc>");
+neovim_test!(insert, arrow_right_ctrl_u_keeps_old_start, "abc", "Afoo<Left><Left><Right>X<C-u>Y<Esc>");
+neovim_test!(insert, arrow_right_ctrl_u_twice, "abc", "Afoo<Left><Left><Right>X<C-u><C-u>Y<Esc>");
+neovim_test!(insert, arrow_right_ctrl_u_no_bs_start, "abc\nabc", ":set bs=indent,eol<CR>Ade<Left>X<C-u>Y<Esc>");
+neovim_test!(insert, arrow_left_after_kept_start, "  abc", "Afoo<Left>X<Left><Left>Z<C-u>Y<Esc>");
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ABBREVIATION ON ESC
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// Expected from Vim, not recorded: edit.c edit() calls echeck_abbr(ESC +
+// ABBR_OFF) before ins_esc(); map.c check_abbr() stuffs backspaces, the
+// expansion and the Esc, so "." and the count repeat the expansion. After an
+// arrow key echeck_abbr() returns FALSE.
+
+neovim_test!(insert, abbrev_expands_on_esc, "", ":iab foo bar<CR>ifoo<Esc>");
+neovim_test!(insert, abbrev_on_esc_dot_repeats_expansion, "x\ny", ":iab foo barbaz<CR>Afoo<Esc>j.");
+neovim_test!(insert, abbrev_on_esc_with_count, "", ":iab foo bar<CR>3ifoo<Esc>");
+neovim_test!(insert, abbrev_on_esc_not_after_arrow, "", ":iab foo bar<CR>ifoo<Left><Esc>");
+neovim_test!(insert, abbrev_on_esc_undone_with_insert, "", ":iab foo bar<CR>ifoo<Esc>u");
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// CTRL-C LEAVES INSERT
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// Expected from Vim, not recorded: a typed Ctrl-C sets got_int, so edit.c
+// ins_esc() drops the count and ops.c op_insert() and op_change() skip the
+// block copy; edit.c edit() checks no abbreviation for Ctrl-C.
+
+neovim_test!(insert, ctrl_c_drops_count, "hello", "3ix<C-c>");
+neovim_test!(insert, ctrl_c_skips_abbreviation, "", ":iab foo bar<CR>ifoo<C-c>");
+neovim_test!(insert, ctrl_c_block_insert_not_copied, "abc\nabc", "<C-v>jIx<C-c>");
+neovim_test!(insert, ctrl_c_block_change_not_copied, "abc\nabc", "<C-v>jcx<C-c>");

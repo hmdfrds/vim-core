@@ -347,6 +347,11 @@ impl Parser {
         self.last_command = Some(command);
     }
 
+    /// Replace the command `.` repeats.
+    pub(crate) fn set_last_command(&mut self, command: Command) {
+        self.last_command = Some(command);
+    }
+
     /// Get the previous command (saved before Ctrl-O one-shot).
     #[must_use]
     pub const fn previous_command(&self) -> Option<&Command> {

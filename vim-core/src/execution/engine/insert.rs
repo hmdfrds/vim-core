@@ -331,6 +331,24 @@ pub(super) fn precompute_insert(
                 InsertPrecomputed::Text(crate::VimString::from(line))
             }
         }
+        Command::Insert(InsertKind::DeleteToStart) if !is_replace => {
+            let is = state.insert_state();
+            let rules = crate::commands::insert::delete::LineErase {
+                insert_start: is
+                    .and_then(crate::state::InsertState::erase_start)
+                    .map(crate::primitives::Offset::get),
+                arrow_used: is.is_some_and(crate::state::InsertState::arrow_pending),
+                autoindent,
+                at_start: crate::commands::insert::delete::AtInsertStart::from_options(
+                    options.backspace_start(),
+                    options.backspace_nostop(),
+                ),
+                eol: options.backspace_eol(),
+            };
+            InsertPrecomputed::LineErase {
+                start: crate::commands::insert::delete::line_erase_start(text, cursor, &rules),
+            }
+        }
         Command::Insert(
             InsertKind::Backspace       // normal-mode backspace (replace handled above)
             | InsertKind::DeleteWord

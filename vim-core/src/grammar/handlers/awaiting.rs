@@ -457,9 +457,7 @@ impl Parser {
         kind: MacroAwaitKind,
         key: KeyEvent,
     ) -> GrammarResult {
-        // Escape cancels silently. Ctrl-C also cancels — the error
-        // message (E354) is handled at the execution layer when the
-        // grammar returns Cancel for a key classified as Escape.
+        // Escape and Ctrl-C cancel silently.
         if key.key() == crate::keymap::Key::Escape || key.is_ctrl_c() {
             return GrammarResult::Cancel;
         }

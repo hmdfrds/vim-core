@@ -1,0 +1,27 @@
+{
+  "nvim_version": "vim-9.1-source",
+  "generated_at": "0",
+  "input": {
+    "text": "abc\ndef",
+    "cursor": [
+      1,
+      0
+    ],
+    "mode": "Normal",
+    "keys": ":set ww=[<CR>i<Left>X<Esc>"
+  },
+  "expected": {
+    "text": "abcX\ndef",
+    "cursor_offset": 3,
+    "cursor_line": 0,
+    "cursor_col": 3,
+    "mode": "Normal",
+    "registers": {},
+    "window": {
+      "topline": 1,
+      "botline": 2,
+      "height": 22,
+      "width": 80
+    }
+  }
+}

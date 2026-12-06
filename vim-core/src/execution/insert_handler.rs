@@ -104,9 +104,16 @@ pub(crate) fn handle_insert_exit(
         insert_start,
     });
 
-    state.store_last_inserted_text(&accumulated_text);
-    state.store_last_insert_entry_type(entry_type);
-    state.store_last_insert_indent_lens(&newline_indent_lens);
+    // After an arrow key with no change since, the record the arrow
+    // finished stays (Vim edit.c ins_esc() skips stop_insert()).
+    if !state
+        .insert_state()
+        .is_some_and(crate::state::InsertState::arrow_pending)
+    {
+        state.store_last_inserted_text(&accumulated_text);
+        state.store_last_insert_entry_type(entry_type);
+        state.store_last_insert_indent_lens(&newline_indent_lens);
+    }
     // INSERT_STOP mark (^) is set via Effect in exit_finalize — no direct mutation needed.
 
     // Changelist is now maintained in real-time during insert mode by
