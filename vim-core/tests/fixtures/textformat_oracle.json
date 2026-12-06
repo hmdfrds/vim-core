@@ -4976,6 +4976,99 @@
      1
     ]
    }
+  },
+  {
+   "name": "R Enter noai keeps the blanks after the break",
+   "lines": [
+    "ab  cd"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "cmd": "R",
+   "typed": "x\ry",
+   "opts": {
+    "tw": 0,
+    "fo": "tq",
+    "ts": 8,
+    "sw": 8,
+    "et": false,
+    "ai": false,
+    "com": "s1:/*,mb:*,ex:*/,://,b:#,:%,:XCOMM,n:>,fb:-"
+   },
+   "expected": {
+    "lines": [
+     "ax",
+     "y cd"
+    ],
+    "cursor": [
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "name": "i Enter noai keeps the blanks after the break",
+   "lines": [
+    "ab  cd"
+   ],
+   "cursor": [
+    0,
+    2
+   ],
+   "cmd": "i",
+   "typed": "\ry",
+   "opts": {
+    "tw": 0,
+    "fo": "tq",
+    "ts": 8,
+    "sw": 8,
+    "et": false,
+    "ai": false,
+    "com": "s1:/*,mb:*,ex:*/,://,b:#,:%,:XCOMM,n:>,fb:-"
+   },
+   "expected": {
+    "lines": [
+     "ab",
+     "y  cd"
+    ],
+    "cursor": [
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "name": "R Enter noai in a longer line",
+   "lines": [
+    "hello    e a b"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "cmd": "R",
+   "typed": "w yy w\rq",
+   "opts": {
+    "tw": 0,
+    "fo": "tq",
+    "ts": 8,
+    "sw": 8,
+    "et": false,
+    "ai": false,
+    "com": "s1:/*,mb:*,ex:*/,://,b:#,:%,:XCOMM,n:>,fb:-"
+   },
+   "expected": {
+    "lines": [
+     "w yy w",
+     "q  e a b"
+    ],
+    "cursor": [
+     1,
+     1
+    ]
+   }
   }
  ]
 }

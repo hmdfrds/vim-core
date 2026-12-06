@@ -18,7 +18,8 @@ use crate::primitives::LineNumber;
 /// When `autoindent` is false and no provider is set, no indent is added.
 ///
 /// - Expands tabs to spaces (expandtab) using `tabstop` in fallback mode
-/// - Reports trailing whitespace after cursor that Vim strips on Enter
+/// - Reports the blanks after the cursor that Vim strips on Enter, which
+///   it does only with `autoindent` or an indent provider
 /// - Reports leading whitespace before cursor to strip when `did_ai` is set
 ///   and the line up to cursor is only whitespace (Neovim's `trunc_line`)
 #[must_use]
@@ -84,9 +85,15 @@ pub fn compute_newline_insert_with_ai(
         }
     };
 
-    // Strip leading whitespace after break point (Vim strips spaces/tabs after cursor on Enter)
-    let after_cursor = &text[cursor..];
-    let stripped_len = after_cursor.len() - after_cursor.trim_start_matches([' ', '\t']).len();
+    // Vim's open_line() strips the blanks after the break point only when
+    // it gives the new line an indent: with 'autoindent', or here with an
+    // indent provider. Without them the blanks move to the new line.
+    let stripped_len = if autoindent || indent_provider.is_some() {
+        let after_cursor = &text[cursor..];
+        after_cursor.len() - after_cursor.trim_start_matches([' ', '\t']).len()
+    } else {
+        0
+    };
 
     // Neovim's trunc_line: when did_ai is set and the line from line_start to
     // cursor is entirely whitespace, strip that leading whitespace.
