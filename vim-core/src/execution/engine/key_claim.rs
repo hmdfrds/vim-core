@@ -64,6 +64,9 @@ impl VimEngine {
     /// break the command waiting for it.
     #[must_use]
     pub fn key_hold(&self) -> Option<KeyHold> {
+        if !self.host.deferred_files.is_empty() {
+            return Some(KeyHold::FileRequest);
+        }
         if self.sticky_session.is_some() {
             return Some(KeyHold::StickyPrefix);
         }

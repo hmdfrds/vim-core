@@ -205,6 +205,41 @@ impl HostRequestKind {
         matches!(self, Self::ExternalCommand | Self::FilterDocumentRange)
     }
 
+    /// Whether keys wait while the host has deferred this request
+    /// ([`KeyHold::FileRequest`](crate::keymap::KeyHold::FileRequest)): it
+    /// writes, reads or closes a file, or changes the buffer the next keys
+    /// go to. Vim runs these before the next key.
+    #[must_use]
+    pub const fn is_file_request(self) -> bool {
+        matches!(
+            self,
+            Self::WriteFile
+                | Self::UpdateFile
+                | Self::WriteAll
+                | Self::Quit
+                | Self::WriteQuit
+                | Self::QuitAll
+                | Self::WriteQuitAll
+                | Self::CQuit
+                | Self::EditFile
+                | Self::ReadFile
+                | Self::CloseBuffer
+                | Self::CloseWindow
+                | Self::CloseOtherWindows
+                | Self::TabClose
+                | Self::TabNew
+                | Self::TabNext
+                | Self::TabPrev
+                | Self::SwitchBuffer
+                | Self::BufferNext
+                | Self::BufferPrev
+                | Self::BufferFirst
+                | Self::BufferLast
+                | Self::JumpToBuffer
+                | Self::JumpToGlobalMark
+        )
+    }
+
     /// Ordered list of all currently defined host request kinds.
     pub const ALL: [Self; 66] = [
         Self::WriteFile,

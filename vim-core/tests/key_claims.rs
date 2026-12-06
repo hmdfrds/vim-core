@@ -37,6 +37,7 @@ fn hold_scenarios() -> Vec<(&'static str, HostSession)> {
         ),
         ("Typeahead", typeahead),
         ("StickyPrefix", sticky),
+        ("FileRequest", session("abc\n", "", ":w<CR>")),
     ]
 }
 

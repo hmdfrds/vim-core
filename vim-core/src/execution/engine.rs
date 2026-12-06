@@ -64,7 +64,7 @@ pub mod vim_text_document;
 
 use self::coordinators::{HostCoordinator, RecordingState, TypeaheadCoordinator};
 use self::providers::EngineProviders;
-use self::typeahead::{ResolveResult, TypeaheadFlags};
+use self::typeahead::{ResolveResult, TypeaheadFlags, MAX_TYPEAHEAD_LEN};
 use super::response::{Response, ResponseKind};
 use super::{InputContext, Validated};
 use crate::document::Document;
@@ -548,6 +548,19 @@ impl VimEngine {
         key: KeyEvent,
         ctx: InputContext<'_, D, Validated>,
     ) -> Response {
+        // A typed key behind a deferred file request, or behind keys held
+        // for one, waits its turn in `drain_next_key`; past the typeahead
+        // limit it is dropped.
+        if !self.fork_active
+            && self.typeahead.last_drained_flags.is_empty()
+            && (!self.host.deferred_files.is_empty() || !self.host.held_keys.is_empty())
+        {
+            if self.host.held_keys.len() < MAX_TYPEAHEAD_LEN {
+                self.host.held_keys.push_back(key);
+            }
+            return Response::consumed_empty();
+        }
+
         // While typing, the host cursor follows the last cursor that moved,
         // which need not be the primary one.
         if !self.state.mode().is_insert() && !self.state.mode().is_replace() {

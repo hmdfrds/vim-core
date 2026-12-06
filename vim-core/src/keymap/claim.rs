@@ -50,6 +50,13 @@ pub enum KeyHold {
     Typeahead,
     /// A sticky `<C-w>` or `z` session takes the next key as its command.
     StickyPrefix,
+    /// The host deferred a file request (a write, a read, a close or a
+    /// buffer switch, see
+    /// [`HostRequestKind::is_file_request`](crate::execution::HostRequestKind::is_file_request)):
+    /// keys wait, typed ones and the rest of a mapping or macro, until the
+    /// host answers it with `complete_request` or `cancel_request`, as Vim
+    /// runs them only after the write.
+    FileRequest,
 }
 
 /// The Escape-class keys: `<Esc>` with any modifiers, `<C-c>` and `<C-[>`,

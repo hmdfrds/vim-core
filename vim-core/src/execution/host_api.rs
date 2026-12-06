@@ -539,24 +539,42 @@ impl<H: VimHost> VimSession<H> {
     ///
     /// Use when the host can no longer fulfill a request (e.g., buffer
     /// switched, operation timed out). The engine removes it from pending
-    /// and applies the default fallback result.
+    /// and applies the default fallback result. Like
+    /// [`complete_request`](Self::complete_request) it then runs the keys
+    /// the request held ([`KeyHold::FileRequest`]).
     ///
-    /// Returns `true` if the request was found and cancelled, `false` if
-    /// the ID was not in the pending queue (already completed or invalid).
-    pub fn cancel_request(&mut self, id: crate::execution::host::HostRequestId) -> bool {
+    /// Returns `None` if the ID was not in the pending queue (already
+    /// completed or invalid) and ending it ran nothing, else the requests
+    /// the fallback and the held keys made. `consumed` is `false` when the
+    /// ID was not pending but still held keys, which then ran.
+    pub fn cancel_request(
+        &mut self,
+        id: crate::execution::host::HostRequestId,
+    ) -> Option<ProcessResult> {
         use crate::execution::host_defaults;
 
-        let Some(pending) = self.engine.remove_pending_host_request(id) else {
-            return false;
-        };
-
-        // Apply fallback result if one exists for this request kind.
-        if let Some(fallback) = host_defaults::default_result(&pending) {
-            let response = self.engine.complete_host_request(&fallback);
-            self.deliver_effects(response.effects());
+        let held = self.engine.key_hold() == Some(KeyHold::FileRequest);
+        let pending = self.engine.remove_pending_host_request(id);
+        let released = held && self.engine.key_hold() != Some(KeyHold::FileRequest);
+        if pending.is_none() && !released {
+            return None;
         }
 
-        true
+        let mut host_requests = Vec::new();
+        if let Some(fallback) = pending.as_ref().and_then(host_defaults::default_result) {
+            let response = self.engine.complete_host_request(&fallback);
+            self.deliver_effects(response.effects());
+            self.handle_sync_requests(response.host_requests(), &mut host_requests, 0);
+        }
+
+        host_requests.extend(self.drain_pending());
+        self.unfold_hidden_cursor();
+
+        Some(ProcessResult {
+            consumed: pending.is_some(),
+            host_requests,
+            deferred_actions: std::mem::take(&mut self.pending_deferred),
+        })
     }
 
     /// Number of pending (unfulfilled) async requests.
@@ -587,6 +605,13 @@ impl<H: VimHost> VimSession<H> {
     #[must_use]
     pub fn key_hold(&self) -> Option<KeyHold> {
         self.engine.key_hold()
+    }
+
+    /// Drop the held keys and the rest of a waiting mapping or macro: see
+    /// [`VimEngine::discard_held_keys`].
+    #[inline]
+    pub fn discard_held_keys(&mut self) {
+        self.engine.discard_held_keys();
     }
 
     /// Whether the engine holds every key now: see [`VimEngine::holds_keys`].
@@ -834,6 +859,9 @@ impl<H: VimHost> VimSession<H> {
             }
             return;
         }
+        // Noted after the loop: the rest of the batch (`:w | normal x`) runs
+        // before the deferred file requests hold keys.
+        let mut deferred = Vec::new();
         for request in requests {
             // Intercept window navigation requests → DeferredAction.
             // These are handled by the caller via ProcessResult::deferred_actions
@@ -884,6 +912,7 @@ impl<H: VimHost> VimSession<H> {
                     }
                 }
                 RequestDisposition::Deferred => {
+                    deferred.push(request.id());
                     async_collector.push(request.clone());
                 }
                 RequestDisposition::Unsupported => {
@@ -905,6 +934,9 @@ impl<H: VimHost> VimSession<H> {
                     }
                 }
             }
+        }
+        for id in deferred {
+            self.engine.note_deferred(id);
         }
     }
 
@@ -1029,9 +1061,14 @@ impl<H: VimHost> VimSession<H> {
                     self.sync_internal_undo_nodes(&pre_text);
                     self.handle_sync_requests(response.host_requests(), &mut host_requests, 0);
 
+                    // Typed keys held behind a file request survive the
+                    // flush and run next (getchar.c `flush_buffers()` with
+                    // FLUSH_MINIMAL keeps typed keys).
                     if !consumed || has_error {
                         self.engine.abort_replay();
-                        break;
+                        if !self.engine.holds_typed_keys() {
+                            break;
+                        }
                     }
                 }
                 MacroOutput::TextBlock {
@@ -3043,7 +3080,7 @@ mod tests {
         assert_eq!(session.pending_request_count(), 1);
 
         // Cancel it.
-        let cancelled = session.cancel_request(request_id);
+        let cancelled = session.cancel_request(request_id).is_some();
         assert!(
             cancelled,
             "cancel_request should return true for pending ID"
@@ -3057,7 +3094,7 @@ mod tests {
         let mut session = VimSession::with_host(host);
 
         let fake_id = crate::execution::host::HostRequestId::new(9999);
-        let cancelled = session.cancel_request(fake_id);
+        let cancelled = session.cancel_request(fake_id).is_some();
         assert!(
             !cancelled,
             "cancel_request should return false for unknown ID"
@@ -3081,7 +3118,7 @@ mod tests {
         assert_eq!(session.pending_request_count(), 1);
 
         // Cancel: should apply the default fallback (Success no-op).
-        let cancelled = session.cancel_request(request_id);
+        let cancelled = session.cancel_request(request_id).is_some();
         assert!(cancelled);
 
         // After cancellation, the request is no longer pending.
@@ -3089,7 +3126,7 @@ mod tests {
 
         // The engine should NOT have the request in pending anymore —
         // double-cancel returns false.
-        let double_cancel = session.cancel_request(request_id);
+        let double_cancel = session.cancel_request(request_id).is_some();
         assert!(!double_cancel);
     }
 
@@ -3109,11 +3146,11 @@ mod tests {
         assert_eq!(session.pending_request_count(), 1);
 
         // First cancel succeeds.
-        assert!(session.cancel_request(request_id));
+        assert!(session.cancel_request(request_id).is_some());
         assert_eq!(session.pending_request_count(), 0);
 
         // Second cancel of the same ID returns false — idempotent, no panic.
-        assert!(!session.cancel_request(request_id));
+        assert!(session.cancel_request(request_id).is_none());
         assert_eq!(session.pending_request_count(), 0);
     }
 
@@ -3130,7 +3167,7 @@ mod tests {
         let request_id = result.host_requests[0].id();
 
         // Cancel the request first.
-        assert!(session.cancel_request(request_id));
+        assert!(session.cancel_request(request_id).is_some());
         assert_eq!(session.pending_request_count(), 0);
 
         // Now try to complete the already-cancelled request.
@@ -3173,7 +3210,7 @@ mod tests {
             if session.pending_request_count() == 0 {
                 break;
             }
-            if session.cancel_request(*id) {
+            if session.cancel_request(*id).is_some() {
                 cancelled_count += 1;
             }
         }
@@ -3183,7 +3220,7 @@ mod tests {
 
         // All IDs should now be invalid — re-cancel returns false.
         for id in &ids {
-            assert!(!session.cancel_request(*id));
+            assert!(session.cancel_request(*id).is_none());
         }
     }
 
@@ -3207,13 +3244,13 @@ mod tests {
         assert_eq!(session.pending_request_count(), 2);
 
         // Cancel only the first request.
-        assert!(session.cancel_request(id1));
+        assert!(session.cancel_request(id1).is_some());
 
         // One should remain.
         assert_eq!(session.pending_request_count(), 1);
 
         // The cancelled one can't be cancelled again.
-        assert!(!session.cancel_request(id1));
+        assert!(session.cancel_request(id1).is_none());
 
         // The other can still be completed normally.
         let _completion = session.complete_request(&HostResult::Success {

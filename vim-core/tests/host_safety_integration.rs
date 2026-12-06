@@ -1123,7 +1123,7 @@ fn cancel_all_pending_on_buffer_switch() {
 
     // Cancel ALL collected request IDs (simulating buffer switch).
     for id in &pending_ids {
-        session.cancel_request(*id);
+        let _ = session.cancel_request(*id);
     }
 
     // After cancelling all collected IDs, pending count should be 0.
@@ -1399,7 +1399,7 @@ fn cancel_already_completed_request_returns_false() {
     let _ = session.complete_request(&completion);
 
     // Now try to cancel the same ID — it should return false.
-    let cancel_result = session.cancel_request(request_id);
+    let cancel_result = session.cancel_request(request_id).is_some();
     assert!(
         !cancel_result,
         "cancelling an already-completed request should return false",
