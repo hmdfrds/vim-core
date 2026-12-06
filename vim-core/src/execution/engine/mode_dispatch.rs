@@ -1880,38 +1880,19 @@ impl VimEngine {
             return response;
         }
         let keystroke_seq = self.keystroke_seq;
-        // Capture o/O auto-indent info before insert state is consumed.
-        // Neovim preserves curswant at the indent level after o/O<Esc> with
-        // no typed text, even though the auto-indent is stripped.
-        let open_line_indent_override = self.state.insert_state().and_then(|is| {
-            let is_open = matches!(
-                is.entry_type(),
-                crate::primitives::InsertEntryType::NewLineBelow
-                    | crate::primitives::InsertEntryType::NewLineAbove
-            );
-            if is_open && is.accumulated_text().is_empty() && is.auto_indent_len() > 0 {
-                let before = &text[..cursor.min(text.len())];
-                let actual_ws = before
-                    .bytes()
-                    .rev()
-                    .take_while(|&b| b == b' ' || b == b'\t')
-                    .count();
-                if actual_ws >= is.auto_indent_len() {
-                    // The curswant is a screen column: a tab indent is wider
-                    // than its bytes.
-                    let indent = &before[before.len() - is.auto_indent_len()..];
-                    Some(crate::commands::helpers::byte_to_vcol(
-                        indent,
-                        indent.len(),
-                        self.options.tabstop(),
-                    ))
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        });
+        // Vim's ins_esc() keeps curswant when stop_insert() took away an
+        // autoindent, so j and k go to the column the cursor was in. That
+        // can only happen with nothing but blanks before the cursor.
+        let indent_strip = {
+            let cursor = cursor.min(text.len());
+            let line_start = crate::commands::helpers::line_start_for_offset(text, cursor);
+            let before = &text[line_start..cursor];
+            (!before.is_empty() && before.bytes().all(|b| b == b' ' || b == b'\t')).then(|| {
+                let vcol =
+                    crate::commands::helpers::curswant_of(text, cursor, self.options.tabstop());
+                (line_start, cursor, vcol)
+            })
+        };
         // Capture block insert info before insert state is consumed by
         // handle_insert_exit. Used below to precompute undo/redo marks.
         let block_insert_info = self.state.insert_state().and_then(|is| {
@@ -2165,11 +2146,19 @@ impl VimEngine {
                 );
             }
         }
-        // Override sticky column for o/O<Esc> with auto-indent stripped.
-        // Neovim preserves the curswant at the indent level so j/k stay at
-        // the indent column.
-        if let Some(indent_len) = open_line_indent_override {
-            let vcol = crate::primitives::VirtualColumn::new(indent_len);
+        // Keep the sticky column where it was when <Esc> took the autoindent
+        // away: a delete of the blanks before the cursor.
+        let stripped = indent_strip.filter(|&(line_start, end, _)| {
+            response.effects.iter().any(|e| {
+                matches!(
+                    e,
+                    crate::effects::Effect::Delete { range }
+                        if range.end().get() == end && range.start().get() >= line_start
+                )
+            })
+        });
+        if let Some((_, _, vcol)) = stripped {
+            let vcol = crate::primitives::VirtualColumn::new(vcol);
             // Patch the last SetStickyColumn in the response.
             if let Some(idx) = response.effects.iter().rposition(|e| {
                 matches!(

@@ -7312,6 +7312,40 @@
     "reg": "\t\t\t\n",
     "regtype": "V"
    }
+  },
+  {
+   "name": "Esc that takes an autoindent away keeps curswant at its end",
+   "lines": [
+    "\t",
+    "\t"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "A<CR><Esc>j>>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": true,
+    "ts": 4,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "\t",
+     "",
+     "        "
+    ],
+    "cursor": [
+     2,
+     4
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
   }
  ]
 }

@@ -171,6 +171,11 @@ const HELD: &[(&str, &str)] = &[
         "'smarttab' Backspace in the indent",
     ),
     (
+        "Esc that takes an autoindent away keeps curswant at its end",
+        "vim-core's shift takes its column from the cursor; Vim's goes to \
+         curswant (ops.c op_shift() calls beginline(BL_SOL | BL_FIX))",
+    ),
+    (
         "counted_replace_repeats_leading_backspace",
         "undo of a linewise delete leaves the cursor in column 0, not at \
          the cursor before the change (undo.c u_undoredo())",
