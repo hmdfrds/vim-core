@@ -181,6 +181,12 @@ const HELD: &[(&str, &str)] = &[
          (edit.c ins_tab() pushes NUL for each space after the first)",
     ),
     (
+        "Replace Tab after a joined line break replaces the blank",
+        "a Backspace after a Replace mode Tab under 'expandtab' puts back the \
+         character it replaced where Vim deletes an inserted space \
+         (edit.c ins_tab() pushes NUL for each space after the first)",
+    ),
+    (
         "counted_replace_repeats_leading_backspace",
         "undo of a linewise delete leaves the cursor in column 0, not at \
          the cursor before the change (undo.c u_undoredo())",

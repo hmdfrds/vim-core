@@ -6761,6 +6761,99 @@
     "reg": "",
     "regtype": ""
    }
+  },
+  {
+   "name": "Replace backspace over a line break keeps the blanks after it",
+   "lines": [
+    "ab \t cd"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "Rx<CR><BS>y",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "axy\t cd"
+    ],
+    "cursor": [
+     0,
+     2
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "Replace backspace over an autoindent line break puts the blanks back",
+   "lines": [
+    "ab \t cd"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "Rx<CR>yz<BS><BS><BS>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "ax \t cd"
+    ],
+    "cursor": [
+     0,
+     1
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "Replace backspaces over two line breaks",
+   "lines": [
+    "ab \t cd"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "Rx<CR><CR><BS><BS>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "ax \t cd"
+    ],
+    "cursor": [
+     0,
+     1
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
   }
  ]
 }

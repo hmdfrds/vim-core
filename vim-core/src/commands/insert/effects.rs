@@ -386,13 +386,21 @@ pub fn replace_char_at(cursor: usize, ch: char, delete_len: Option<usize>) -> Ef
 ///
 /// `prev_line_end` is the byte offset of the `\n` character.
 /// `delete_len` is the total bytes to delete (`\n` + indent whitespace).
-pub fn replace_backspace_join_line(prev_line_end: usize, delete_len: usize) -> Effects {
-    Effects::new()
-        .delete(Range::new(
-            Offset::new(prev_line_end),
-            Offset::new(prev_line_end + delete_len),
-        ))
-        .set_cursor(Offset::new(prev_line_end))
+/// `blanks` are the blanks the line break deleted after the cursor, which
+/// go back (Vim's `ins_bs()` and its `replace_stack`).
+pub fn replace_backspace_join_line(
+    prev_line_end: usize,
+    delete_len: usize,
+    blanks: &str,
+) -> Effects {
+    let mut effects = Effects::new().delete(Range::new(
+        Offset::new(prev_line_end),
+        Offset::new(prev_line_end + delete_len),
+    ));
+    if !blanks.is_empty() {
+        effects = effects.insert(Offset::new(prev_line_end), crate::VimString::from(blanks));
+    }
+    effects.set_cursor(Offset::new(prev_line_end))
 }
 
 /// Build effects for replace mode backspace (undo overwrite).

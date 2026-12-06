@@ -38,6 +38,11 @@ pub enum ReplacedChar {
     /// sentinel, it joins the current line back to the previous line
     /// (deleting the newline and any autoindent on the new line).
     LineBoundary,
+    /// A blank after the cursor that a line break typed in Replace mode
+    /// deleted. These sit just below the `LineBoundary` of that break, in
+    /// text order, and the backspace that joins the lines puts them back,
+    /// as Vim's `open_line()` and `ins_bs()` do.
+    BlankAfterLineBreak(char),
 }
 
 impl ReplacedChar {
@@ -59,7 +64,7 @@ impl ReplacedChar {
     pub const fn char(self) -> Option<char> {
         match self {
             Self::Replaced(c) | Self::VirtualReplaced { original: c, .. } => Some(c),
-            Self::InsertedAtEol | Self::LineBoundary => None,
+            Self::InsertedAtEol | Self::LineBoundary | Self::BlankAfterLineBreak(_) => None,
         }
     }
 
@@ -69,7 +74,10 @@ impl ReplacedChar {
     pub const fn screen_width(self) -> Option<u8> {
         match self {
             Self::VirtualReplaced { screen_width, .. } => Some(screen_width),
-            Self::Replaced(_) | Self::InsertedAtEol | Self::LineBoundary => None,
+            Self::Replaced(_)
+            | Self::InsertedAtEol
+            | Self::LineBoundary
+            | Self::BlankAfterLineBreak(_) => None,
         }
     }
 

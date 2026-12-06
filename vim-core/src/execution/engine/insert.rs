@@ -183,17 +183,24 @@ pub(super) fn precompute_insert(
                             }
                         } else {
                             // The \n is at line_start - 1. Delete from there
-                            // through any autoindent whitespace on the current line.
+                            // through the indent the line break put on the
+                            // current line; blanks that were there before it
+                            // stay, as do_join() without inserting a space
+                            // keeps them.
                             let newline_pos = line_start - 1;
-                            // Count leading whitespace on current line (autoindent)
                             let current_line_content = &text[line_start..];
-                            let indent_len = current_line_content.len()
+                            let leading = current_line_content.len()
                                 - current_line_content.trim_start_matches([' ', '\t']).len();
+                            let indent_len = is
+                                .newline_indent_lens()
+                                .last()
+                                .map_or(leading, |&len| len.min(leading));
                             let delete_len = 1 + indent_len; // \n + indent
                             InsertPrecomputed::ReplaceBackspace {
                                 action: ReplaceRestoreAction::JoinLine {
                                     prev_line_end: newline_pos,
                                     delete_len,
+                                    blanks: is.line_break_blanks(),
                                 },
                                 prev_pos: newline_pos,
                             }
@@ -379,6 +386,23 @@ pub(super) fn precompute_insert(
     }
 }
 
+/// The blanks after `cursor` that a line break deletes, which in Replace
+/// mode go on the replace stack below its `LineBoundary`.
+pub(super) fn line_break_deleted_blanks<'t>(
+    text: &'t str,
+    cursor: usize,
+    precomputed: &InsertPrecomputed,
+) -> &'t str {
+    match precomputed {
+        InsertPrecomputed::Newline {
+            trailing_strip_len, ..
+        } => text
+            .get(cursor..cursor + trailing_strip_len)
+            .unwrap_or_default(),
+        _ => "",
+    }
+}
+
 /// Find the character at the same column on an adjacent line.
 ///
 /// `below == true` means line below (Ctrl-E), `false` means above (Ctrl-Y).
@@ -435,9 +459,11 @@ pub(super) fn apply_cursor_mutations(
     insert_state: &mut crate::state::InsertState,
     command: &Command,
     precomputed: &InsertPrecomputed,
-    is_replace_mode: bool,
+    mode: crate::mode::InsertMode,
     nothing_typed: bool,
+    deleted_blanks: &str,
 ) {
+    let is_replace_mode = mode != crate::mode::InsertMode::Insert;
     match (command, precomputed) {
         (
             Command::Insert(InsertKind::Char { .. }),
@@ -449,8 +475,19 @@ pub(super) fn apply_cursor_mutations(
         (Command::Insert(InsertKind::Char { .. }), InsertPrecomputed::Newline { .. })
             if is_replace_mode =>
         {
-            insert_state.push_replaced(crate::primitives::ReplacedChar::LineBoundary);
+            insert_state.push_line_break(if mode == crate::mode::InsertMode::VirtualReplace {
+                ""
+            } else {
+                deleted_blanks
+            });
         }
+        (
+            Command::Insert(InsertKind::Backspace),
+            InsertPrecomputed::ReplaceBackspace {
+                action: ReplaceRestoreAction::JoinLine { .. },
+                ..
+            },
+        ) => insert_state.pop_line_break(),
         (Command::Insert(InsertKind::Backspace), InsertPrecomputed::ReplaceBackspace { .. }) => {
             insert_state.pop_replaced();
         }
@@ -472,6 +509,7 @@ pub(super) fn apply_insert_mutations(
     state: &mut crate::state::VimState,
     command: &Command,
     precomputed: &InsertPrecomputed,
+    deleted_blanks: &str,
 ) {
     // Host-injected text: take staged text before borrowing insert_state,
     // since take_pending_host_insert needs &mut state.
@@ -483,10 +521,11 @@ pub(super) fn apply_insert_mutations(
         return;
     }
 
-    let is_replace_mode = matches!(
-        state.mode(),
-        crate::primitives::Mode::Replace | crate::primitives::Mode::VirtualReplace
-    );
+    let mode = match state.mode() {
+        crate::primitives::Mode::Replace => crate::mode::InsertMode::Replace,
+        crate::primitives::Mode::VirtualReplace => crate::mode::InsertMode::VirtualReplace,
+        _ => crate::mode::InsertMode::Insert,
+    };
 
     let Some(insert_state) = state.insert_state_mut() else {
         return;
@@ -496,8 +535,9 @@ pub(super) fn apply_insert_mutations(
         insert_state,
         command,
         precomputed,
-        is_replace_mode,
+        mode,
         nothing_typed,
+        deleted_blanks,
     );
 
     match (command, precomputed) {

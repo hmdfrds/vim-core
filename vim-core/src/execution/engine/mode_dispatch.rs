@@ -770,7 +770,12 @@ impl VimEngine {
             .insert_state()
             .is_none_or(|is| is.accumulated_text().is_empty());
         // 3. Apply state mutations using precomputed data
-        super::insert::apply_insert_mutations(&mut self.state, &command, &precomputed);
+        super::insert::apply_insert_mutations(
+            &mut self.state,
+            &command,
+            &precomputed,
+            super::insert::line_break_deleted_blanks(text, cursor, &precomputed),
+        );
         // edit.c ins_bs(): a Replace backspace that only moves back still
         // saves for undo (stop_arrow()).
         if let crate::dispatch::InsertPrecomputed::ReplaceBackspace {
@@ -1049,8 +1054,13 @@ impl VimEngine {
                             is,
                             &command,
                             &precomputed_i,
-                            insert_mode != InsertMode::Insert,
+                            insert_mode,
                             nothing_typed,
+                            super::insert::line_break_deleted_blanks(
+                                exec_text,
+                                cur,
+                                &precomputed_i,
+                            ),
                         );
                         is.swap_cursor(own);
                     }

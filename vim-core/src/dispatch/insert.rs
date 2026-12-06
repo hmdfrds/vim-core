@@ -219,10 +219,12 @@ pub fn dispatch_insert(cmd: &Command, ctx: &InsertContext<'_>) -> CommandResult 
                     ReplaceRestoreAction::JoinLine {
                         prev_line_end,
                         delete_len,
+                        blanks,
                     } => {
                         let effects = insert_effects::replace_backspace_join_line(
                             *prev_line_end,
                             *delete_len,
+                            blanks,
                         );
                         CommandResult::effects_only(effects)
                     }
@@ -484,6 +486,7 @@ mod tests {
                 action: ReplaceRestoreAction::JoinLine {
                     prev_line_end: 5,
                     delete_len: 5, // \n + 4 spaces
+                    blanks: crate::VimString::default(),
                 },
                 prev_pos: 5,
             },

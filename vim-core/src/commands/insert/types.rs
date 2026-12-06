@@ -27,7 +27,7 @@ use crate::VimString;
 /// Self-documenting enum replacing `Option<Option<char>>`.
 /// The replace stack tracks which characters were overwritten and
 /// what should be restored when backspace is pressed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ReplaceRestoreAction {
     /// Stack empty — cursor is at the entry point where replace mode
@@ -46,9 +46,12 @@ pub enum ReplaceRestoreAction {
     JoinLine {
         /// Byte offset of the end of the previous line (where the `\n` is).
         prev_line_end: usize,
-        /// Byte length of the newline + any leading whitespace on the current
-        /// line (the total bytes to delete to join the lines).
+        /// Byte length of the newline + the indent the line break put on the
+        /// current line (the total bytes to delete to join the lines).
         delete_len: usize,
+        /// The blanks after the cursor that the line break deleted, which go
+        /// back at the join.
+        blanks: crate::VimString,
     },
 }
 

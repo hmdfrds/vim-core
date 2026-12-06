@@ -602,6 +602,50 @@ impl InsertState {
         self.replaced_chars.push(ch);
     }
 
+    /// The blanks that the line break on top of the replace stack deleted
+    /// after the cursor, in text order (see
+    /// [`ReplacedChar::BlankAfterLineBreak`]).
+    #[must_use]
+    pub fn line_break_blanks(&self) -> VimString {
+        let Some((ReplacedChar::LineBoundary, below)) = self.replaced_chars.split_last() else {
+            return VimString::default();
+        };
+        let mut blanks: Vec<char> = below
+            .iter()
+            .rev()
+            .map_while(|e| match e {
+                ReplacedChar::BlankAfterLineBreak(c) => Some(*c),
+                _ => None,
+            })
+            .collect();
+        blanks.reverse();
+        blanks.into_iter().collect()
+    }
+
+    /// Push a line break typed in Replace mode: the blanks it deleted after
+    /// the cursor, then the `LineBoundary` above them.
+    pub fn push_line_break(&mut self, deleted_blanks: &str) {
+        for c in deleted_blanks.chars() {
+            self.replaced_chars
+                .push(ReplacedChar::BlankAfterLineBreak(c));
+        }
+        self.replaced_chars.push(ReplacedChar::LineBoundary);
+    }
+
+    /// Pop the line break on top of the replace stack with the blanks it
+    /// deleted.
+    pub fn pop_line_break(&mut self) {
+        if self.replaced_chars.last() == Some(&ReplacedChar::LineBoundary) {
+            self.replaced_chars.pop();
+            while matches!(
+                self.replaced_chars.last(),
+                Some(ReplacedChar::BlankAfterLineBreak(_))
+            ) {
+                self.replaced_chars.pop();
+            }
+        }
+    }
+
     /// Pop the last original character from the replace stack.
     #[inline]
     pub fn pop_replaced(&mut self) -> Option<ReplacedChar> {
