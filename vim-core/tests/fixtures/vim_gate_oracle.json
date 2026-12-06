@@ -7045,6 +7045,40 @@
     "reg": "",
     "regtype": ""
    }
+  },
+  {
+   "name": "autoindent_copies_tab_with_noexpandtab",
+   "lines": [
+    "",
+    "1"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "i<Tab>r<CR>x<Esc>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "\tr",
+     "\tx",
+     "1"
+    ],
+    "cursor": [
+     1,
+     1
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
   }
  ]
 }

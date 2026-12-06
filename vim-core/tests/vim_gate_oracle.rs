@@ -167,10 +167,6 @@ const HELD: &[(&str, &str)] = &[
         "'smarttab' Backspace in the indent",
     ),
     (
-        "counted O whose backspace joins, then a Tab",
-        "'smarttab' Backspace in the indent",
-    ),
-    (
         "counted o with backspaces over the autoindent and line breaks",
         "'smarttab' Backspace in the indent",
     ),

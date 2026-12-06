@@ -17,7 +17,8 @@ use crate::primitives::LineNumber;
 /// whitespace (basic autoindent) — but only when `autoindent` is true.
 /// When `autoindent` is false and no provider is set, no indent is added.
 ///
-/// - Expands tabs to spaces (expandtab) using `tabstop` in fallback mode
+/// - Builds the copied indent again in fallback mode, with spaces only (the
+///   crate's own Enter uses Tabs unless `expandtab`)
 /// - Reports the blanks after the cursor that Vim strips on Enter, which
 ///   it does only with `autoindent` or an indent provider
 /// - Reports leading whitespace before cursor to strip when `did_ai` is set
@@ -44,6 +45,29 @@ pub fn compute_newline_insert_with_ai(
     indent_provider: Option<&dyn IndentProvider>,
     did_ai: bool,
 ) -> NewlineInsert {
+    newline_insert(
+        text,
+        cursor,
+        tabstop,
+        true,
+        autoindent,
+        indent_provider,
+        did_ai,
+    )
+}
+
+/// [`compute_newline_insert_with_ai`] building the copied indent again
+/// from its width as Vim does, with Tabs unless `expandtab`. An indent
+/// provider's indent is used as given.
+pub(crate) fn newline_insert(
+    text: &str,
+    cursor: usize,
+    tabstop: usize,
+    expandtab: bool,
+    autoindent: bool,
+    indent_provider: Option<&dyn IndentProvider>,
+    did_ai: bool,
+) -> NewlineInsert {
     let indent_result: IndentResult = if let Some(provider) = indent_provider {
         let line = line_of(text, cursor);
         provider.indent_for_new_line(LineNumber::from(line))
@@ -55,8 +79,13 @@ pub fn compute_newline_insert_with_ai(
         let line_content = &text[line_start..cursor];
         let indent_len = line_content.len() - line_content.trim_start_matches([' ', '\t']).len();
         let raw_indent = &text[line_start..line_start + indent_len];
+        let width = expand_tabs_to_spaces(raw_indent, tabstop).len();
         IndentResult::Simple {
-            indent: crate::VimString::from(expand_tabs_to_spaces(raw_indent, tabstop)),
+            indent: crate::VimString::from(
+                crate::commands::insert::smartindent::build_indent_string(
+                    width, !expandtab, tabstop,
+                ),
+            ),
             append: None,
         }
     } else {

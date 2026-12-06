@@ -14,7 +14,7 @@
 //! **ALLOWED imports**: `crate::state`, `crate::dispatch`
 //! **FORBIDDEN imports**: `super::VimEngine`, `super::Response` (avoids circular deps)
 
-use crate::commands::insert::autoindent::compute_newline_insert_with_ai;
+use crate::commands::insert::autoindent::newline_insert;
 use crate::commands::textobjects::helpers::prev_char_boundary;
 use crate::dispatch::{compute_tab_spaces, InsertPrecomputed, ReplaceRestoreAction};
 use crate::grammar::{Command, InsertKind};
@@ -97,8 +97,14 @@ pub(super) fn precompute_insert(
                 let did_ai = state
                     .insert_state()
                     .is_some_and(|is| is.auto_indent_len() > 0);
-                let mut nl = compute_newline_insert_with_ai(
-                    text, cursor, tabstop, autoindent, indent_provider, did_ai,
+                let mut nl = newline_insert(
+                    text,
+                    cursor,
+                    tabstop,
+                    options.expandtab(),
+                    autoindent,
+                    indent_provider,
+                    did_ai,
                 );
                 // Smartindent: add extra shiftwidth when line before cursor ends with `{`
                 if options.smartindent()
