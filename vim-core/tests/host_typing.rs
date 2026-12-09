@@ -922,3 +922,39 @@ fn a_key_before_the_answer_lets_the_engine_type_the_waiting_one() {
     assert_eq!(d.host.text, "ab\nab\n\n");
     assert_eq!(d.engine.mode(), Mode::Normal);
 }
+
+/// `<C-t>` belongs to the Insert's undo step and to its `.`, as in Vim
+/// (edit.c `ins_shift()`), so the host is asked for the `c` after it.
+#[test]
+fn ctrl_t_stays_in_the_insert() {
+    let mut s = editor("x\nx\n", 0);
+    let before = undo_nodes(&s);
+    feed(&mut s, "i");
+    type_live(&mut s, "ab");
+    feed(&mut s, "<C-t>");
+    type_live(&mut s, "c");
+    feed(&mut s, "<Esc>");
+    assert_eq!(text(&s), "    abcx\nx\n");
+    assert_eq!(undo_nodes(&s), before + 1);
+    feed(&mut s, "j0.");
+    assert_eq!(text(&s), "    abcx\n    abcx\n");
+    assert_eq!(requested(&s), ["a", "b", "c"]);
+    assert_eq!(undo_nodes(&s), before + 2);
+}
+
+/// The same for `<C-d>`.
+#[test]
+fn ctrl_d_stays_in_the_insert() {
+    let mut s = editor("\t\tx\n\t\tx\n", 2);
+    let before = undo_nodes(&s);
+    feed(&mut s, "i");
+    type_live(&mut s, "ab");
+    feed(&mut s, "<C-d>");
+    type_live(&mut s, "c");
+    feed(&mut s, "<Esc>");
+    assert_eq!(text(&s), "    abcx\n\t\tx\n");
+    assert_eq!(undo_nodes(&s), before + 1);
+    feed(&mut s, "jfx.");
+    assert_eq!(text(&s), "    abcx\n    abcx\n");
+    assert_eq!(requested(&s), ["a", "b", "c"]);
+}
