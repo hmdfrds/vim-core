@@ -274,3 +274,23 @@ fn select_mode_takes_no_count() {
         ("abc\n", vim_core::primitives::Mode::Normal)
     );
 }
+
+/// getchar.c `handle_mapping()`: after a timeout only the first key runs
+/// unmapped; the keys after it are looked up again.
+#[test]
+fn timeout_looks_up_the_keys_after_the_first_again() {
+    let mut s = run("\n", "inoremap abc X\nimap b Y", "Aab");
+    assert!(s.has_pending_mapping());
+    let _ = s.resolve_timeout();
+    for key in parse_keys_from_string("d<Esc>") {
+        let _ = s.process_key_host(key);
+    }
+    assert_eq!(s.text(), "aYd\n");
+
+    let mut s = run("\n", "inoremap jkl J\ninoremap kl K", "Ajk");
+    let _ = s.resolve_timeout();
+    for key in parse_keys_from_string("l<Esc>") {
+        let _ = s.process_key_host(key);
+    }
+    assert_eq!(s.text(), "jK\n");
+}

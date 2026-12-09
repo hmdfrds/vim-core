@@ -97,13 +97,14 @@ impl VimEngine {
 
     /// Force-resolve any pending mapping prefix (called when timeoutlen expires).
     ///
-    /// If the current prefix has an exact match, expands it. Otherwise, flushes
-    /// the buffered keys as NOREMAP literals into the typeahead buffer.
+    /// If the current prefix has an exact match, expands it. Otherwise the
+    /// first buffered key runs unmapped and the rest are looked up again, as
+    /// Vim's getchar.c `handle_mapping()` does after a timeout.
     ///
     /// The resolved first key is injected into the typeahead buffer (not returned
     /// to the caller) so the shell can drain all resolved keys uniformly via
-    /// [`Self::drain_next_key()`]. The NOREMAP flag on flushed keys prevents them from
-    /// being recaptured by the same mapping prefix that caused the timeout.
+    /// [`Self::drain_next_key()`]. The first key is NOREMAP, so the prefix
+    /// that timed out does not capture it again.
     pub fn resolve_timeout(&mut self) {
         use crate::execution::engine::typeahead::{ResolveResult, TypeaheadEntry};
         self.settle_host_prefix_for_timeout();
