@@ -6,6 +6,7 @@
 
 use vim_core::execution::{parse_keys_from_string, HostSession};
 use vim_core::keymap::KeyClaim;
+use vim_core::primitives::Mode;
 
 fn run(text: &str, config: &str, keys: &str) -> HostSession {
     let mut session = HostSession::new(text);
@@ -306,4 +307,145 @@ fn stopping_q_that_broke_a_prefix_is_not_recorded() {
     assert_eq!(s.get_register('q').map(|r| r.0), Some("2,a".to_owned()));
     let s = run("abc\n", config, "qqxq");
     assert_eq!(s.get_register('q').map(|r| r.0), Some("x".to_owned()));
+}
+
+/// map.c: `:xmap` is MODE_VISUAL, `:smap` MODE_SELECT, `:vmap` both;
+/// getchar.c `handle_mapping()` reads `get_real_state()`, which gives
+/// MODE_SELECT while `VIsual_select`.
+#[test]
+fn xmap_fires_in_visual() {
+    let s = run("abc\n", "xnoremap d y", "vld");
+    assert_eq!(s.text(), "abc\n");
+    assert_eq!(s.get_register('"').map(|r| r.0), Some("ab".to_owned()));
+}
+
+fn text_and_mode(config: &str, keys: &str) -> (String, Mode) {
+    let s = run("abc\n", config, keys);
+    (s.text().to_owned(), s.mode())
+}
+
+fn unchanged_normal() -> (String, Mode) {
+    ("abc\n".to_owned(), Mode::Normal)
+}
+
+/// A printable key typed in Select mode replaces the selection (normal.c
+/// `normal_cmd()` with `VIsual_select`) unless a Select-mode mapping maps
+/// it; an `:smap` does not apply in Visual mode.
+#[test]
+fn smap_fires_in_select_and_not_in_visual() {
+    assert_eq!(text_and_mode("", "vl<C-g>x").1, Mode::Insert);
+    let config = "snoremap x <Esc>";
+    assert_eq!(text_and_mode(config, "vl<C-g>x"), unchanged_normal());
+    assert_eq!(text_after("abc\n", config, "vlx"), "c\n");
+}
+
+#[test]
+fn xmap_does_not_fire_in_select() {
+    let config = "xnoremap x <Esc>";
+    assert_eq!(text_and_mode(config, "vlx"), unchanged_normal());
+    assert_eq!(text_and_mode(config, "vl<C-g>x").1, Mode::Insert);
+}
+
+#[test]
+fn vmap_fires_in_visual_and_select() {
+    let config = "vnoremap x <Esc>";
+    assert_eq!(text_and_mode(config, "vlx"), unchanged_normal());
+    assert_eq!(text_and_mode(config, "vl<C-g>x"), unchanged_normal());
+}
+
+/// map.c `do_map()`: an `:xmap` and an `:smap` of one key are kept apart.
+#[test]
+fn xmap_and_smap_of_one_key_each_run_in_their_mode() {
+    let config = "xnoremap x y\nsnoremap x <Esc>";
+    let s = run("abc\n", config, "vlx");
+    assert_eq!(s.text(), "abc\n");
+    assert_eq!(s.get_register('"').map(|r| r.0), Some("ab".to_owned()));
+    let s = run("abc\n", config, "vl<C-g>x");
+    assert_eq!((s.text(), s.mode()), ("abc\n", Mode::Normal));
+    assert_eq!(s.get_register('"').map(|r| r.0), None);
+}
+
+/// map.c `do_map()`: `:vunmap` clears both Visual and Select modes.
+#[test]
+fn vunmap_removes_xmap_and_smap() {
+    let config = "xnoremap x <Esc>\nsnoremap x <Esc>\nvunmap x";
+    assert_eq!(text_after("abc\n", config, "vlx"), "c\n");
+    assert_eq!(text_and_mode(config, "vl<C-g>x").1, Mode::Insert);
+}
+
+/// Claims, `could_start_mapping` and `:sethandler` read the table the
+/// lookup reads, in Visual and in Select.
+#[test]
+fn visual_and_select_claims_follow_the_lookup() {
+    let claim = |config: &str, prefix: &str, key: &str| {
+        let s = run("abc\n", config, prefix);
+        let k = parse_keys_from_string(key)[0];
+        (s.engine().claim_key(k), s.engine().could_start_mapping(k))
+    };
+    let x = "xnoremap <C-s> y";
+    assert_eq!(claim(x, "v", "<C-s>"), (KeyClaim::Engine, true));
+    assert_eq!(claim(x, "v<C-g>", "<C-s>"), (KeyClaim::Host, false));
+    let s = "snoremap <C-s> y";
+    assert_eq!(claim(s, "v", "<C-s>"), (KeyClaim::Host, false));
+    assert_eq!(claim(s, "v<C-g>", "<C-s>"), (KeyClaim::Engine, true));
+    let v = "vnoremap <C-s> y";
+    assert_eq!(claim(v, "v", "<C-s>"), (KeyClaim::Engine, true));
+    assert_eq!(claim(v, "v<C-g>", "<C-s>"), (KeyClaim::Engine, true));
+
+    for (config, visual, select) in [
+        ("sethandler <C-c> x:host", KeyClaim::Host, KeyClaim::Engine),
+        ("sethandler <C-c> s:host", KeyClaim::Engine, KeyClaim::Host),
+        ("sethandler <C-c> v:host", KeyClaim::Host, KeyClaim::Host),
+    ] {
+        assert_eq!(claim(config, "v", "<C-c>").0, visual, "{config} Visual");
+        assert_eq!(
+            claim(config, "v<C-g>", "<C-c>").0,
+            select,
+            "{config} Select"
+        );
+    }
+}
+
+/// A claim and the processing of the same key agree in Visual and Select,
+/// for keys a mapping or `:sethandler` decides and keys the engine acts on.
+#[test]
+fn claim_and_process_agree_in_visual_and_select() {
+    let cases: [(&str, &[&str], &[&str]); 4] = [
+        ("xnoremap <C-s> y\nsnoremap <C-y> y", &["<C-s>"], &["<C-y>"]),
+        (
+            "sethandler <C-c> x:host\nsethandler <C-l> s:host",
+            &["<C-c>"],
+            &["<C-c>", "<C-l>"],
+        ),
+        (
+            "sethandler <C-c> s:host\nvnoremap <C-l> y",
+            &["<C-c>", "<C-l>"],
+            &["<C-c>", "<C-l>"],
+        ),
+        (
+            "sethandler <C-c> v:host\nsethandler <C-c> x:vim",
+            &["<C-c>"],
+            &["<C-c>"],
+        ),
+    ];
+    for (config, visual, select) in cases {
+        for (prefixes, decided) in [
+            (["v", "vl", "V"], visual),
+            (["v<C-g>", "vl<C-g>", "V<C-g>"], select),
+        ] {
+            for prefix in prefixes {
+                for &key in decided.iter().chain(&["x", "<Esc>"]) {
+                    let mut s = run("abc def\nghi\n", config, prefix);
+                    let k = parse_keys_from_string(key)[0];
+                    let claim = s.engine().claim_key(k);
+                    let consumed = s.process_key_host(k).consumed();
+                    assert_eq!(
+                        claim == KeyClaim::Host,
+                        !consumed,
+                        "{config:?} {prefix} then {key}: claim {claim:?}, consumed {consumed}"
+                    );
+                }
+            }
+        }
+    }
 }

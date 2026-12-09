@@ -580,7 +580,7 @@ impl TypeaheadBuffer {
         keymap: &Keymap,
         mode: Mode,
     ) -> bool {
-        let Some(mm) = MappingMode::from_mode(mode) else {
+        let Some(mm) = MappingMode::lookup_for(mode) else {
             return false;
         };
         if self.host_typed != self.pending.len() || self.pending.is_full() {
@@ -698,7 +698,7 @@ impl TypeaheadBuffer {
         mode: Mode,
     ) -> ResolveResult {
         // Step 1: Modes without user mappings bypass expansion entirely.
-        let Some(mm) = MappingMode::from_mode(mode) else {
+        let Some(mm) = MappingMode::lookup_for(mode) else {
             self.resolved_tags = tags;
             return ResolveResult::Dispatch(key, flags);
         };
@@ -785,7 +785,7 @@ impl TypeaheadBuffer {
             return None;
         }
 
-        let Some(mm) = MappingMode::from_mode(mode) else {
+        let Some(mm) = MappingMode::lookup_for(mode) else {
             // Shouldn't happen — pending should be empty in non-mapped modes.
             // Flush defensively.
             return Some(self.force_flush_all_pending());

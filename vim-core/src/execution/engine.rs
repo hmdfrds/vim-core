@@ -705,12 +705,11 @@ impl VimEngine {
         // Only a typed key goes to the host: a key replayed from a mapping,
         // a macro or `:normal` runs in Vim, so live and replay agree.
         // Skipped during fork/shadow execution (no host delegation inside fork).
-        if !self.fork_active && is_typed_key {
-            if let Some(mm) = self.next_key_mapping_mode(key) {
-                if self.handler_map.is_host_handled(key, mm) {
-                    return Response::ignored();
-                }
-            }
+        if !self.fork_active
+            && is_typed_key
+            && self.next_key_handler(key) == Some(crate::keymap::Handler::Host)
+        {
+            return Response::ignored();
         }
 
         // ── Layout normalization ────────────────────────────────────

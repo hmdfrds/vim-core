@@ -48,7 +48,13 @@ impl HandlerMap {
     ///
     /// An explicit `Vim` is kept, so [`explicit`](Self::explicit) can tell it
     /// from a key nobody set; [`remove`](Self::remove) goes back to unset.
+    /// A [`Visual`](MappingMode::Visual) handler covers Visual and Select
+    /// mode, so it replaces the `VisualOnly` and `SelectOnly` ones.
     pub fn set(&mut self, key: KeyEvent, mode: MappingMode, handler: Handler) {
+        if mode == MappingMode::Visual {
+            self.entries.remove(&(key, MappingMode::VisualOnly));
+            self.entries.remove(&(key, MappingMode::SelectOnly));
+        }
         self.entries.insert((key, mode), handler);
     }
 

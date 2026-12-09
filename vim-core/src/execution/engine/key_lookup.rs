@@ -11,7 +11,7 @@
 
 use super::VimEngine;
 use crate::grammar::InputState;
-use crate::keymap::{Key, KeyEvent, MappingMode, Modifiers};
+use crate::keymap::{Handler, Key, KeyEvent, MappingMode, Modifiers};
 use crate::primitives::Mode;
 
 impl VimEngine {
@@ -28,7 +28,17 @@ impl VimEngine {
 
     /// [`next_key_lookup`](Self::next_key_lookup) as a mapping table.
     pub(super) fn next_key_mapping_mode(&self, key: KeyEvent) -> Option<MappingMode> {
-        self.next_key_lookup(key).and_then(MappingMode::from_mode)
+        self.next_key_lookup(key).and_then(MappingMode::lookup_for)
+    }
+
+    /// The `:sethandler` handler set for `key` in the table it is looked up
+    /// in, an `x:` or `s:` one before a `v:` one.
+    pub(super) fn next_key_handler(&self, key: KeyEvent) -> Option<Handler> {
+        let mm = self.next_key_mapping_mode(key)?;
+        self.handler_map.explicit(key, mm).or_else(|| {
+            mm.shared_visual()
+                .and_then(|v| self.handler_map.explicit(key, v))
+        })
     }
 }
 
@@ -383,13 +393,20 @@ mod tests {
                 *name,
                 "Ready" | "Ready count" | "Operator" | "Operator count2"
             );
-            for m in [
-                V,
-                Mode::Visual(VisualType::Line),
-                Mode::Select(VisualType::Char),
+            for (m, table) in [
+                (V, MappingMode::VisualOnly),
+                (Mode::Visual(VisualType::Line), MappingMode::VisualOnly),
+                (Mode::Visual(VisualType::Block), MappingMode::VisualOnly),
+                (Mode::Select(VisualType::Char), MappingMode::SelectOnly),
+                (Mode::Select(VisualType::Line), MappingMode::SelectOnly),
             ] {
                 let want = if visual { Some(m) } else { None };
                 assert_eq!(lookup_mode(m, state, false, x), want, "{m:?}, {name}");
+                // map.c: `:xmap` is Visual, `:smap` Select; each table is
+                // read together with the `:vmap` one.
+                let got = lookup_mode(m, state, false, x).and_then(MappingMode::lookup_for);
+                assert_eq!(got, want.map(|_| table), "{m:?}, {name}");
+                assert_eq!(table.shared_visual(), Some(MappingMode::Visual));
             }
 
             for m in [Mode::Insert, Mode::Replace, Mode::VirtualReplace] {

@@ -122,12 +122,10 @@ impl VimEngine {
 
     fn claim(&self, key: KeyEvent, doc: Option<(&str, usize)>) -> KeyClaim {
         let mode = self.state.mode();
-        if let Some(mm) = self.next_key_mapping_mode(key) {
-            match self.handler_map.explicit(key, mm) {
-                Some(Handler::Host) => return KeyClaim::Host,
-                Some(Handler::Vim) => return KeyClaim::Engine,
-                None => {}
-            }
+        match self.next_key_handler(key) {
+            Some(Handler::Host) => return KeyClaim::Host,
+            Some(Handler::Vim) => return KeyClaim::Engine,
+            None => {}
         }
         if matches!(key.key(), Key::PasteStart | Key::PasteEnd) {
             return KeyClaim::Engine;

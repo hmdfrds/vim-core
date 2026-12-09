@@ -117,6 +117,8 @@ impl VimEngine {
         }
 
         let mut normal_keys: Vec<KeyEvent> = Vec::new();
+        // Keys acted on after an operator; they join the Normal set.
+        let mut operator_keys: Vec<KeyEvent> = Vec::new();
         let mut visual_keys: Vec<KeyEvent> = Vec::new();
         let mut insert_keys: Vec<KeyEvent> = Vec::new();
         let mut command_keys: Vec<KeyEvent> = Vec::new();
@@ -132,7 +134,7 @@ impl VimEngine {
         }
         for (key, class) in self.keymap.core_entries(MappingMode::Operator) {
             if *class != KeyClass::Unknown {
-                normal_keys.push(*key);
+                operator_keys.push(*key);
             }
         }
         for (key, class) in self.keymap.core_entries(MappingMode::Visual) {
@@ -153,6 +155,7 @@ impl VimEngine {
         // to be safe — dedup will remove duplicates.
         let escape_keys = [KeyEvent::escape(), KeyEvent::ctrl('c'), KeyEvent::ctrl('[')];
         normal_keys.extend_from_slice(&escape_keys);
+        operator_keys.extend_from_slice(&escape_keys);
         visual_keys.extend_from_slice(&escape_keys);
 
         // ── 4. Langmap FROM-side keys ────────────────────────────────────
@@ -164,6 +167,7 @@ impl VimEngine {
             for (from, _to) in self.langmap_table.entries() {
                 let event = KeyEvent::char(from);
                 normal_keys.push(event);
+                operator_keys.push(event);
                 visual_keys.push(event);
             }
         }
@@ -171,8 +175,11 @@ impl VimEngine {
         // ── 5. User mapping first keys ──────────────────────────────────
         for (key, mm) in self.keymap.user_mapping_first_keys() {
             match mm {
-                MappingMode::Normal | MappingMode::Operator => {
+                MappingMode::Normal => {
                     normal_keys.push(key);
+                }
+                MappingMode::Operator => {
+                    operator_keys.push(key);
                 }
                 MappingMode::Visual | MappingMode::VisualOnly | MappingMode::SelectOnly => {
                     visual_keys.push(key);
@@ -187,8 +194,22 @@ impl VimEngine {
         }
 
         // ── 6. Filter out host-delegated keys ───────────────────────────
+        // The Normal set serves Operator-pending too: a key stays when the
+        // engine acts on it in either mode without a host handler there.
         normal_keys.retain(|k| !self.handler_map.is_host_handled(*k, MappingMode::Normal));
-        visual_keys.retain(|k| !self.handler_map.is_host_handled(*k, MappingMode::Visual));
+        operator_keys.retain(|k| !self.handler_map.is_host_handled(*k, MappingMode::Operator));
+        normal_keys.extend(operator_keys);
+        // The Visual set serves Select mode too: a key goes only when the
+        // host takes it in both, by the handler each mode applies.
+        let host_in = |k: KeyEvent, own: MappingMode| {
+            self.handler_map
+                .explicit(k, own)
+                .or_else(|| self.handler_map.explicit(k, MappingMode::Visual))
+                == Some(crate::keymap::Handler::Host)
+        };
+        visual_keys.retain(|&k| {
+            !(host_in(k, MappingMode::VisualOnly) && host_in(k, MappingMode::SelectOnly))
+        });
         insert_keys.retain(|k| !self.handler_map.is_host_handled(*k, MappingMode::Insert));
         command_keys.retain(|k| !self.handler_map.is_host_handled(*k, MappingMode::Command));
 
@@ -523,6 +544,53 @@ mod tests {
             !interest.normal.contains(&"<C-a>".to_string()),
             "normal should NOT contain <C-a> after sethandler delegation"
         );
+    }
+
+    /// The Visual set serves Visual and Select mode: `:sethandler` takes a
+    /// key out of it only when the host handles it in both, by the `x:` or
+    /// `s:` handler of each mode before the `v:` one.
+    #[test]
+    fn visual_interest_follows_visual_and_select_handlers() {
+        let has = |config: &str| {
+            let mut engine = VimEngine::new();
+            let _ = engine.source_config_str(config);
+            engine
+                .compute_key_interest()
+                .visual
+                .contains(&"<C-y>".to_string())
+        };
+        assert!(has(""), "<C-y> scrolls in Visual mode");
+        assert!(!has("sethandler <C-y> v:host"));
+        assert!(has("sethandler <C-y> x:host"), "Select still takes it");
+        assert!(has("sethandler <C-y> s:host"), "Visual still takes it");
+        assert!(!has("sethandler <C-y> x:host\nsethandler <C-y> s:host"));
+        assert!(has("sethandler <C-y> v:host\nsethandler <C-y> x:vim"));
+        assert!(!has("sethandler <C-y> v:host\nsethandler <C-y> s:host"));
+    }
+
+    /// The Normal set serves Operator-pending mode too: `:sethandler` takes
+    /// a key out of it only when the host handles it in both.
+    #[test]
+    fn normal_interest_follows_normal_and_operator_handlers() {
+        let has = |config: &str| {
+            let mut engine = VimEngine::new();
+            let _ = engine.source_config_str(config);
+            engine
+                .compute_key_interest()
+                .normal
+                .contains(&"<C-y>".to_string())
+        };
+        let omap = "onoremap <C-y> l\n";
+        assert!(has(omap));
+        assert!(
+            has(&format!("{omap}sethandler <C-y> n:host")),
+            "after d it moves"
+        );
+        assert!(has("sethandler <C-y> o:host"), "Normal still scrolls");
+        assert!(!has(&format!("{omap}sethandler <C-y> n-o:host")));
+        assert!(!has("sethandler <C-y> n:host\nsethandler <C-y> o:host"));
+        assert!(!has(&format!("{omap}sethandler <C-y> a:host")));
+        assert!(has("sethandler <C-y> a:host\nsethandler <C-y> o:vim"));
     }
 
     // ── Langmap FROM-key interest ───────────────────────────────────────
