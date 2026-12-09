@@ -24,7 +24,8 @@ use crate::primitives::{Offset, Range, WordEraseStyle, WordKind};
 ///
 /// Implements Neovim's smarttab behavior (on by default): when the cursor
 /// is in leading whitespace, BS deletes back to the previous shiftwidth-
-/// aligned column instead of deleting a single character.  At BOL, BS
+/// aligned column instead of deleting a single character. With 'nosmarttab'
+/// it deletes one character there too, as Vim's default does. At BOL, BS
 /// joins with the previous line (backspace=eol, the default).
 ///
 /// Alignment is measured in **display columns** (`tabstop`-expanded), not
@@ -43,7 +44,7 @@ pub fn backspace(ctx: &InsertContext<'_>) -> CommandResult {
         let leading = &ctx.text[ls..cursor];
         let in_leading_ws = leading.bytes().all(|b| b == b' ' || b == b'\t');
 
-        if in_leading_ws {
+        if in_leading_ws && ctx.smarttab {
             let tabstop = ctx.tabstop.max(1);
             let sw = ctx.shift_width.max(1);
 
@@ -493,6 +494,20 @@ mod tests {
         let ctx = InsertContext::new("        ", Offset::new(8)).with_shift_width(4);
         let result = backspace(&ctx);
         assert_eq!(deleted_range(&result), (4, 8));
+    }
+
+    #[test]
+    fn test_backspace_nosmarttab_deletes_one_character() {
+        // 'nosmarttab', Vim's default: a Backspace in leading white space
+        // deletes one character like anywhere else.
+        let ctx = InsertContext::new("        ", Offset::new(8))
+            .with_shift_width(4)
+            .with_smarttab(false);
+        let result = backspace(&ctx);
+        assert_eq!(deleted_range(&result), (7, 8));
+        let ctx = InsertContext::new("\t\t", Offset::new(2)).with_smarttab(false);
+        let result = backspace(&ctx);
+        assert_eq!(deleted_range(&result), (1, 2));
     }
 
     #[test]

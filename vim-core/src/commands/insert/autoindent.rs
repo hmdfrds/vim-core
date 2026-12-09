@@ -17,8 +17,10 @@ use crate::primitives::LineNumber;
 /// whitespace (basic autoindent) — but only when `autoindent` is true.
 /// When `autoindent` is false and no provider is set, no indent is added.
 ///
-/// - Expands tabs to spaces (expandtab) using `tabstop` in fallback mode
-/// - Reports trailing whitespace after cursor that Vim strips on Enter
+/// - Builds the copied indent again in fallback mode, with spaces only (the
+///   crate's own Enter uses Tabs unless `expandtab`)
+/// - Reports the blanks after the cursor that Vim strips on Enter, which
+///   it does only with `autoindent` or an indent provider
 /// - Reports leading whitespace before cursor to strip when `did_ai` is set
 ///   and the line up to cursor is only whitespace (Neovim's `trunc_line`)
 #[must_use]
@@ -43,17 +45,47 @@ pub fn compute_newline_insert_with_ai(
     indent_provider: Option<&dyn IndentProvider>,
     did_ai: bool,
 ) -> NewlineInsert {
+    newline_insert(
+        text,
+        cursor,
+        tabstop,
+        true,
+        autoindent,
+        indent_provider,
+        did_ai,
+    )
+}
+
+/// [`compute_newline_insert_with_ai`] building the copied indent again
+/// from its width as Vim does, with Tabs unless `expandtab`. An indent
+/// provider's indent is used as given.
+pub(crate) fn newline_insert(
+    text: &str,
+    cursor: usize,
+    tabstop: usize,
+    expandtab: bool,
+    autoindent: bool,
+    indent_provider: Option<&dyn IndentProvider>,
+    did_ai: bool,
+) -> NewlineInsert {
     let indent_result: IndentResult = if let Some(provider) = indent_provider {
         let line = line_of(text, cursor);
         provider.indent_for_new_line(LineNumber::from(line))
     } else if autoindent {
-        // Fallback: copy current line's leading whitespace
+        // Fallback: copy current line's leading whitespace. Vim's
+        // open_line() cuts the line at the cursor first, so only the white
+        // space before the cursor counts.
         let line_start = line_start_for_offset(text, cursor);
-        let line_content = &text[line_start..];
+        let line_content = &text[line_start..cursor];
         let indent_len = line_content.len() - line_content.trim_start_matches([' ', '\t']).len();
         let raw_indent = &text[line_start..line_start + indent_len];
+        let width = expand_tabs_to_spaces(raw_indent, tabstop).len();
         IndentResult::Simple {
-            indent: crate::VimString::from(expand_tabs_to_spaces(raw_indent, tabstop)),
+            indent: crate::VimString::from(
+                crate::commands::insert::smartindent::build_indent_string(
+                    width, !expandtab, tabstop,
+                ),
+            ),
             append: None,
         }
     } else {
@@ -84,9 +116,15 @@ pub fn compute_newline_insert_with_ai(
         }
     };
 
-    // Strip leading whitespace after break point (Vim strips spaces/tabs after cursor on Enter)
-    let after_cursor = &text[cursor..];
-    let stripped_len = after_cursor.len() - after_cursor.trim_start_matches([' ', '\t']).len();
+    // Vim's open_line() strips the blanks after the break point only when
+    // it gives the new line an indent: with 'autoindent', or here with an
+    // indent provider. Without them the blanks move to the new line.
+    let stripped_len = if autoindent || indent_provider.is_some() {
+        let after_cursor = &text[cursor..];
+        after_cursor.len() - after_cursor.trim_start_matches([' ', '\t']).len()
+    } else {
+        0
+    };
 
     // Neovim's trunc_line: when did_ai is set and the line from line_start to
     // cursor is entirely whitespace, strip that leading whitespace.
@@ -144,6 +182,19 @@ mod tests {
         let result = compute_newline_insert(text, cursor, 4, true, None);
         assert_eq!(result.insert_text, "\n    ");
         assert_eq!(result.trailing_strip_len, 0);
+    }
+
+    #[test]
+    fn test_newline_insert_in_indent_copies_only_blanks_before_cursor() {
+        // Vim cuts the line at the cursor before it counts the indent, so
+        // Enter at the start of "  x" gives the new line no indent.
+        let text = "  x";
+        let result = compute_newline_insert(text, 0, 4, true, None);
+        assert_eq!(result.insert_text, "\n");
+        assert_eq!(result.trailing_strip_len, 2);
+        let result = compute_newline_insert(text, 1, 4, true, None);
+        assert_eq!(result.insert_text, "\n ");
+        assert_eq!(result.trailing_strip_len, 1);
     }
 
     #[test]

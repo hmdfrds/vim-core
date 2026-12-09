@@ -112,6 +112,22 @@ fn replaced_len(rest: &str, typed: &str) -> usize {
     len
 }
 
+/// How many bytes of `doc` from `at` retyping `typed` in Replace mode
+/// overwrites. Like Vim, each typed character overwrites one character,
+/// whatever its byte length, until the end of the line, where the rest is
+/// appended. A typed line break splits the line without overwriting, so
+/// the characters after it go on overwriting the same line.
+pub(crate) fn replace_overwrite_len(doc: &str, at: usize, typed: &str) -> usize {
+    let chars = typed.chars().filter(|&c| c != '\n').count();
+    doc.get(at..)
+        .unwrap_or_default()
+        .chars()
+        .take_while(|&c| c != '\n')
+        .take(chars)
+        .map(char::len_utf8)
+        .sum()
+}
+
 /// Build effects for stripping auto-indentation (o/O with no text typed).
 pub fn strip_indent(insert_offset: usize, auto_indent_len: usize) -> (Effects, usize) {
     let indent_start = insert_offset.saturating_sub(auto_indent_len);
@@ -386,13 +402,21 @@ pub fn replace_char_at(cursor: usize, ch: char, delete_len: Option<usize>) -> Ef
 ///
 /// `prev_line_end` is the byte offset of the `\n` character.
 /// `delete_len` is the total bytes to delete (`\n` + indent whitespace).
-pub fn replace_backspace_join_line(prev_line_end: usize, delete_len: usize) -> Effects {
-    Effects::new()
-        .delete(Range::new(
-            Offset::new(prev_line_end),
-            Offset::new(prev_line_end + delete_len),
-        ))
-        .set_cursor(Offset::new(prev_line_end))
+/// `blanks` are the blanks the line break deleted after the cursor, which
+/// go back (Vim's `ins_bs()` and its `replace_stack`).
+pub fn replace_backspace_join_line(
+    prev_line_end: usize,
+    delete_len: usize,
+    blanks: &str,
+) -> Effects {
+    let mut effects = Effects::new().delete(Range::new(
+        Offset::new(prev_line_end),
+        Offset::new(prev_line_end + delete_len),
+    ));
+    if !blanks.is_empty() {
+        effects = effects.insert(Offset::new(prev_line_end), crate::VimString::from(blanks));
+    }
+    effects.set_cursor(Offset::new(prev_line_end))
 }
 
 /// Build effects for replace mode backspace (undo overwrite).
@@ -452,9 +476,10 @@ pub fn repeat_insert(insert_pos: usize, text: VimString, last_grapheme_len: usiz
 
 /// Build effects for Replace mode dot-repeat text injection.
 ///
-/// Like `repeat_insert`, but deletes existing characters before inserting,
-/// stopping at newlines (matching Vim's Replace mode behavior where
-/// characters past EOL are appended, not replacing the newline).
+/// Like `repeat_insert`, but first deletes the characters the text
+/// overwrites, one per typed character whatever its byte length.
+/// Characters past the end of the line are appended, as in Vim's Replace
+/// mode.
 pub fn repeat_replace(
     insert_pos: usize,
     text: VimString,
@@ -464,15 +489,7 @@ pub fn repeat_replace(
     let text_len = text.len();
     let mut effects = Effects::new();
 
-    // Delete existing characters at the insertion point, stopping at newline
-    let remaining = &doc_text[insert_pos.min(doc_text.len())..];
-    let mut del_len = 0;
-    for ch in remaining.chars() {
-        if ch == '\n' || del_len >= text_len {
-            break;
-        }
-        del_len += ch.len_utf8();
-    }
+    let del_len = replace_overwrite_len(doc_text, insert_pos, &text);
     if del_len > 0 {
         effects = effects.delete(Range::new(
             Offset::new(insert_pos),
@@ -485,4 +502,16 @@ pub fn repeat_replace(
         .set_cursor(Offset::new(
             insert_pos + text_len.saturating_sub(last_grapheme_len),
         ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::replace_overwrite_len;
+
+    #[test]
+    fn replace_overwrites_one_character_per_typed_character() {
+        assert_eq!(replace_overwrite_len("日本語x", 0, "ab"), 6);
+        assert_eq!(replace_overwrite_len("wxyz", 0, "ab\ncd"), 4);
+        assert_eq!(replace_overwrite_len("ab\ncd", 0, "xyz"), 2);
+    }
 }

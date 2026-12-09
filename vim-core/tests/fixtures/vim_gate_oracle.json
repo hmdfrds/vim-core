@@ -6761,6 +6761,916 @@
     "reg": "",
     "regtype": ""
    }
+  },
+  {
+   "name": "Replace backspace over a line break keeps the blanks after it",
+   "lines": [
+    "ab \t cd"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "Rx<CR><BS>y",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "axy\t cd"
+    ],
+    "cursor": [
+     0,
+     2
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "Replace backspace over an autoindent line break puts the blanks back",
+   "lines": [
+    "ab \t cd"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "Rx<CR>yz<BS><BS><BS>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "ax \t cd"
+    ],
+    "cursor": [
+     0,
+     1
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "Replace backspaces over two line breaks",
+   "lines": [
+    "ab \t cd"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "Rx<CR><CR><BS><BS>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "ax \t cd"
+    ],
+    "cursor": [
+     0,
+     1
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "Replace backspace after one expandtab Tab keeps the replaced char gone",
+   "lines": [
+    "ab"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "R<Tab><BS><CR>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": true,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "a      ",
+     ""
+    ],
+    "cursor": [
+     1,
+     0
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "Replace backspaces over a whole expandtab Tab restore the char",
+   "lines": [
+    "abc"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "R<Tab><BS><BS><BS><BS><BS><BS><BS>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": true,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "abc"
+    ],
+    "cursor": [
+     0,
+     0
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "dot of Replace types a Tab again less the spaces backspaced",
+   "lines": [
+    "abc def ghi jkl mno pqr",
+    "x"
+   ],
+   "cursor": [
+    0,
+    2
+   ],
+   "keys": "R<Tab><Tab><BS>h<Esc>j0.",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": true,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "ab             hef ghi jkl mno pqr",
+     "               h"
+    ],
+    "cursor": [
+     1,
+     15
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "dot of a Replace Tab that backspaces took away overwrites from a new column",
+   "lines": [
+    "abcdefghijklmnopqrstuv here."
+   ],
+   "cursor": [
+    0,
+    23
+   ],
+   "keys": "R<Tab><BS><Esc>hh.",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": true,
+    "ts": 4,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "abcdefghijklmnopqrst   v here."
+    ],
+    "cursor": [
+     0,
+     22
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "Enter in the indent copies only the blanks before the cursor",
+   "lines": [
+    "  x"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "i<CR>y",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "",
+     "yx"
+    ],
+    "cursor": [
+     1,
+     0
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "Enter in the middle of the indent keeps the blanks before the cursor",
+   "lines": [
+    "    x"
+   ],
+   "cursor": [
+    0,
+    2
+   ],
+   "keys": "i<CR>y",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": true,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "  ",
+     "  yx"
+    ],
+    "cursor": [
+     1,
+     2
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "autoindent_copies_tab_with_noexpandtab",
+   "lines": [
+    "",
+    "1"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "i<Tab>r<CR>x<Esc>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "\tr",
+     "\tx",
+     "1"
+    ],
+    "cursor": [
+     1,
+     1
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "enter_esc_drops_autoindent_repeat",
+   "lines": [
+    "  r",
+    "1"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "A<CR><Esc>.",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "  r",
+     "",
+     "",
+     "1"
+    ],
+    "cursor": [
+     2,
+     0
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "counted o with a join and a delete repeated",
+   "lines": [
+    "abc",
+    "de"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "2o<BS><BS><Esc>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "a",
+     "de"
+    ],
+    "cursor": [
+     0,
+     0
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "cc without autoindent drops the indent",
+   "lines": [
+    "\tab",
+    "  c"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "ccx<Esc>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "x",
+     "  c"
+    ],
+    "cursor": [
+     0,
+     0
+    ],
+    "mode": "n",
+    "reg": "\tab\n",
+    "regtype": "V"
+   }
+  },
+  {
+   "name": "cc with autoindent and nothing typed drops the indent on Esc",
+   "lines": [
+    "\tab",
+    "  c"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "cc<Esc>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "",
+     "  c"
+    ],
+    "cursor": [
+     0,
+     0
+    ],
+    "mode": "n",
+    "reg": "\tab\n",
+    "regtype": "V"
+   }
+  },
+  {
+   "name": "cc with autoindent keeps the indent for typed text",
+   "lines": [
+    "\tab",
+    "  c"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "cc<CR>x<Esc>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "",
+     "\tx",
+     "  c"
+    ],
+    "cursor": [
+     1,
+     1
+    ],
+    "mode": "n",
+    "reg": "\tab\n",
+    "regtype": "V"
+   }
+  },
+  {
+   "name": "linewise change with autoindent, then a line break at once",
+   "lines": [
+    "\tab",
+    "  c"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "cc<CR>x<Esc>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "",
+     "\tx",
+     "  c"
+    ],
+    "cursor": [
+     1,
+     1
+    ],
+    "mode": "n",
+    "reg": "\tab\n",
+    "regtype": "V"
+   }
+  },
+  {
+   "name": "cc with autoindent drops the indent a backspace leaves past column 1",
+   "lines": [
+    "\t\t\t"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "cc<BS>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     ""
+    ],
+    "cursor": [
+     0,
+     0
+    ],
+    "mode": "n",
+    "reg": "\t\t\t\n",
+    "regtype": "V"
+   }
+  },
+  {
+   "name": "Esc that takes an autoindent away keeps curswant at its end",
+   "lines": [
+    "\t",
+    "\t"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "A<CR><Esc>j>>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": true,
+    "ts": 4,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "\t",
+     "",
+     "        "
+    ],
+    "cursor": [
+     2,
+     4
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "nosmarttab backspace over typed blanks deletes one",
+   "lines": [
+    "x"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "o    <BS>y",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "x",
+     "   y"
+    ],
+    "cursor": [
+     1,
+     3
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "counted_insert_tab_at_each_column",
+   "lines": [
+    "  e"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "3ia<Tab>b<Esc>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": true,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "a       ba      ba      b  e"
+    ],
+    "cursor": [
+     0,
+     24
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "replace_repeat_leading_backspaces",
+   "lines": [
+    "abcd",
+    "efgh"
+   ],
+   "cursor": [
+    0,
+    2
+   ],
+   "keys": "R<BS><BS>xy<Esc>j.",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "xycdxy",
+     "efgh"
+    ],
+    "cursor": [
+     0,
+     5
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "dot repeat types an expandtab Tab again at its column",
+   "lines": [
+    "fin"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "la<Tab><Esc>.",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": true,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "fi              n"
+    ],
+    "cursor": [
+     0,
+     15
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "curswant after a dot repeat of o with an autoindent",
+   "lines": [
+    "\t",
+    "abcdefghijkl"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "oxy<Esc>.k",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": true,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "\t",
+     "        xy",
+     "        xy",
+     "abcdefghijkl"
+    ],
+    "cursor": [
+     1,
+     9
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "dot of Replace types an expandtab Tab again at its new column",
+   "lines": [
+    "abc def ghi jkl mno pqr",
+    "x"
+   ],
+   "cursor": [
+    0,
+    2
+   ],
+   "keys": "R<Tab>h<Esc>j0.",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": true,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "ab      hdef ghi jkl mno pqr",
+     "        h"
+    ],
+    "cursor": [
+     1,
+     8
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "o under noexpandtab copies a Tab indent as a Tab",
+   "lines": [
+    "\tx"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "oy",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": false,
+    "ts": 4,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "\tx",
+     "\ty"
+    ],
+    "cursor": [
+     1,
+     1
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "O under noexpandtab builds the indent width with Tabs",
+   "lines": [
+    "      x"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "Oy",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": true,
+    "et": false,
+    "ts": 4,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "\t  y",
+     "      x"
+    ],
+    "cursor": [
+     0,
+     3
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "dot repeat of an empty append moves back on Esc",
+   "lines": [
+    "xyz",
+    "ab"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "a<Esc>.",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "xyz",
+     "ab"
+    ],
+    "cursor": [
+     0,
+     1
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
+  },
+  {
+   "name": "dot repeat of an empty A moves back on Esc",
+   "lines": [
+    "xyz",
+    "ab"
+   ],
+   "cursor": [
+    0,
+    1
+   ],
+   "keys": "A<Esc>.",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "xyz",
+     "ab"
+    ],
+    "cursor": [
+     0,
+     2
+    ],
+    "mode": "n",
+    "reg": "",
+    "regtype": ""
+   }
   }
  ]
 }

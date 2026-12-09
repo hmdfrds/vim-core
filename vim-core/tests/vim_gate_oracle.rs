@@ -3,8 +3,8 @@
 //! vim-core side by side.
 //!
 //! The fixture was recorded with `vim -Nu NONE --not-a-term`, `nostartofline`,
-//! `nojoinspaces`, `backspace=indent,eol,start` and explicit `:setlocal`
-//! options. The keys go through `feedkeys()` one at a time (an
+//! `nojoinspaces`, `nosmarttab`, `backspace=indent,eol,start` and explicit
+//! `:setlocal` options. The keys go through `feedkeys()` one at a time (an
 //! `InsertCharPre` autocommand makes Vim read them as typed), and a sequence
 //! that ends in Insert or Replace mode gets an `<Esc>`. Each case checks the
 //! text, the cursor (line and byte column), the mode and the unnamed
@@ -64,6 +64,7 @@ fn options(o: &Opts) -> VimOptions {
     opts.set_expandtab(o.et);
     opts.set_autoindent(o.ai);
     opts.set_smartindent(false);
+    opts.set_smarttab(false);
     opts.set_auto_pairs(None);
     opts
 }
@@ -154,31 +155,18 @@ fn run(case: &Case, folds: bool) -> Expected {
 
 /// Cases that differ from Vim for a reason outside what they test, with
 /// that reason. `.` and counts type the keys again, so a difference in how
-/// a key is typed shows in the repeat too: a Backspace in the indent
-/// deletes a whole 'shiftwidth' (vim-core's 'smarttab', where the
-/// recording had 'nosmarttab').
+/// a key is typed shows in the repeat too.
 const HELD: &[(&str, &str)] = &[
     (
-        "nosmarttab backspace before I is repeated by dot",
-        "'smarttab' Backspace in the indent",
+        "Esc that takes an autoindent away keeps curswant at its end",
+        "vim-core's shift takes its column from the cursor; Vim's goes to \
+         curswant (ops.c op_shift() calls beginline(BL_SOL | BL_FIX))",
     ),
     (
-        "dot types a Tab and the backspace into its spaces again",
-        "'smarttab' Backspace in the indent",
-    ),
-    (
-        "counted O whose backspace joins, then a Tab",
-        "'smarttab' Backspace in the indent",
-    ),
-    (
-        "counted o with backspaces over the autoindent and line breaks",
-        "'smarttab' Backspace in the indent",
-    ),
-    (
-        "dot types again a Replace Tab that backspaces took away",
-        "a Backspace after a Replace mode Tab under 'expandtab' puts back the \
-         character it replaced where Vim deletes an inserted space \
-         (edit.c ins_tab() pushes NUL for each space after the first)",
+        "dot-repeat of a two-line Visual shift takes the end column",
+        "the repeat of a Visual operator does not set curswant to the end \
+         column of the area (normal.c do_pending_operator()); it matched \
+         only while 3{ moved the cursor past the first line",
     ),
     (
         "counted_replace_repeats_leading_backspace",

@@ -1933,6 +1933,7 @@ pub(crate) fn option_value(
         "expandtab" | "et" => ("expandtab", Bool(options.expandtab())),
         "autoindent" | "ai" => ("autoindent", Bool(options.autoindent())),
         "smartindent" | "si" => ("smartindent", Bool(options.smartindent())),
+        "smarttab" | "sta" => ("smarttab", Bool(options.smarttab())),
         "ignorecase" | "ic" => ("ignorecase", Bool(options.ignorecase())),
         "smartcase" | "scs" => ("smartcase", Bool(options.smartcase())),
         "hlsearch" | "hls" => ("hlsearch", Bool(options.hlsearch())),
@@ -1994,6 +1995,7 @@ fn set_bool_option(options: &mut crate::primitives::VimOptions, name: &str, valu
         "expandtab" | "et" => options.set_expandtab(value),
         "autoindent" | "ai" => options.set_autoindent(value),
         "smartindent" | "si" => options.set_smartindent(value),
+        "smarttab" | "sta" => options.set_smarttab(value),
         "ignorecase" | "ic" => options.set_ignorecase(value),
         "smartcase" | "scs" => options.set_smartcase(value),
         "hlsearch" | "hls" => options.set_hlsearch(value),
@@ -2685,6 +2687,7 @@ mod tests {
             ("softtabstop", OptionId::SoftTabStop),
             ("formatoptions", OptionId::FormatOptions),
             ("comments", OptionId::Comments),
+            ("smarttab", OptionId::SmartTab),
         ];
         for (name, expected_id) in expected {
             assert_eq!(

@@ -33,7 +33,7 @@ const fn row(
 
 /// Every option `:set` can name in vim-core, by full name.
 #[rustfmt::skip]
-pub(crate) static KNOWN_OPTIONS: [KnownOption; 38] = {
+pub(crate) static KNOWN_OPTIONS: [KnownOption; 39] = {
     use OptionId as I;
     [
         row("autoindent", &["ai"], Some(I::AutoIndent), false),
@@ -64,6 +64,7 @@ pub(crate) static KNOWN_OPTIONS: [KnownOption; 38] = {
         row("sidescrolloff", &["siso"], Some(I::SideScrollOff), false),
         row("smartcase", &["scs"], Some(I::SmartCase), false),
         row("smartindent", &["si"], Some(I::SmartIndent), false),
+        row("smarttab", &["sta"], Some(I::SmartTab), false),
         row("softtabstop", &["sts"], Some(I::SoftTabStop), false),
         row("tabstop", &["ts"], Some(I::TabStop), false),
         row("textwidth", &["tw"], Some(I::TextWidth), false),
@@ -125,7 +126,7 @@ mod tests {
     use crate::primitives::vim_option_names::OPTIONS;
 
     /// Every [`OptionId`]; [`listed`] makes a new one fail to compile.
-    const IDS: [OptionId; 32] = [
+    const IDS: [OptionId; 33] = [
         OptionId::IgnoreCase,
         OptionId::SmartCase,
         OptionId::HlSearch,
@@ -158,6 +159,7 @@ mod tests {
         OptionId::SoftTabStop,
         OptionId::FormatOptions,
         OptionId::Comments,
+        OptionId::SmartTab,
     ];
 
     /// The place of `id` in [`IDS`].
@@ -195,6 +197,7 @@ mod tests {
             OptionId::SoftTabStop => 29,
             OptionId::FormatOptions => 30,
             OptionId::Comments => 31,
+            OptionId::SmartTab => 32,
         }
     }
 

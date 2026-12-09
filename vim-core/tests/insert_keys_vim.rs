@@ -89,3 +89,18 @@ fn normal_ctrl_c_cancels_without_message() {
         );
     }
 }
+
+/// `<Esc>` that takes an autoindent away keeps curswant at the end of the
+/// indent (edit.c `ins_esc()`), so `j` goes to that column.
+#[test]
+fn esc_dropping_an_autoindent_keeps_curswant() {
+    let mut session = HostSession::new("\t\n\nabcdefgh");
+    let mut options = vim_core::primitives::VimOptions::default();
+    options.set_autoindent(true);
+    options.set_expandtab(true);
+    options.set_tabstop(4);
+    session.set_options(options);
+    feed(&mut session, "A<CR><Esc>jj");
+    assert_eq!(session.text(), "\t\n\n\nabcdefgh");
+    assert_eq!(session.cursor_offset(), "\t\n\n\nabcd".len());
+}

@@ -1576,3 +1576,142 @@ fn autoindent_enter_keeps_a_tab_indent_under_another_cursor() {
 fn autoindent_two_enters_after_I_keep_each_cursors_indent() {
     assert_matches_single_runs("    a\n    b", &[4, 10], "I<CR><CR><Esc>");
 }
+
+/// Backspace in Replace mode puts back the character each cursor overwrote,
+/// not the one the host cursor overwrote.
+#[test]
+fn replace_backspace_restores_each_cursors_own_characters() {
+    let mut session = session_with_cursors("abc\nxyz", &[0, 4]);
+    feed(&mut session, "Rq<BS><Esc>");
+    assert_eq!(session.text(), "abc\nxyz");
+
+    let mut session = session_with_cursors("abc\nxyz", &[0, 4]);
+    feed(&mut session, "Rqr<BS><BS><Esc>");
+    assert_eq!(session.text(), "abc\nxyz");
+
+    let mut session = session_with_cursors("日本語\nabc", &[0, 10]);
+    feed(&mut session, "Rxy<BS><Esc>");
+    assert_eq!(session.text(), "x本語\nxbc");
+
+    let mut session = session_with_cursors("ab\ncd", &[0, 3]);
+    feed(&mut session, "Rx<CR>y<BS><BS><BS><Esc>");
+    assert_eq!(session.text(), "ab\ncd");
+}
+
+/// Each cursor keeps its own `did_ai`: the second Enter truncates the blank
+/// line the first one left at every cursor, and only there.
+#[test]
+fn autoindent_two_enters_then_text_truncate_each_cursors_blank_line() {
+    assert_matches_single_runs("x\n    a\n    b", &[0, 6, 12], "A<CR><CR>z<Esc>");
+}
+
+/// `<Esc>` takes away the autoindent only of the cursors whose line got
+/// nothing else after it.
+#[test]
+fn autoindent_esc_after_enter_drops_each_cursors_own_indent() {
+    assert_matches_single_runs("    a\n\tb", &[5, 8], "a<CR><Esc>");
+    assert_matches_single_runs("    a\n    b", &[5, 11], "a<CR><BS><Esc>");
+}
+
+/// Replace mode overwrites one character under each cursor, whatever its
+/// byte length, and Esc moves every cursor back one character.
+#[test]
+fn replace_overwrites_each_cursors_own_characters() {
+    let mut session = session_with_cursors("日本語\nabc", &[0, 10]);
+    feed(&mut session, "Rxy<Esc>");
+    assert_eq!(session.text(), "xy語\nxyc");
+    let heads: Vec<usize> = session.cursor_positions().iter().map(|p| p.2).collect();
+    assert_eq!(heads, [1, 7]);
+}
+
+/// Replace mode types at every cursor also when the primary cursor is not
+/// the first one, and Backspace puts back each cursor's own characters.
+#[test]
+fn replace_with_the_primary_cursor_below_another() {
+    let mut session = session_with_cursors("abcdef\nabcdef\nabcdef\n", &[7, 0, 14]);
+    feed(&mut session, "Rxy<Esc>");
+    assert_eq!(session.text(), "xycdef\nxycdef\nxycdef\n");
+    let heads: Vec<usize> = session.cursor_positions().iter().map(|p| p.2).collect();
+    assert_eq!(heads, [1, 8, 15]);
+
+    let mut session = session_with_cursors("abcdef\nabcdef\nabcdef\n", &[7, 0, 14]);
+    feed(&mut session, "Rxy<BS><Esc>");
+    assert_eq!(session.text(), "xbcdef\nxbcdef\nxbcdef\n");
+
+    let mut session = session_with_cursors("abcdef\nabcdef\nabcdef\n", &[14, 7, 0]);
+    feed(&mut session, "Rxyz<BS><BS><Esc>");
+    assert_eq!(session.text(), "xbcdef\nxbcdef\nxbcdef\n");
+
+    let mut session = session_with_cursors("日本語\nabc\nxyz", &[11, 0, 15]);
+    feed(&mut session, "Rqr<BS><Esc>");
+    assert_eq!(session.text(), "q本語\naqc\nxqz");
+}
+
+/// A dot-repeated Replace over multibyte text replays at every cursor
+/// against that cursor's own text, and the cursors follow the edits.
+#[test]
+fn replace_dot_repeat_over_multibyte_text() {
+    let mut session = session_with_cursors("日本語日本語\n日本語日本語", &[0, 19]);
+    feed(&mut session, "Rab<Esc>u..");
+    assert_eq!(session.text(), "aab日本語\naab日本語");
+    let heads: Vec<usize> = session.cursor_positions().iter().map(|p| p.2).collect();
+    assert_eq!(heads, [2, 15]);
+
+    let mut session = session_with_cursors("日本語日本語\n日本語日本語", &[0, 19]);
+    feed(&mut session, "Rab<Esc>j.");
+    assert_eq!(session.text(), "ab語日本語\naab日本語");
+
+    let mut session = session_with_cursors("abc\n日本語", &[0, 4]);
+    feed(&mut session, "Rxy<Esc>u.");
+    assert_eq!(session.text(), "xyc\nxy語");
+}
+
+/// A dot-repeated Replace over adjacent cursors overwrites what the cursor
+/// above just put there, as typing does, instead of deleting bytes the
+/// cursor above has already rewritten. Over multibyte text that ran into
+/// the middle of a character.
+#[test]
+fn replace_dot_repeat_over_adjacent_cursors() {
+    for (text, cursors) in [("日本語日本語", [0, 3]), ("abcdef", [0, 1])] {
+        let mut typed = session_with_cursors(text, &cursors);
+        feed(&mut typed, "Rab<Esc>");
+        let mut repeated = session_with_cursors(text, &cursors);
+        feed(&mut repeated, "Rab<Esc>u.");
+        assert_eq!(repeated.text(), typed.text(), "{text:?}");
+    }
+    let mut session = session_with_cursors("日本語日本語", &[0, 3]);
+    feed(&mut session, "Rab<Esc>u.");
+    assert_eq!(session.text(), "abb日本語");
+}
+
+/// A dot-repeated insert moves every cursor, so a second `.` inserts at
+/// each cursor again.
+#[test]
+fn insert_dot_repeat_moves_every_cursor() {
+    let mut session = session_with_cursors("xyz\nxyz", &[0, 4]);
+    feed(&mut session, "iab<Esc>u..");
+    assert_eq!(session.text(), "aabbxyz\naabbxyz");
+}
+
+/// A dot-repeated o, O or A with Enter replays the typed text on the line
+/// that each cursor opened or moved to, not in the text before the repeat.
+#[test]
+fn insert_dot_repeat_after_opening_a_line() {
+    let mut session = session_with_cursors("ab\ncd\nef\ngh\n", &[0, 6]);
+    feed(&mut session, "ox<Esc>.");
+    assert_eq!(session.text(), "ab\nx\nx\ncd\nef\nx\nx\ngh\n");
+    let heads: Vec<usize> = session.cursor_positions().iter().map(|p| p.2).collect();
+    assert_eq!(heads, [5, 15]);
+
+    let mut session = session_with_cursors("ab\ncd\n", &[0, 3]);
+    feed(&mut session, "Ox<Esc>.");
+    assert_eq!(session.text(), "x\nx\nab\nx\nx\ncd\n");
+
+    let mut session = session_with_cursors("ab\ncd\nef\ngh\n", &[0, 6]);
+    feed(&mut session, "Ax<CR>y<Esc>.");
+    assert_eq!(session.text(), "abx\nyx\ny\ncd\nefx\nyx\ny\ngh\n");
+
+    let mut session = session_with_cursors("ab\ncd\nef\ngh\n", &[6, 0]);
+    feed(&mut session, "ox<Esc>.");
+    assert_eq!(session.text(), "ab\nx\nx\ncd\nef\nx\nx\ngh\n");
+}

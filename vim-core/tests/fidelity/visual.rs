@@ -337,6 +337,9 @@ neovim_test!(visual, nf_gv_swap, "hello\nworld", "vl<Esc>jvlgv");
 // Ctrl-V $ j — block visual extends to EOL on each line
 neovim_test!(visual, nf_block_dollar_j, "abc\nde\nfghij", "<C-v>$j");
 
+// A counted } that runs past the last line fails and leaves the selection.
+neovim_test!(visual, visual_para_forward_count_past_end, "aa\nbb\n\ncc", "vj3}");
+
 // A linewise selection that ends on the empty last line of a text ending
 // in '\n' takes that line in; one that ends on the line above keeps it.
 neovim_test!(visual, visual_line_to_empty_last_line_delete, "a\nb\nc\n", cursor(1, 0), "Vjjd");

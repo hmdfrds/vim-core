@@ -27,7 +27,7 @@ use crate::VimString;
 /// Self-documenting enum replacing `Option<Option<char>>`.
 /// The replace stack tracks which characters were overwritten and
 /// what should be restored when backspace is pressed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ReplaceRestoreAction {
     /// Stack empty — cursor is at the entry point where replace mode
@@ -46,9 +46,12 @@ pub enum ReplaceRestoreAction {
     JoinLine {
         /// Byte offset of the end of the previous line (where the `\n` is).
         prev_line_end: usize,
-        /// Byte length of the newline + any leading whitespace on the current
-        /// line (the total bytes to delete to join the lines).
+        /// Byte length of the newline + the indent the line break put on the
+        /// current line (the total bytes to delete to join the lines).
         delete_len: usize,
+        /// The blanks after the cursor that the line break deleted, which go
+        /// back at the join.
+        blanks: crate::VimString,
     },
 }
 
@@ -186,6 +189,10 @@ pub struct InsertContext<'text> {
     /// indent with tabs under `noexpandtab`.
     pub expandtab: bool,
 
+    /// 'smarttab': a Backspace in leading white space deletes back to the
+    /// previous 'shiftwidth' column. Off, it deletes one character.
+    pub smarttab: bool,
+
     /// Auto-pair configuration. `None` means auto-pairing is disabled.
     pub auto_pairs: Option<&'text AutoPairs>,
 
@@ -213,6 +220,7 @@ impl<'text> InsertContext<'text> {
             shift_width: 4,
             tabstop: 4,
             expandtab: true,
+            smarttab: true,
             auto_pairs: None,
             word_chars: &DEFAULT_INSERT_WORD_CHARS,
             word_erase_style: WordEraseStyle::Vi,
@@ -248,6 +256,14 @@ impl<'text> InsertContext<'text> {
     #[must_use]
     pub const fn with_tabstop(mut self, tabstop: usize) -> Self {
         self.tabstop = tabstop;
+        self
+    }
+
+    /// Set 'smarttab' (see [`Self::smarttab`]).
+    #[inline]
+    #[must_use]
+    pub const fn with_smarttab(mut self, smarttab: bool) -> Self {
+        self.smarttab = smarttab;
         self
     }
 
@@ -311,6 +327,9 @@ pub struct InsertExitParams<'text> {
     pub format: Option<&'text crate::commands::insert::wrap::FormatPolicy<'text>>,
     /// Insert start of the session, for the `l`, `v` and `b` flags.
     pub insert_start: Option<crate::state::InsertStart>,
+    /// Vim's `did_ai`: the line got an autoindent with nothing but
+    /// backspaces after it, which `<Esc>` takes away.
+    pub did_ai: bool,
 }
 
 /// Context for insert mode exit computations.

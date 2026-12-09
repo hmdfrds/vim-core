@@ -794,6 +794,21 @@ pub fn dispatch_motion_with_effects(
             CommandResult::effects_only(effects)
         }
         MotionResult::Error => {
+            // nv_findpar() asks for a new curswant before it searches, so
+            // one that fails still sets it from the cursor.
+            if matches!(
+                ctx.motion,
+                Motion::ParagraphForward | Motion::ParagraphBackward
+            ) {
+                let column = crate::commands::helpers::curswant_of(
+                    ctx.motion_ctx.text,
+                    ctx.cursor_offset.get(),
+                    ctx.motion_ctx.options.tabstop(),
+                );
+                effects.push(crate::effects::Effect::SetStickyColumn {
+                    column: Some(crate::primitives::VirtualColumn::new(column)),
+                });
+            }
             // Emit specific error messages for search motions.
             // In Vim, failed motions produce error messages that are visible
             // to the user and abort macro replay.

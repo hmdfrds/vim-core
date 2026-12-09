@@ -209,7 +209,8 @@ pub(crate) fn process_effects_with_text(
             EffectDisposition::Keep => true,
             EffectDisposition::Consume => false,
             EffectDisposition::InterceptRepeatSetMode => {
-                repeat_intercept_count = Some(1);
+                // R sets its mode after BeginInsert, whose count stays.
+                repeat_intercept_count.get_or_insert(1);
                 ended_repeat = true;
                 false
             }
@@ -494,7 +495,10 @@ fn process_one_effect(
 ) -> EffectDisposition {
     match effect {
         // ── Dot-repeat interception ──────────────────────────────────────
-        Effect::SetMode { mode, .. } if is_repeating && *mode == Mode::Insert => {
+        Effect::SetMode { mode, .. }
+            if is_repeating
+                && matches!(mode, Mode::Insert | Mode::Replace | Mode::VirtualReplace) =>
+        {
             EffectDisposition::InterceptRepeatSetMode
         }
         Effect::BeginInsert { count, .. } if is_repeating => {
@@ -2080,7 +2084,14 @@ fn sync_begin_insert(state: &mut VimState, effect: &Effect) {
     }
     let insert_count = std::num::NonZeroU32::new(*count).unwrap_or(std::num::NonZeroU32::MIN);
     let mut insert_state = InsertState::with_count(*entry_type, insert_count);
-    insert_state.set_auto_indent_len(*auto_indent_len);
+    // A linewise change that kept the indent sets Vim's did_ai (ops.c
+    // op_change()), which what is typed then clears. The length is for o
+    // and O only.
+    if *entry_type == InsertEntryType::ChangeOperator {
+        insert_state.set_did_ai(*auto_indent_len > 0);
+    } else {
+        insert_state.set_auto_indent_len(*auto_indent_len);
+    }
     insert_state.set_entry_offset(*entry_offset);
     state.start_insert(insert_state);
 }

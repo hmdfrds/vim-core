@@ -497,7 +497,11 @@ neovim_test!(motions, para_backward_no_blank, "line1\nline2\nline3", cursor(2, 0
 neovim_test!(motions, para_backward_multiple, "l1\n\nl2\n\nl3", cursor(4, 0), "2{");
 neovim_test!(motions, para_backward_at_start, "l1\n\nl2", "{");
 neovim_test!(motions, para_backward_only_blanks, "\n\n\n", cursor(2, 0), "{");
+// With a count, { and } fail without moving when they reach the buffer
+// edge before the last paragraph (findpar() returns FALSE).
+neovim_test!(motions, para_forward_count_past_end, "l1\n\nl2 x", cursor(2, 1), "2}");
 neovim_test!(motions, para_forward_count_reaches_end, "l1\n\nl2\nl3", "2}");
+neovim_test!(motions, para_backward_count_past_start, "l1\nl2\n\nl3", cursor(1, 1), "2{");
 neovim_test!(motions, para_backward_count_reaches_start, "l1\n\nl2\nl3", cursor(3, 1), "2{");
 // A line of blanks is part of the paragraph; only an empty line, a form
 // feed or an nroff macro stops { and }.

@@ -14,7 +14,7 @@
 //! **ALLOWED imports**: `crate::state`, `crate::dispatch`
 //! **FORBIDDEN imports**: `super::VimEngine`, `super::Response` (avoids circular deps)
 
-use crate::commands::insert::autoindent::compute_newline_insert_with_ai;
+use crate::commands::insert::autoindent::newline_insert;
 use crate::commands::textobjects::helpers::prev_char_boundary;
 use crate::dispatch::{compute_tab_spaces, InsertPrecomputed, ReplaceRestoreAction};
 use crate::grammar::{Command, InsertKind};
@@ -91,14 +91,19 @@ pub(super) fn precompute_insert(
                         cursor_advance: cursor + insert_len,
                     }
                 } else {
-                // Check did_ai: autoindent was applied if auto_indent_len > 0.
-                // This drives Neovim's trunc_line behavior (strip autoindent-only
-                // whitespace on the old line when pressing Enter).
+                // Vim's did_ai, or the autoindent of o and O: Enter strips
+                // a line that holds only that indent (change.c trunc_line).
                 let did_ai = state
                     .insert_state()
-                    .is_some_and(|is| is.auto_indent_len() > 0);
-                let mut nl = compute_newline_insert_with_ai(
-                    text, cursor, tabstop, autoindent, indent_provider, did_ai,
+                    .is_some_and(|is| is.auto_indent_len() > 0 || is.did_ai());
+                let mut nl = newline_insert(
+                    text,
+                    cursor,
+                    tabstop,
+                    options.expandtab(),
+                    autoindent,
+                    indent_provider,
+                    did_ai,
                 );
                 // Smartindent: add extra shiftwidth when line before cursor ends with `{`
                 if options.smartindent()
@@ -183,17 +188,24 @@ pub(super) fn precompute_insert(
                             }
                         } else {
                             // The \n is at line_start - 1. Delete from there
-                            // through any autoindent whitespace on the current line.
+                            // through the indent the line break put on the
+                            // current line; blanks that were there before it
+                            // stay, as do_join() without inserting a space
+                            // keeps them.
                             let newline_pos = line_start - 1;
-                            // Count leading whitespace on current line (autoindent)
                             let current_line_content = &text[line_start..];
-                            let indent_len = current_line_content.len()
+                            let leading = current_line_content.len()
                                 - current_line_content.trim_start_matches([' ', '\t']).len();
+                            let indent_len = is
+                                .newline_indent_lens()
+                                .last()
+                                .map_or(leading, |&len| len.min(leading));
                             let delete_len = 1 + indent_len; // \n + indent
                             InsertPrecomputed::ReplaceBackspace {
                                 action: ReplaceRestoreAction::JoinLine {
                                     prev_line_end: newline_pos,
                                     delete_len,
+                                    blanks: is.line_break_blanks(),
                                 },
                                 prev_pos: newline_pos,
                             }
@@ -379,6 +391,23 @@ pub(super) fn precompute_insert(
     }
 }
 
+/// The blanks after `cursor` that a line break deletes, which in Replace
+/// mode go on the replace stack below its `LineBoundary`.
+pub(super) fn line_break_deleted_blanks<'t>(
+    text: &'t str,
+    cursor: usize,
+    precomputed: &InsertPrecomputed,
+) -> &'t str {
+    match precomputed {
+        InsertPrecomputed::Newline {
+            trailing_strip_len, ..
+        } => text
+            .get(cursor..cursor + trailing_strip_len)
+            .unwrap_or_default(),
+        _ => "",
+    }
+}
+
 /// Find the character at the same column on an adjacent line.
 ///
 /// `below == true` means line below (Ctrl-E), `false` means above (Ctrl-Y).
@@ -426,15 +455,90 @@ fn copy_char_from_adjacent(text: &str, cursor: usize, below: bool) -> InsertPrec
 // State mutations (write access to VimState only)
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// The mutations of the per-cursor part of the insert state (see
+/// [`crate::state::InsertState::swap_cursor`]): the Replace stack and the
+/// autoindent length. With several cursors this runs for each cursor, with
+/// that cursor's state swapped in. `nothing_typed` says whether the session
+/// had typed nothing before `command`.
+pub(super) fn apply_cursor_mutations(
+    insert_state: &mut crate::state::InsertState,
+    command: &Command,
+    precomputed: &InsertPrecomputed,
+    mode: crate::mode::InsertMode,
+    nothing_typed: bool,
+    deleted_blanks: &str,
+) {
+    let is_replace_mode = mode != crate::mode::InsertMode::Insert;
+    // Vim's did_ai: whatever is typed after the autoindent, other than a
+    // backspace, makes the indent stay on <Esc> (edit.c insertchar()).
+    if !matches!(command, Command::Insert(InsertKind::Backspace)) {
+        insert_state.set_did_ai(false);
+    }
+    // open_line() sets did_ai when it gives the new line an indent.
+    if let (
+        Command::Insert(InsertKind::Char { .. }),
+        InsertPrecomputed::Newline { insert_text, .. },
+    ) = (command, precomputed)
+    {
+        insert_state.set_did_ai(insert_text.len() > 1);
+    }
+    match (command, precomputed) {
+        (
+            Command::Insert(InsertKind::Char { .. }),
+            InsertPrecomputed::ReplaceChar { original_char, .. },
+        ) => insert_state.push_replaced(*original_char),
+        (
+            Command::Insert(InsertKind::Char { .. }),
+            InsertPrecomputed::ReplaceTab {
+                spaces,
+                original_char,
+                ..
+            },
+        ) => insert_state.push_replaced_tab(
+            *original_char,
+            *spaces,
+            mode == crate::mode::InsertMode::VirtualReplace,
+        ),
+        // In Replace mode, Enter inserts a newline (doesn't overwrite).
+        // Push LineBoundary sentinel so backspace can join the line back.
+        (Command::Insert(InsertKind::Char { .. }), InsertPrecomputed::Newline { .. })
+            if is_replace_mode =>
+        {
+            insert_state.push_line_break(if mode == crate::mode::InsertMode::VirtualReplace {
+                ""
+            } else {
+                deleted_blanks
+            });
+        }
+        (
+            Command::Insert(InsertKind::Backspace),
+            InsertPrecomputed::ReplaceBackspace {
+                action: ReplaceRestoreAction::JoinLine { .. },
+                ..
+            },
+        ) => insert_state.pop_line_break(),
+        (Command::Insert(InsertKind::Backspace), InsertPrecomputed::ReplaceBackspace { .. }) => {
+            insert_state.pop_replaced();
+        }
+        (Command::Insert(InsertKind::Backspace), _)
+            if nothing_typed && insert_state.auto_indent_len() > 0 =>
+        {
+            insert_state.set_auto_indent_len(insert_state.auto_indent_len() - 1);
+        }
+        _ => {}
+    }
+}
+
 /// Apply insert-mode state mutations using pre-computed data.
 ///
-/// This is the ONLY place accumulated text tracking and replace stack
-/// management happen. Uses the same `InsertPrecomputed` data that
+/// This is the ONLY place accumulated text tracking happens; the per-cursor
+/// part is [`apply_cursor_mutations`]. Uses the same `InsertPrecomputed` data that
 /// `dispatch_insert` will use for effect construction — zero duplication.
 pub(super) fn apply_insert_mutations(
     state: &mut crate::state::VimState,
     command: &Command,
     precomputed: &InsertPrecomputed,
+    deleted_blanks: &str,
 ) {
     // Host-injected text: take staged text before borrowing insert_state,
     // since take_pending_host_insert needs &mut state.
@@ -446,14 +550,24 @@ pub(super) fn apply_insert_mutations(
         return;
     }
 
-    let is_replace_mode = matches!(
-        state.mode(),
-        crate::primitives::Mode::Replace | crate::primitives::Mode::VirtualReplace
-    );
+    let mode = match state.mode() {
+        crate::primitives::Mode::Replace => crate::mode::InsertMode::Replace,
+        crate::primitives::Mode::VirtualReplace => crate::mode::InsertMode::VirtualReplace,
+        _ => crate::mode::InsertMode::Insert,
+    };
 
     let Some(insert_state) = state.insert_state_mut() else {
         return;
     };
+    let nothing_typed = insert_state.accumulated_text().is_empty();
+    apply_cursor_mutations(
+        insert_state,
+        command,
+        precomputed,
+        mode,
+        nothing_typed,
+        deleted_blanks,
+    );
 
     match (command, precomputed) {
         // Normal character — goes through Neovim's insertchar() batching.
@@ -488,11 +602,6 @@ pub(super) fn apply_insert_mutations(
             for c in insert_text.chars() {
                 insert_state.push_char(c);
             }
-            // In Replace mode, Enter inserts a newline (doesn't overwrite).
-            // Push LineBoundary sentinel so backspace can join the line back.
-            if is_replace_mode {
-                insert_state.push_replaced(crate::primitives::ReplacedChar::LineBoundary);
-            }
             // Clear ^^D saved indent after the newline consumes it.
             // The precompute phase already used the saved indent (if any)
             // to build insert_text, so clearing it here is all that remains.
@@ -509,27 +618,18 @@ pub(super) fn apply_insert_mutations(
             let pos = insert_state.accumulated_text().len().saturating_sub(1);
             insert_state.set_mark_dot_override(pos);
         }
-        // Replace mode char — track typed char + replaced original
-        (
-            Command::Insert(InsertKind::Char { char }),
-            InsertPrecomputed::ReplaceChar { original_char, .. },
-        ) => {
+        // Replace mode char: track the typed char
+        (Command::Insert(InsertKind::Char { char }), InsertPrecomputed::ReplaceChar { .. }) => {
             insert_state.push_char(*char);
-            insert_state.push_replaced(*original_char); // ReplacedChar: Copy
         }
-        // Replace mode tab — track expanded spaces + replaced original
+        // Replace mode tab: track the expanded spaces
         (
             Command::Insert(InsertKind::Char { .. }),
-            InsertPrecomputed::ReplaceTab {
-                spaces,
-                original_char,
-                ..
-            },
+            InsertPrecomputed::ReplaceTab { spaces, .. },
         ) => {
             for _ in 0..*spaces {
                 insert_state.push_char(' ');
             }
-            insert_state.push_replaced(*original_char);
         }
         // Replace mode backspace — undo tracking
         (
@@ -539,8 +639,6 @@ pub(super) fn apply_insert_mutations(
             match action {
                 ReplaceRestoreAction::JoinLine { .. } => {
                     // LineBoundary: undo the newline + indent from accumulated text.
-                    // Pop the LineBoundary from the replace stack.
-                    insert_state.pop_replaced();
                     // Pop the newline_indent_lens entry to get the indent byte count.
                     let indent_len = insert_state.pop_newline_indent_len().unwrap_or(0);
                     // Pop indent chars + newline from accumulated text.
@@ -551,7 +649,6 @@ pub(super) fn apply_insert_mutations(
                 }
                 _ => {
                     insert_state.pop_char();
-                    insert_state.pop_replaced();
                 }
             }
             // Backspace in replace mode: del_char → changed_bytes(lnum, col).
@@ -562,9 +659,7 @@ pub(super) fn apply_insert_mutations(
         // Normal backspace — del_char → changed_bytes(lnum, col)
         // where col = position of deleted character = current length after pop.
         (Command::Insert(InsertKind::Backspace), _) => {
-            if insert_state.pop_char().is_none() && insert_state.auto_indent_len() > 0 {
-                insert_state.set_auto_indent_len(insert_state.auto_indent_len() - 1);
-            }
+            insert_state.pop_char();
             let pos = insert_state.accumulated_text().len();
             insert_state.set_mark_dot_override(pos);
         }

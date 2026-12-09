@@ -78,7 +78,9 @@ fn smartindent_opening_brace_indents() {
 fn smartindent_newline_after_brace_adds_indent() {
     let mut session = smartindent_session("if (true) {");
     session.set_cursor_offset(11);
-    feed(&mut session, "a<CR><Esc>");
+    // Something typed on the new line keeps the indent: <Esc> right after
+    // the line break takes it away, as in Vim.
+    feed(&mut session, "a<CR>x<Esc>");
     let result = text(&session);
     let lines: Vec<&str> = result.lines().collect();
     assert!(

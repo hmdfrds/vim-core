@@ -70,6 +70,22 @@ fn backspace_in_tab_indent_uses_engine_tabstop() {
     assert_eq!(session.text(), "");
 }
 
+#[test]
+fn backspace_with_nosmarttab_deletes_one_blank() {
+    // With ':set nosmarttab' a Backspace in leading white space deletes one
+    // character, as in Vim by default, instead of one shiftwidth.
+    let mut session = HostSession::new("        x");
+    let mut opts = crate::primitives::VimOptions::default();
+    opts.set_shiftwidth(4);
+    session.set_options(opts);
+    process_keys(&mut session, ":set nosta<CR>");
+    assert!(!session.options().smarttab());
+    process_keys(&mut session, "I<BS><Esc>");
+    assert_eq!(session.text(), "       x");
+    process_keys(&mut session, ":set smarttab<CR>I<BS><Esc>");
+    assert_eq!(session.text(), "    x");
+}
+
 fn indent_session(text: &str, expandtab: bool, tabstop: usize, shiftwidth: usize) -> HostSession {
     let mut session = HostSession::new(text);
     let mut opts = crate::primitives::VimOptions::default();

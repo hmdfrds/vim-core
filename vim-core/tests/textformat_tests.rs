@@ -766,3 +766,59 @@ proptest! {
         prop_assert_eq!(non_blank(after), non_blank(&plain[..cursor + typed.len()]));
     }
 }
+#[test]
+fn replace_dot_repeat_overwrites_one_character_per_character() {
+    // Each retyped character overwrites one character, however many bytes
+    // it takes.
+    let mut s = session("ab日本語\nab日本語", 0, "tq");
+    feed(&mut s, "Rx y z w<Esc>j0.");
+    assert_eq!(s.text(), "x y z w\nx y z w");
+    assert_eq!(position_of(s.text(), s.cursor_offset()), [1, 6]);
+
+    let mut s = session("aé日b\naé日b", 8, "tq");
+    feed(&mut s, "Rxx yy zz ww<Esc>j0.");
+    assert_eq!(s.text(), "xx yy zz\nww\nxx yy zz\nww");
+    assert_eq!(position_of(s.text(), s.cursor_offset()), [3, 1]);
+}
+
+#[test]
+fn replace_dot_repeat_keeps_overwriting_after_enter() {
+    let mut s = session("wxyz\nwxyz", 0, "tq");
+    feed(&mut s, "Rab<CR>cd<Esc>j0.");
+    assert_eq!(s.text(), "ab\ncd\nab\ncd");
+    assert_eq!(position_of(s.text(), s.cursor_offset()), [3, 1]);
+}
+
+#[test]
+fn replace_dot_repeat_does_not_overwrite_with_the_autoindent() {
+    // The indent after a typed Enter is inserted, while a blank typed after
+    // it overwrites.
+    for (keys, line) in [
+        ("5|Rx<CR>y<Esc>j5|.", "    ycdefghijkl"),
+        ("5|Rx<CR> y<Esc>j5|.", "     ydefghijkl"),
+    ] {
+        let mut s = session("    abcdefghijkl\n    abcdefghijkl", 0, "tq");
+        s.options_mut().set_autoindent(true);
+        feed(&mut s, keys);
+        let expected = format!("    x\n{line}\n    x\n{line}");
+        assert_eq!(s.text(), expected, "{keys}");
+    }
+
+    // The same with the indent from the host, as godot-vim gives it.
+    let mut s = session("    abcdefghijkl\n    abcdefghijkl", 0, "tq");
+    s.set_indent_hint("    ");
+    feed(&mut s, "5|Rx<CR>y<Esc>j5|.");
+    assert_eq!(s.text(), "    x\n    ycdefghijkl\n    x\n    ycdefghijkl");
+    assert_eq!(position_of(s.text(), s.cursor_offset()), [3, 4]);
+}
+
+#[test]
+fn replace_dot_repeat_overwrites_one_character_per_tab() {
+    // Under expandtab a Tab overwrites one character, and the spaces it
+    // adds after the first are inserted, as in Vim's ins_tab().
+    let mut s = session("abcdefghijkl\nabcdefghijkl", 0, "tq");
+    s.options_mut().set_expandtab(true);
+    s.options_mut().set_shiftwidth(4);
+    feed(&mut s, "Ra<Tab>b<Esc>j0.");
+    assert_eq!(s.text(), "a       bdefghijkl\na       bdefghijkl");
+}

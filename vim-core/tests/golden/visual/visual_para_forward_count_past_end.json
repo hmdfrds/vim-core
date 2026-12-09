@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "nvim_version": "0.12.2",
+  "generated_at": "1791165728",
+  "input": {
+    "text": "aa\nbb\n\ncc",
+    "cursor": [
+      0,
+      0
+    ],
+    "mode": "Normal",
+    "keys": "vj3}"
+  },
+  "expected": {
+    "text": "aa\nbb\n\ncc",
+    "cursor_offset": 3,
+    "cursor_line": 1,
+    "cursor_col": 0,
+    "mode": "Visual",
+    "visual_type": "Char",
+    "selection_anchor": 0,
+    "registers": {},
+    "marks": {
+      ".": 3
+    },
+    "window": {
+      "topline": 1,
+      "botline": 4,
+      "height": 22,
+      "width": 80
+    },
+    "curswant": 0,
+    "changelist": [
+      3
+    ],
+    "changelist_idx": 1
+  }
+}

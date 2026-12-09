@@ -58,7 +58,8 @@ pub use command_intent::{capture_intent, CommandIntent};
 pub use command_line::{CommandLinePrompt, CommandLineState, CompletionCandidate};
 
 // === Insert ===
-pub use insert::{BlockInsertContext, CursorInsertStart, InsertStart, InsertState};
+pub(crate) use insert::CursorInsert;
+pub use insert::{BlockInsertContext, InsertStart, InsertState};
 pub use insert_record::{InsertRecord, InsertStroke, SelectionEnd};
 
 // === Jump List ===
