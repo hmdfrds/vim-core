@@ -95,8 +95,8 @@ fn insert_argument_wait_ends_with_insert_mode() {
     ] {
         let session = run(
             "abc def\nghi\n",
-            "inoremap <F3> <Cmd>normal! v<CR>",
-            &format!("a{wait}<F3>x"),
+            &format!("inoremap <F3> {wait}<Cmd>normal! v<CR>"),
+            "a<F3>x",
         );
         assert!(session.text().len() <= "abc def\nghi\n".len(), "{wait}");
     }

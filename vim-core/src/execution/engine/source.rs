@@ -1804,7 +1804,8 @@ mod tests {
         let _ = session.source_config("nnoremap <Leader>d dd\n");
         type_keys(&mut session, "A teh <Esc>,d");
         assert_eq!(session.text(), "x teh ");
-        type_keys(&mut session, "\\d");
+        // `,d` left `d` waiting for a motion, where Normal mappings do not apply.
+        type_keys(&mut session, "<Esc>\\d");
         assert_eq!(session.text(), "");
     }
 

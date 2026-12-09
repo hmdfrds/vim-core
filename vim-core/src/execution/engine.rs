@@ -34,6 +34,7 @@ mod host_typing_step;
 mod insert;
 mod insert_redo;
 mod key_claim;
+mod key_lookup;
 mod macro_replay;
 mod mapping;
 mod mapping_reach;
@@ -705,7 +706,7 @@ impl VimEngine {
         // a macro or `:normal` runs in Vim, so live and replay agree.
         // Skipped during fork/shadow execution (no host delegation inside fork).
         if !self.fork_active && is_typed_key {
-            if let Some(mm) = crate::keymap::MappingMode::from_mode(mode) {
+            if let Some(mm) = self.next_key_mapping_mode(key) {
                 if self.handler_map.is_host_handled(key, mm) {
                     return Response::ignored();
                 }
@@ -809,17 +810,8 @@ impl VimEngine {
         let mut current_key = key;
         let mut current_tags = drained_tags;
         let mut current_flags = drained_flags.unwrap_or_else(TypeaheadFlags::user_typed);
-        if self.parser.state().expects_literal_char() {
-            current_flags |= TypeaheadFlags::NOREMAP;
-        }
-        // Suppress mapping for `0` when the grammar parser is accumulating a
-        // count.  A common user mapping is `nmap 0 ^`.  Without this guard,
-        // typing `10j` would expand `0` to `^` instead of treating it as part
-        // of the count "10".  At the *start* of input (no count yet), `0` is
-        // the column-zero motion and mapping expansion is intentional.
-        if matches!(key.key(), crate::keymap::Key::Char('0'))
-            && self.parser.state().is_accumulating_count()
-        {
+        let lookup_mode = self.next_key_lookup(key);
+        if lookup_mode.is_none() {
             current_flags |= TypeaheadFlags::NOREMAP;
         }
         // During bracketed paste: suppress all mapping expansion.
@@ -834,7 +826,7 @@ impl VimEngine {
                 current_flags,
                 std::mem::take(&mut current_tags),
                 &self.keymap,
-                mode,
+                lookup_mode.unwrap_or(mode),
             ) {
                 ResolveResult::Dispatch(k, flags) => {
                     resolved_key = k;

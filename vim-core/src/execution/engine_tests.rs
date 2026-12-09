@@ -4926,7 +4926,7 @@ fn action_cancels_pending_operator() {
 
     let action_key = engine.keymap_mut().register_action("TestAction");
     engine.keymap_mut().map(
-        MappingMode::Normal,
+        MappingMode::Operator,
         &[KeyEvent::char('=')],
         key_sequence(&[action_key]),
         MappingKind::NonRecursive,

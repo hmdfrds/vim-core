@@ -87,10 +87,12 @@ fn escape_after_ctrl_r_stays_in_replace() {
     assert_eq!(session.mode(), Mode::Replace);
 }
 
+/// edit.c `ins_reg()`: the register name is read without mapping, so a
+/// mapped key after `<C-r>` is an invalid register name, not its rhs.
 #[test]
-fn mapped_escape_after_ctrl_r_stays_in_insert() {
+fn mapped_key_after_ctrl_r_is_a_register_name() {
     let session = run("abc\n", "inoremap <F2> <Esc>I", "a<C-r><F2>");
-    assert_insert(&session, "aIbc\n", 2);
+    assert_insert(&session, "abc\n", 1);
 }
 
 struct XorShift(u64);
