@@ -1,0 +1,924 @@
+//! Replays typed by a host that types with its own rules (`HostTyping`):
+//! `.`, counts, macros and mapped Insert keys hand the keys the host types
+//! live to `VimHost::type_key`.
+
+use std::collections::HashMap;
+
+use vim_core::document::{
+    Document, HomeProvider, IndentProvider, IndentResult, Providers, RuleText,
+};
+use vim_core::effects::Effect;
+use vim_core::execution::{
+    parse_keys_from_string, ConfigText, ExternalEdit, ExternalEditKind, HostCapability,
+    HostCapabilitySet, HostRequest, HostTypeOutcome, HostTypeRequest, InputContext, MacroOutput,
+    RequestDisposition, TrustAll, VimEngine, VimHost, VimSession,
+};
+use vim_core::keymap::{Key, KeyEvent, Modifiers};
+use vim_core::primitives::{LineNumber, Mode, NodeId, Offset, Position, Range};
+use vim_core::state::{InsertStroke, SelectionEnd};
+
+/// How the model host answers a request.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Type,
+    Unsupported,
+    /// Type until this many requests were answered, then reject.
+    RejectAfter(usize),
+}
+
+/// The indent rules of a code editor: Enter between `(` and `)` puts the
+/// closer on a line of its own; after a `:` outside a comment it indents
+/// one level more; otherwise it copies the indent.
+struct EditorIndent;
+
+fn line_bounds(text: &str, at: usize) -> (usize, usize) {
+    let start = text
+        .get(..at)
+        .and_then(|s| s.rfind('\n'))
+        .map_or(0, |i| i + 1);
+    let end = text
+        .get(at..)
+        .and_then(|s| s.find('\n'))
+        .map_or(text.len(), |i| at + i);
+    (start, end)
+}
+
+fn indent_of(line: &str) -> &str {
+    let n = line.len() - line.trim_start_matches(['\t', ' ']).len();
+    line.get(..n).unwrap_or("")
+}
+
+impl IndentProvider for EditorIndent {
+    fn indent_for_new_line(&self, _line: LineNumber) -> IndentResult {
+        IndentResult::Simple {
+            indent: "".into(),
+            append: None,
+        }
+    }
+
+    fn split_line(&self, at: RuleText<'_>) -> Option<IndentResult> {
+        let (start, _) = line_bounds(at.text, at.cursor);
+        let before = at.text.get(start..at.cursor).unwrap_or("");
+        let after = at.text.get(at.cursor..).unwrap_or("");
+        let base = indent_of(before);
+        let comment = before.contains('#');
+        let opens = !comment && (before.ends_with(':') || before.ends_with('('));
+        let indent = if opens {
+            format!("{base}\t")
+        } else {
+            base.to_owned()
+        };
+        Some(if before.ends_with('(') && after.starts_with(')') {
+            IndentResult::IndentOutdent {
+                indent: indent.as_str().into(),
+                append: None,
+                closing_indent: base.into(),
+            }
+        } else {
+            IndentResult::Simple {
+                indent: indent.as_str().into(),
+                append: None,
+            }
+        })
+    }
+
+    fn indent_for_line_above(&self, at: RuleText<'_>) -> Option<IndentResult> {
+        let (start, end) = line_bounds(at.text, at.cursor);
+        let line = at.text.get(start..end).unwrap_or("");
+        Some(IndentResult::Simple {
+            indent: format!("{}  ", indent_of(line)).as_str().into(),
+            append: None,
+        })
+    }
+}
+
+/// Smart Home: the first non-blank, or column 0 when the caret is there.
+struct SmartHome;
+
+impl HomeProvider for SmartHome {
+    fn home(&self, at: RuleText<'_>) -> Option<usize> {
+        let (start, end) = line_bounds(at.text, at.cursor);
+        let first = start + indent_of(at.text.get(start..end).unwrap_or("")).len();
+        Some(if at.cursor == first { start } else { first })
+    }
+}
+
+struct Editor {
+    text: String,
+    cursor: usize,
+    caps: HostCapabilitySet,
+    answer: Answer,
+    requests: Vec<HostTypeRequest>,
+    warnings: Vec<String>,
+    indent: EditorIndent,
+    home: SmartHome,
+    providers: bool,
+    /// The text before each undo node, and before the group open now.
+    undo_before: HashMap<NodeId, String>,
+    open_group: Option<String>,
+}
+
+const CLOSERS: [(char, char); 4] = [('(', ')'), ('[', ']'), ('{', '}'), ('"', '"')];
+
+impl Editor {
+    fn in_comment(&self) -> bool {
+        let (start, _) = line_bounds(&self.text, self.cursor);
+        self.text
+            .get(start..self.cursor)
+            .is_some_and(|s| s.contains('#'))
+    }
+
+    fn replace(&mut self, from: usize, to: usize, with: &str, caret: usize) -> ExternalEdit {
+        self.text.replace_range(from..to, with);
+        self.cursor = caret;
+        ExternalEdit::new(
+            Range::new(Offset::new(from), Offset::new(to)),
+            with,
+            Offset::new(caret),
+            ExternalEditKind::Typed,
+        )
+    }
+
+    /// The editor's typing rules for one key.
+    fn type_one(&mut self, key: KeyEvent) -> ExternalEdit {
+        let at = self.cursor;
+        let next = self.text.get(at..).and_then(|s| s.chars().next());
+        let prev = self.text.get(..at).and_then(|s| s.chars().next_back());
+        match key.key() {
+            Key::Char(c) => {
+                if CLOSERS.iter().any(|&(_, cl)| cl == c) && next == Some(c) {
+                    return self.replace(at, at, "", at + c.len_utf8());
+                }
+                let closer = CLOSERS.iter().find(|&&(op, _)| op == c).map(|&(_, cl)| cl);
+                match closer.filter(|_| !self.in_comment()) {
+                    Some(cl) => self.replace(at, at, &format!("{c}{cl}"), at + c.len_utf8()),
+                    None => self.replace(at, at, &c.to_string(), at + c.len_utf8()),
+                }
+            }
+            Key::Backspace => {
+                let Some(p) = prev else {
+                    return self.replace(at, at, "", at);
+                };
+                let pair = CLOSERS.iter().any(|&(op, cl)| op == p && next == Some(cl));
+                let end = if pair { at + 1 } else { at };
+                self.replace(at - p.len_utf8(), end, "", at - p.len_utf8())
+            }
+            Key::Tab if key.modifiers().contains(Modifiers::SHIFT) => {
+                let (start, _) = line_bounds(&self.text, at);
+                if self.text.get(start..start + 1) == Some("\t") {
+                    self.replace(start, start + 1, "", at - 1)
+                } else {
+                    self.replace(at, at, "", at)
+                }
+            }
+            Key::Tab => self.replace(at, at, "\t", at + 1),
+            _ => unreachable!("the engine asks only for typing keys"),
+        }
+    }
+}
+
+impl Document for Editor {
+    fn text(&self) -> &str {
+        &self.text
+    }
+
+    fn line_count(&self) -> usize {
+        self.text.matches('\n').count() + 1
+    }
+
+    fn offset_to_pos(&self, offset: Offset) -> Option<Position> {
+        let off = offset.get();
+        let prefix = self.text.get(..off)?;
+        let line = prefix.matches('\n').count();
+        let start = prefix.rfind('\n').map_or(0, |p| p + 1);
+        Some(Position::from_raw(line, off - start))
+    }
+
+    fn pos_to_offset(&self, pos: Position) -> Option<Offset> {
+        let mut offset = 0;
+        for _ in 0..pos.line().get() {
+            offset += self.text.get(offset..)?.find('\n')? + 1;
+        }
+        let end = self
+            .text
+            .get(offset..)?
+            .find('\n')
+            .map_or(self.text.len(), |i| offset + i);
+        Some(Offset::new(offset + pos.col().get().min(end - offset)))
+    }
+}
+
+impl VimHost for Editor {
+    fn capabilities(&self) -> HostCapabilitySet {
+        self.caps
+    }
+
+    fn cursor_offset(&self) -> usize {
+        self.cursor
+    }
+
+    fn providers(&self) -> Providers<'_> {
+        if self.providers {
+            Providers::new()
+                .with_indent(&self.indent)
+                .with_home(&self.home)
+        } else {
+            Providers::new()
+        }
+    }
+
+    fn apply_effects(&mut self, effects: &[Effect]) {
+        for effect in effects {
+            match effect {
+                Effect::Insert { offset, text } => self.text.insert_str(offset.get(), text),
+                Effect::Delete { range } => {
+                    self.text.drain(range.start().get()..range.end().get());
+                }
+                Effect::Replace { range, text } => {
+                    self.text
+                        .replace_range(range.start().get()..range.end().get(), text);
+                }
+                Effect::SetCursor { offset } => self.cursor = offset.get().min(self.text.len()),
+                Effect::ShowWarning { text } => self.warnings.push(text.to_string()),
+                Effect::BeginUndoGroup { .. } => {
+                    self.open_group.get_or_insert_with(|| self.text.clone());
+                }
+                Effect::EndUndoGroup { node_id } => {
+                    if let (Some(id), Some(before)) = (node_id, self.open_group.take()) {
+                        self.undo_before.entry(*id).or_insert(before);
+                    }
+                    self.open_group = None;
+                }
+                Effect::Undo { steps, .. } => {
+                    for step in steps {
+                        if let Some(before) = self.undo_before.get(&step.node_id) {
+                            self.text.clone_from(before);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn record_internal_undo_node(&mut self, node_id: NodeId, text_before: &str) {
+        self.undo_before
+            .entry(node_id)
+            .or_insert_with(|| text_before.to_owned());
+    }
+
+    fn handle_request(&mut self, _request: &HostRequest) -> RequestDisposition {
+        RequestDisposition::Deferred
+    }
+
+    fn type_key(&mut self, request: &HostTypeRequest) -> HostTypeOutcome {
+        self.requests.push(request.clone());
+        match self.answer {
+            Answer::Unsupported => return HostTypeOutcome::Unsupported,
+            Answer::RejectAfter(n) if self.requests.len() > n => return HostTypeOutcome::Rejected,
+            _ => {}
+        }
+        match *request {
+            HostTypeRequest::Key(key) => HostTypeOutcome::Typed(self.type_one(key)),
+            HostTypeRequest::Selected { other_end, key } => {
+                let at = self.cursor;
+                let (from, to) = match other_end {
+                    SelectionEnd::Before(n) => (at - n as usize, at),
+                    SelectionEnd::After(n) => (at, at + n as usize),
+                };
+                self.text.replace_range(from..to, "");
+                self.cursor = from;
+                let typed = self.type_one(key);
+                // One edit for both, in the text before the selection went.
+                let inserted = typed.inserted.to_string();
+                HostTypeOutcome::Typed(ExternalEdit::new(
+                    Range::new(Offset::new(from), Offset::new(to)),
+                    inserted.as_str(),
+                    typed.caret_after,
+                    ExternalEditKind::Typed,
+                ))
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+fn model(text: &str, cursor: usize, caps: HostCapabilitySet) -> Editor {
+    Editor {
+        text: text.to_owned(),
+        cursor,
+        caps,
+        answer: Answer::Type,
+        requests: Vec::new(),
+        warnings: Vec::new(),
+        indent: EditorIndent,
+        home: SmartHome,
+        providers: false,
+        undo_before: HashMap::new(),
+        open_group: None,
+    }
+}
+
+fn editor(text: &str, cursor: usize) -> VimSession<Editor> {
+    let mut s = VimSession::with_host(model(
+        text,
+        cursor,
+        HostCapabilitySet::CORE
+            .with(HostCapability::HostTyping)
+            .with(HostCapability::StatusMessages),
+    ));
+    s.engine_mut().set_shadow_text(text);
+    s
+}
+
+fn with_providers(text: &str, cursor: usize) -> VimSession<Editor> {
+    let mut s = editor(text, cursor);
+    s.host_mut().providers = true;
+    s
+}
+
+fn feed(s: &mut VimSession<Editor>, keys: &str) {
+    for key in parse_keys_from_string(keys) {
+        let _ = s.process_key(key);
+    }
+}
+
+fn config(s: &mut VimSession<Editor>, text: &str) {
+    let _ = s
+        .engine_mut()
+        .source_script(ConfigText::new("", text), &mut TrustAll::new());
+}
+
+fn text(s: &VimSession<Editor>) -> &str {
+    &s.host().text
+}
+
+fn requested(s: &VimSession<Editor>) -> Vec<String> {
+    s.host()
+        .requests
+        .iter()
+        .map(|r| match r {
+            HostTypeRequest::Key(k) => k.to_vim_notation().into_owned(),
+            HostTypeRequest::Selected { key, .. } => format!("sel:{}", key.to_vim_notation()),
+            _ => unreachable!(),
+        })
+        .collect()
+}
+
+#[test]
+fn host_typing_implies_native_insert() {
+    let s = editor("", 0);
+    assert!(s.capabilities().has(HostCapability::NativeInsert));
+    assert!(s.engine().host_typing());
+    assert!(!HostCapabilitySet::FULL.has(HostCapability::HostTyping));
+}
+
+/// A key the host gives the engine itself is typed by the engine: only
+/// replays ask.
+#[test]
+fn a_key_given_by_the_host_is_typed_by_the_engine() {
+    let mut s = editor("x\n", 1);
+    feed(&mut s, "i(<Esc>");
+    assert_eq!(text(&s), "x(\n");
+    assert!(requested(&s).is_empty());
+}
+
+/// The macro types `(` through the host, whose rule closes it before `.`.
+#[test]
+fn a_macro_types_through_the_host() {
+    let mut s = editor("\tfoo.bar()\n\tfoo.bar()\n", 0);
+    feed(&mut s, "qqf.i(<Esc>j0q");
+    assert_eq!(text(&s), "\tfoo(.bar()\n\tfoo.bar()\n");
+    feed(&mut s, "@q");
+    assert_eq!(text(&s), "\tfoo(.bar()\n\tfoo().bar()\n");
+    assert_eq!(requested(&s), ["("]);
+}
+
+/// A `(` inside a comment gets no closer from the host on replay either.
+#[test]
+fn a_macro_in_a_comment_follows_the_host() {
+    let mut s = editor("# a\n# a\n", 0);
+    feed(&mut s, "qqA(x<Esc>j0q@q");
+    assert_eq!(text(&s), "# a(x\n# a(x\n");
+    assert_eq!(requested(&s), ["(", "x"]);
+}
+
+/// `.` replays the record through the host, and the record is not
+/// recorded again.
+#[test]
+fn dot_types_through_the_host() {
+    let mut s = editor("x\nx\nx\n", 0);
+    feed(&mut s, "a(<Esc>j0.");
+    assert_eq!(text(&s), "x(\nx()\nx\n");
+    assert_eq!(
+        s.engine().state().last_insert_strokes(),
+        [InsertStroke::Key(KeyEvent::char('('))]
+    );
+    feed(&mut s, "j0.");
+    assert_eq!(text(&s), "x(\nx()\nx()\n");
+    assert_eq!(requested(&s), ["(", "("]);
+}
+
+/// The rounds of a count are typed by the host and recorded once.
+#[test]
+fn a_count_types_its_rounds_through_the_host() {
+    let mut s = editor("\n", 0);
+    feed(&mut s, "3ia<BS>b<Esc>");
+    assert_eq!(text(&s), "bbb\n");
+    assert_eq!(requested(&s), ["a", "<BS>", "b", "a", "<BS>", "b"]);
+    feed(&mut s, "0.");
+    assert_eq!(text(&s), "bbbbbb\n");
+}
+
+/// A mapped Insert key types its right-hand side through the host.
+#[test]
+fn a_mapping_types_through_the_host() {
+    let mut s = editor("x\n", 1);
+    config(&mut s, "inoremap <F2> (<Tab>\n");
+    feed(&mut s, "i<F2>");
+    assert_eq!(text(&s), "x(\t)\n");
+    feed(&mut s, "<Esc>");
+    assert_eq!(text(&s), "x(\t)\n");
+    assert_eq!(requested(&s), ["(", "<Tab>"]);
+}
+
+/// `<S-Tab>` and `<S-BS>` go to the host; `<S-BS>` as `<BS>`.
+#[test]
+fn shift_tab_and_shift_backspace_go_to_the_host() {
+    let mut s = editor("\tab\n", 0);
+    config(&mut s, "inoremap <F2> x<S-BS><S-Tab>\n");
+    feed(&mut s, "A<F2><Esc>");
+    assert_eq!(requested(&s), ["x", "<BS>", "<S-Tab>"]);
+    assert_eq!(text(&s), "ab\n");
+}
+
+/// `Unsupported`: the engine types the key with its own rules.
+#[test]
+fn unsupported_keys_are_typed_by_the_engine() {
+    let mut s = editor("x\nx\n", 0);
+    s.host_mut().answer = Answer::Unsupported;
+    feed(&mut s, "a(y<Esc>j0.");
+    assert_eq!(text(&s), "x(y\nx(y\n");
+    assert_eq!(requested(&s), ["(", "y"]);
+    assert_eq!(s.engine().mode(), Mode::Normal);
+}
+
+/// `Rejected` stops the drain: the text stays as typed so far, the keys
+/// after it are dropped, and the host is told why.
+#[test]
+fn rejected_stops_the_replay() {
+    let mut s = editor("\n\n", 0);
+    feed(&mut s, "qqiab(c<Esc>jq");
+    s.host_mut().answer = Answer::RejectAfter(2);
+    feed(&mut s, "@q");
+    assert_eq!(text(&s), "ab(c\nab\n");
+    assert_eq!(requested(&s), ["a", "b", "("]);
+    assert!(!s.has_pending_keys());
+    assert_eq!(s.host().warnings.len(), 1);
+    assert!(s.host().warnings[0].contains('('));
+}
+
+/// A `.` the host rejects keeps what it typed and still leaves Insert.
+#[test]
+fn rejected_dot_leaves_insert() {
+    let mut s = editor("x\nx\n", 0);
+    feed(&mut s, "aabc<Esc>j0");
+    s.host_mut().answer = Answer::RejectAfter(1);
+    feed(&mut s, ".");
+    assert_eq!(text(&s), "xabc\nxa\n");
+    assert_eq!(s.engine().mode(), Mode::Normal);
+    assert_eq!(s.host().warnings.len(), 1);
+    feed(&mut s, "0.");
+    assert_eq!(s.engine().state().last_insert_strokes().len(), 3);
+}
+
+/// Replace mode types through the engine, live and in replay
+/// (`Rabc<Esc>j.`).
+#[test]
+fn replace_asks_nothing() {
+    let mut s = editor("xxxx\nxxxx\n", 0);
+    feed(&mut s, "Rabc<Esc>j0.");
+    assert_eq!(text(&s), "abcx\nabcx\n");
+    assert!(requested(&s).is_empty());
+}
+
+/// Vim multi-cursor Insert types through the engine.
+#[test]
+fn vim_multi_cursor_asks_nothing() {
+    let mut s = editor("foo bar foo\n", 0);
+    config(&mut s, "inoremap <F2> (\n");
+    feed(&mut s, "gbi<F2><Esc>");
+    assert_eq!(text(&s), "(foo bar (foo\n");
+    assert!(requested(&s).is_empty());
+}
+
+/// `:sethandler <key> i:vim` keeps the key with the engine in replays.
+#[test]
+fn sethandler_vim_keeps_replays_with_the_engine() {
+    let mut s = editor("x\nx\n", 0);
+    config(&mut s, "sethandler <Tab> i:vim\n");
+    feed(&mut s, "a<Tab>y<Esc>j0.");
+    assert_eq!(requested(&s), ["y"]);
+    // The engine types the Tab with its own rules, as live.
+    assert_eq!(text(&s), "x   y\nx   y\n");
+}
+
+/// Vim map.c `check_abbr()`: the abbreviation goes in, then the character
+/// that completed it is typed after it, here by the host.
+#[test]
+fn an_abbreviation_trigger_is_typed_after_the_expansion() {
+    let mut s = editor("\n\n", 0);
+    config(&mut s, "iabbrev teh the\n");
+    feed(&mut s, "i teh(x<Esc>");
+    assert_eq!(text(&s), " the(x)\n\n");
+    assert_eq!(requested(&s), ["("]);
+    feed(&mut s, "j0.");
+    assert_eq!(text(&s), " the(x)\n the(x)\n");
+    // The host's `()` is recorded as the edit it made.
+    assert_eq!(requested(&s), ["(", "<Space>", "t", "e", "h", "x"]);
+}
+
+/// A character past `'textwidth'`: the engine breaks the line, then the
+/// host types the character on the new line.
+#[test]
+fn a_textwidth_character_is_typed_after_the_break() {
+    let mut s = editor("\n", 0);
+    config(&mut s, "set textwidth=10 formatoptions=t\n");
+    feed(&mut s, "iaaaa bbbbb(<Esc>");
+    assert_eq!(text(&s), "aaaa\nbbbbb()\n");
+    assert_eq!(requested(&s), ["("]);
+}
+
+/// A key typed over a selection is replayed by the host over the same
+/// selection.
+#[test]
+fn a_selected_stroke_is_typed_by_the_host() {
+    let mut s = editor("foo bar\nfoo bar\n", 0);
+    feed(&mut s, "i");
+    {
+        let (engine, host) = s.engine_and_host_mut();
+        // The host typed `(` over `foo`, selected from the caret forward.
+        host.text.replace_range(0..3, "(");
+        host.cursor = 1;
+        let _ = engine.reconcile_selected_edit(
+            ExternalEdit::new(
+                Range::new(Offset::new(0), Offset::new(3)),
+                "(",
+                Offset::new(1),
+                ExternalEditKind::Typed,
+            ),
+            KeyEvent::char('('),
+        );
+    }
+    feed(&mut s, "<Esc>j0.");
+    assert_eq!(requested(&s), ["sel:("]);
+    assert_eq!(text(&s), "( bar\n() bar\n");
+}
+
+// ── The host's Enter, `O` and Home ──────────────────────────────────────
+
+/// Enter between `(` and `)` opens three lines, as the host's own Enter.
+#[test]
+fn enter_splits_the_line_with_the_host_rule() {
+    let mut s = with_providers("foo()", 4);
+    feed(&mut s, "i<CR>y");
+    assert_eq!(text(&s), "foo(\n\ty\n)");
+    assert_eq!(s.host().cursor, 7);
+}
+
+/// `.` replays Enter between a pair with the host's rule.
+#[test]
+fn dot_replays_enter_with_the_host_rule() {
+    let mut s = with_providers("foo()\nbar()", 4);
+    feed(&mut s, "i<CR>y<Esc>jj0f).");
+    assert_eq!(text(&s), "foo(\n\ty\n)\nbar(\n\ty\n)");
+}
+
+/// A macro's `(` and Enter both follow the host: the closer, then the
+/// closer's own line.
+#[test]
+fn a_macro_types_a_pair_and_enter_through_the_host() {
+    let mut s = with_providers("\tfoo\n\tfoo\n", 0);
+    feed(&mut s, "qqA(<CR>y<Esc>jq");
+    assert_eq!(text(&s), "\tfoo(\n\t\ty\n\tfoo\n");
+    feed(&mut s, "@q");
+    assert_eq!(text(&s), "\tfoo(\n\t\ty\n\tfoo(\n\t\ty\n\t)\n");
+}
+
+/// A host with `NativeInsert` alone is never asked: the engine types
+/// replays.
+#[test]
+fn native_insert_alone_asks_nothing() {
+    let mut s = VimSession::with_host(model(
+        "x\nx\n",
+        0,
+        HostCapabilitySet::CORE.with(HostCapability::NativeInsert),
+    ));
+    s.engine_mut().set_shadow_text("x\nx\n");
+    feed(&mut s, "a(<Esc>j0.");
+    assert_eq!(text(&s), "x(\nx(\n");
+    assert!(requested(&s).is_empty());
+}
+
+/// The host rule strips no blank around the break.
+#[test]
+fn the_host_split_strips_nothing() {
+    let mut s = with_providers("ab   cd", 2);
+    feed(&mut s, "i<CR>");
+    assert_eq!(text(&s), "ab\n   cd");
+    assert_eq!(s.host().cursor, 3);
+}
+
+/// A macro's Enter after a comment that ends with `:` copies the indent
+/// only, as the host's Enter does.
+#[test]
+fn a_macro_enter_after_a_comment_follows_the_host() {
+    let mut s = with_providers("\t# TODO:\n\t# TODO:\n", 0);
+    feed(&mut s, "qqA<CR>x<Esc>jq@q");
+    assert_eq!(text(&s), "\t# TODO:\n\tx\n\t# TODO:\n\tx\n");
+}
+
+/// `O` takes the host's indent for the line above.
+#[test]
+fn open_above_takes_the_host_indent() {
+    let mut s = with_providers("\tfoo\n", 1);
+    feed(&mut s, "Ox<Esc>");
+    assert_eq!(text(&s), "\t  x\n\tfoo\n");
+}
+
+/// A replayed `<Home>` goes where the host's Home goes: the first
+/// non-blank, then column 0.
+#[test]
+fn home_follows_the_host() {
+    let mut s = with_providers("\t\tfoo", 5);
+    config(&mut s, "inoremap <F2> <Home>\n");
+    feed(&mut s, "A<F2>");
+    assert_eq!(s.host().cursor, 2);
+    feed(&mut s, "<F2>");
+    assert_eq!(s.host().cursor, 0);
+    feed(&mut s, "<F2>");
+    assert_eq!(s.host().cursor, 2);
+}
+
+/// Without a Home provider, `<Home>` is Vim's column 0.
+#[test]
+fn home_stays_vim_without_a_provider() {
+    let mut s = editor("\t\tfoo", 5);
+    feed(&mut s, "A<Home>");
+    assert_eq!(s.host().cursor, 0);
+}
+
+/// `<Esc>` right after the host's Enter or `O` takes its indent away, as
+/// Vim's `stop_insert()` does for any indent `open_line()` gave (edit.c).
+#[test]
+fn esc_takes_an_unused_host_indent_away() {
+    let mut s = with_providers("foo()", 4);
+    feed(&mut s, "i<CR><Esc>");
+    assert_eq!(text(&s), "foo(\n\n)");
+
+    let mut s = with_providers("\tfoo\n", 1);
+    feed(&mut s, "O<Esc>");
+    assert_eq!(text(&s), "\n\tfoo\n");
+
+    // A typed character ends it, a Backspace after it does not bring it
+    // back (insertchar()).
+    let mut s = with_providers("\tfoo:\n", 5);
+    feed(&mut s, "a<CR>x<BS><Esc>");
+    assert_eq!(text(&s), "\tfoo:\n\t\t\n");
+}
+
+/// The same for an Enter the host typed live that split a pair: the
+/// caret's line counts, not the closer's.
+#[test]
+fn esc_takes_away_the_indent_of_a_live_host_split() {
+    let mut s = editor("foo()", 4);
+    feed(&mut s, "i");
+    let edit = s.host_mut().replace(4, 4, "\n\t\n", 6);
+    let _ = s.reconcile_typed_edit(edit, KeyEvent::new(Key::Enter, Modifiers::NONE));
+    feed(&mut s, "<Esc>");
+    assert_eq!(text(&s), "foo(\n\n)");
+}
+
+/// A replayed Backspace is the host's alone: no 'smarttab' step on top,
+/// with the option on or off.
+#[test]
+fn a_replayed_backspace_ignores_smarttab() {
+    for (opt, live) in [("smarttab", "    x"), ("nosmarttab", "       x")] {
+        let mut s = editor("        x\n        x\n", 0);
+        config(&mut s, &format!("set sw=4 expandtab {opt}\n"));
+        feed(&mut s, "I<BS><Esc>j.");
+        assert_eq!(text(&s), format!("{live}\n       x\n"), "{opt}");
+        assert_eq!(requested(&s), ["<BS>"], "{opt}");
+    }
+}
+
+/// With several cursors a macro and `.` type through the engine, each
+/// cursor with its own Insert state.
+#[test]
+fn several_cursors_replay_with_the_engine() {
+    let mut s = editor("x\nfoo bar foo\n", 0);
+    feed(&mut s, "qqi(<Esc>qj0gb@q");
+    assert_eq!(text(&s), "(x\n(foo bar (foo\n");
+    feed(&mut s, ".");
+    assert_eq!(text(&s), "(x\n((foo bar ((foo\n");
+    assert!(requested(&s).is_empty());
+}
+
+/// Type `keys` live the way the host does: it types each key, reports the
+/// edit and records the key in a macro being recorded.
+fn type_live(s: &mut VimSession<Editor>, keys: &str) {
+    for key in parse_keys_from_string(keys) {
+        let edit = s.host_mut().type_one(key);
+        let _ = s.reconcile_typed_edit(edit, key);
+        if let Key::Char(c) = key.key() {
+            s.engine_mut()
+                .append_to_recording(c.encode_utf8(&mut [0; 4]));
+        }
+    }
+}
+
+fn undo_nodes(s: &VimSession<Editor>) -> usize {
+    s.engine().state().undo_tree().node_count()
+}
+
+/// A macro the host rejects leaves the Insert it opened, at its first, a
+/// middle and its last key: one warning, and what it typed is one undo
+/// step.
+#[test]
+fn a_rejected_macro_leaves_insert() {
+    for (n, typed) in [(0, ""), (1, "a"), (2, "ab")] {
+        let mut s = editor("\n\n", 0);
+        feed(&mut s, "qqiabc<Esc>jq");
+        let nodes = undo_nodes(&s);
+        s.host_mut().answer = Answer::RejectAfter(n);
+        feed(&mut s, "@q");
+        assert_eq!(text(&s), format!("abc\n{typed}\n"), "{n}");
+        assert_eq!(s.engine().mode(), Mode::Normal, "{n}");
+        assert_eq!(s.host().warnings.len(), 1, "{n}");
+        assert!(!s.has_pending_keys());
+        if n > 0 {
+            assert_eq!(undo_nodes(&s), nodes + 1, "{n}");
+            feed(&mut s, "u");
+            assert_eq!(text(&s), "abc\n\n", "{n}");
+        }
+    }
+}
+
+/// `2@q` rejected in its second run: Normal mode, both runs one undo step.
+#[test]
+fn a_rejected_second_run_leaves_insert() {
+    let mut s = editor("\n\n\n", 0);
+    feed(&mut s, "qqiabc<Esc>jq");
+    let nodes = undo_nodes(&s);
+    s.host_mut().answer = Answer::RejectAfter(4);
+    feed(&mut s, "2@q");
+    assert_eq!(text(&s), "abc\nabc\na\n");
+    assert_eq!(s.engine().mode(), Mode::Normal);
+    assert_eq!(s.host().warnings.len(), 1);
+    assert_eq!(undo_nodes(&s), nodes + 1);
+    feed(&mut s, "u");
+    assert_eq!(text(&s), "abc\n\n\n");
+}
+
+/// A macro that runs a `.` the host rejects leaves Insert once.
+#[test]
+fn a_rejected_dot_in_a_macro_leaves_insert() {
+    let mut s = editor("\n\n\n", 0);
+    feed(&mut s, "iab<Esc>qqj.q");
+    assert_eq!(text(&s), "ab\nab\n\n");
+    s.host_mut().answer = Answer::RejectAfter(3);
+    feed(&mut s, "@q");
+    assert_eq!(text(&s), "ab\nab\na\n");
+    assert_eq!(s.engine().mode(), Mode::Normal);
+    assert_eq!(s.host().warnings.len(), 1);
+}
+
+/// A replay that started in Insert (an Insert mapping) stays in Insert
+/// when rejected, and typing goes on; a Normal mapping that opened the
+/// Insert leaves it.
+#[test]
+fn a_rejected_mapping_ends_in_the_mode_it_started_in() {
+    let mut s = editor("\n", 0);
+    config(&mut s, "inoremap <F2> ab\n");
+    s.host_mut().answer = Answer::RejectAfter(1);
+    feed(&mut s, "i<F2>");
+    assert_eq!(text(&s), "a\n");
+    assert_eq!(s.engine().mode(), Mode::Insert);
+    assert_eq!(s.host().warnings.len(), 1);
+    feed(&mut s, "x<Esc>");
+    assert_eq!(text(&s), "ax\n");
+    assert_eq!(s.engine().mode(), Mode::Normal);
+
+    let mut s = editor("\n", 0);
+    config(&mut s, "nnoremap <F3> iab<Esc>\n");
+    s.host_mut().answer = Answer::RejectAfter(1);
+    feed(&mut s, "<F3>");
+    assert_eq!(text(&s), "a\n");
+    assert_eq!(s.engine().mode(), Mode::Normal);
+
+    // Insert opened by a Normal mapping, then typed in: an Insert mapping
+    // rejected after that started in Insert.
+    let mut s = editor("\n", 0);
+    config(&mut s, "nnoremap <F3> i\ninoremap <F2> bc\n");
+    feed(&mut s, "<F3>");
+    type_live(&mut s, "a");
+    s.host_mut().answer = Answer::RejectAfter(1);
+    feed(&mut s, "<F2>");
+    assert_eq!(text(&s), "ab\n");
+    assert_eq!(s.engine().mode(), Mode::Insert);
+}
+
+/// `.` repeats the host's `()` as the recorded change without asking; a
+/// macro of the same keys asks again.
+#[test]
+fn dot_repeats_the_host_edit_and_a_macro_asks_again() {
+    let mut s = editor("x\nx\nx\n", 0);
+    feed(&mut s, "qqa");
+    type_live(&mut s, "(");
+    feed(&mut s, "<Esc>j0q");
+    assert_eq!(text(&s), "x()\nx\nx\n");
+    feed(&mut s, ".");
+    assert_eq!(text(&s), "x()\nx()\nx\n");
+    assert!(requested(&s).is_empty());
+    feed(&mut s, "j0@q");
+    assert_eq!(text(&s), "x()\nx()\nx()\n");
+    assert_eq!(requested(&s), ["("]);
+}
+
+/// An engine used without a session: the host applies the effects and
+/// drains the keys itself.
+struct Direct {
+    engine: VimEngine,
+    host: Editor,
+}
+
+impl Direct {
+    fn new(text: &str) -> Self {
+        let mut engine = VimEngine::new();
+        engine.set_native_insert(true);
+        engine.set_host_typing(true);
+        engine.set_shadow_text(text);
+        Self {
+            engine,
+            host: model(text, 0, HostCapabilitySet::CORE),
+        }
+    }
+
+    fn key(&mut self, key: KeyEvent) -> Option<HostTypeRequest> {
+        let ctx = InputContext::new(&self.host, self.host.cursor).validate_clamped();
+        let response = self.engine.process(key, ctx);
+        self.host.apply_effects(response.effects());
+        response.host_type_request().cloned()
+    }
+
+    fn keys(&mut self, keys: &str) {
+        for key in parse_keys_from_string(keys) {
+            let _ = self.key(key);
+        }
+    }
+
+    /// Run the pending keys until one is left for the host.
+    fn drain(&mut self) -> Option<HostTypeRequest> {
+        while let Some(MacroOutput::Key(key)) = self.engine.drain_next_key() {
+            if let Some(request) = self.key(key) {
+                return Some(request);
+            }
+        }
+        None
+    }
+
+    fn answer(&mut self, outcome: HostTypeOutcome) -> bool {
+        let response = self.engine.complete_host_typing(outcome);
+        self.host.apply_effects(response.effects());
+        response.consumed()
+    }
+}
+
+/// `reset()` drops a request still waiting: a late answer does nothing.
+#[test]
+fn reset_drops_a_waiting_request() {
+    let mut d = Direct::new("\n\n");
+    d.keys("qqiab<Esc>jq@q");
+    assert_eq!(d.drain(), Some(HostTypeRequest::Key(KeyEvent::char('a'))));
+    d.engine.reset();
+    assert!(!d.answer(HostTypeOutcome::Rejected));
+    assert!(d.host.warnings.is_empty());
+}
+
+/// A key processed before the answer: the engine types the waiting key,
+/// the replay goes on, and the key runs after it. A late answer does
+/// nothing.
+#[test]
+fn a_key_before_the_answer_lets_the_engine_type_the_waiting_one() {
+    let mut d = Direct::new("\n\nz\n");
+    d.keys("qqiab<Esc>jq@q");
+    assert_eq!(d.drain(), Some(HostTypeRequest::Key(KeyEvent::char('a'))));
+    assert_eq!(d.key(KeyEvent::char('x')), None);
+    assert!(!d.answer(HostTypeOutcome::Rejected));
+    assert_eq!(d.drain(), Some(HostTypeRequest::Key(KeyEvent::char('b'))));
+    let edit = d.host.type_one(KeyEvent::char('b'));
+    assert!(d.answer(HostTypeOutcome::Typed(edit)));
+    assert_eq!(d.drain(), None);
+    assert_eq!(d.host.text, "ab\nab\n\n");
+    assert_eq!(d.engine.mode(), Mode::Normal);
+}
