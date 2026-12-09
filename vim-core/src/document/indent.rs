@@ -12,15 +12,21 @@ use crate::primitives::LineNumber;
 /// Provider for language-aware indentation.
 ///
 /// Shells implement this to expose their indentation logic to the engine.
-/// The engine uses this for `o`/`O` commands and Enter in insert mode.
+/// The engine uses this for `o`/`O` commands and Enter in insert mode:
+/// [`split_line`](Self::split_line) for Enter and
+/// [`indent_for_line_above`](Self::indent_for_line_above) for `O` when the
+/// host has a rule of its own, else
+/// [`indent_for_new_line`](Self::indent_for_new_line).
 ///
 /// If no `IndentProvider` is supplied, the engine falls back to copying
 /// the previous line's leading whitespace (basic autoindent).
 ///
 /// When one is supplied, the host's rules win: the engine gives a new line
-/// the indent the provider returns as it is, whatever 'autoindent' and
-/// 'expandtab' say. It does not turn a Tab the provider gives into spaces,
-/// and it does not leave the indent out because 'noautoindent' is set.
+/// the indent any of these methods returns as it is, whatever 'autoindent'
+/// and 'expandtab' say. It does not turn a Tab the provider gives into
+/// spaces, and it does not leave the indent out because 'noautoindent' is
+/// set. It is still an autoindent: `<Esc>` with nothing typed after it
+/// takes it away, as Vim does.
 ///
 /// # External implementors
 ///
@@ -35,6 +41,70 @@ pub trait IndentProvider: Send {
     ///
     /// `line` is a 0-based line index into the document.
     fn indent_for_new_line(&self, line: LineNumber) -> IndentResult;
+
+    /// What Enter typed by the engine inserts at `at.cursor`, when the host
+    /// has its own rule for splitting a line (Godot's `_new_line`, for
+    /// example), so a replayed Enter types what the host types live.
+    ///
+    /// `Some` is inserted as it is, in place of the line break and the
+    /// indent: the engine strips no blanks around the break. `None` (the
+    /// default) keeps Vim's Enter, built from
+    /// [`indent_for_new_line`](Self::indent_for_new_line).
+    fn split_line(&self, at: RuleText<'_>) -> Option<IndentResult> {
+        let _ = at;
+        None
+    }
+
+    /// The indent for the line `O` opens above the line that starts at
+    /// `at.cursor`. `None` (the default) takes
+    /// [`indent_for_new_line`](Self::indent_for_new_line), as `o` does.
+    fn indent_for_line_above(&self, at: RuleText<'_>) -> Option<IndentResult> {
+        let _ = at;
+        None
+    }
+}
+
+/// The text a host rule reads, and where in it the rule applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RuleText<'a> {
+    /// The document text the engine sees.
+    pub text: &'a str,
+    /// Byte offset in `text` where the rule applies.
+    pub cursor: usize,
+    /// `text` equals the host's document before this byte offset, so a
+    /// host may read its own document up to here (string and comment state)
+    /// and must read `text` after it. The whole length when `text` is the
+    /// host's document.
+    pub host_equal_before: usize,
+}
+
+impl<'a> RuleText<'a> {
+    /// `text` is the host's document, and the rule applies at `cursor`.
+    #[must_use]
+    pub const fn new(text: &'a str, cursor: usize) -> Self {
+        Self {
+            text,
+            cursor,
+            host_equal_before: text.len(),
+        }
+    }
+
+    /// `text` equals the host's document only before `host_equal_before`.
+    #[must_use]
+    pub const fn with_host_equal_before(mut self, host_equal_before: usize) -> Self {
+        self.host_equal_before = host_equal_before;
+        self
+    }
+}
+
+/// Where the host's Home key puts the caret (Godot's smart Home goes to the
+/// first non-blank, then to column 0), so a replayed `<Home>` in Insert mode
+/// lands where the host's live Home does.
+pub trait HomeProvider: Send {
+    /// The byte offset Home moves the caret to from `at.cursor`, or `None`
+    /// for Vim's `i_<Home>` (column 0).
+    fn home(&self, at: RuleText<'_>) -> Option<usize>;
 }
 
 /// A simple indent provider that stores a pre-computed indent string for

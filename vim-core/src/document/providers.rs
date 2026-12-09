@@ -8,7 +8,7 @@
 use super::SemanticTextObjectProvider;
 use super::{
     CustomMotionProvider, CustomOperatorProvider, CustomTextObjectProvider, DisplayLineProvider,
-    FoldProvider, IndentProvider, SearchProvider, SyntaxProvider,
+    FoldProvider, HomeProvider, IndentProvider, SearchProvider, SyntaxProvider,
 };
 
 /// Bundle of optional capability providers from the shell.
@@ -27,6 +27,7 @@ use super::{
 ///     .with_providers(providers);
 /// ```
 #[derive(Default, Copy, Clone)]
+#[non_exhaustive]
 pub struct Providers<'shell> {
     /// Fold provider for fold-aware navigation (j/k skip folded lines, zj/zk).
     pub fold: Option<&'shell dyn FoldProvider>,
@@ -36,6 +37,8 @@ pub struct Providers<'shell> {
     pub search: Option<&'shell dyn SearchProvider>,
     /// Indent provider for language-aware indentation (o/O, Enter).
     pub indent: Option<&'shell dyn IndentProvider>,
+    /// Home provider for the host's Home in Insert mode.
+    pub home: Option<&'shell dyn HomeProvider>,
     /// Custom motion provider (host-registered motions).
     pub custom_motions: Option<&'shell dyn CustomMotionProvider>,
     /// Custom text object provider (host-registered text objects).
@@ -55,6 +58,7 @@ impl std::fmt::Debug for Providers<'_> {
             .field("display_lines", &self.display_lines.is_some())
             .field("search", &self.search.is_some())
             .field("indent", &self.indent.is_some())
+            .field("home", &self.home.is_some())
             .field("custom_motions", &self.custom_motions.is_some())
             .field("custom_textobjects", &self.custom_textobjects.is_some())
             .field("custom_operators", &self.custom_operators.is_some())
@@ -101,6 +105,14 @@ impl<'shell> Providers<'shell> {
     #[must_use]
     pub fn with_indent(mut self, provider: &'shell dyn IndentProvider) -> Self {
         self.indent = Some(provider);
+        self
+    }
+
+    /// Set the Home provider.
+    #[inline]
+    #[must_use]
+    pub fn with_home(mut self, provider: &'shell dyn HomeProvider) -> Self {
+        self.home = Some(provider);
         self
     }
 
@@ -158,6 +170,7 @@ impl<'shell> Providers<'shell> {
             || self.display_lines.is_some()
             || self.search.is_some()
             || self.indent.is_some()
+            || self.home.is_some()
             || self.custom_motions.is_some()
             || self.custom_textobjects.is_some()
             || self.custom_operators.is_some()

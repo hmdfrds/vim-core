@@ -68,6 +68,17 @@ pub(crate) fn newline_insert(
     indent_provider: Option<&dyn IndentProvider>,
     did_ai: bool,
 ) -> NewlineInsert {
+    if let Some(result) =
+        indent_provider.and_then(|p| p.split_line(crate::document::RuleText::new(text, cursor)))
+    {
+        let (insert_text, insert_len) = newline_text(&result);
+        return NewlineInsert {
+            insert_text,
+            insert_len,
+            trailing_strip_len: 0,
+            leading_strip_len: 0,
+        };
+    }
     let indent_result: IndentResult = if let Some(provider) = indent_provider {
         let line = line_of(text, cursor);
         provider.indent_for_new_line(LineNumber::from(line))
@@ -95,26 +106,7 @@ pub(crate) fn newline_insert(
         }
     };
 
-    let (insert_text, insert_len) = match &indent_result {
-        IndentResult::Simple { indent, append } => {
-            let append_str = append.as_deref().unwrap_or("");
-            let text = crate::format_vim!("\n{indent}{append_str}");
-            let len = text.len();
-            (text, len)
-        }
-        IndentResult::IndentOutdent {
-            indent,
-            append,
-            closing_indent,
-        } => {
-            let append_str = append.as_deref().unwrap_or("");
-            let text = crate::format_vim!("\n{indent}{append_str}\n{closing_indent}");
-            // Cursor lands on the first new line (after \n + indent + append),
-            // not at the end of the full text.
-            let cursor_len = 1 + indent.len() + append_str.len();
-            (text, cursor_len)
-        }
-    };
+    let (insert_text, insert_len) = newline_text(&indent_result);
 
     // Vim's open_line() strips the blanks after the break point only when
     // it gives the new line an indent: with 'autoindent', or here with an
@@ -145,6 +137,31 @@ pub(crate) fn newline_insert(
         insert_len,
         trailing_strip_len: stripped_len,
         leading_strip_len,
+    }
+}
+
+/// The text an indent result inserts for Enter, and its byte length up to
+/// the cursor.
+fn newline_text(result: &IndentResult) -> (crate::VimString, usize) {
+    match result {
+        IndentResult::Simple { indent, append } => {
+            let append_str = append.as_deref().unwrap_or("");
+            let text = crate::format_vim!("\n{indent}{append_str}");
+            let len = text.len();
+            (text, len)
+        }
+        IndentResult::IndentOutdent {
+            indent,
+            append,
+            closing_indent,
+        } => {
+            let append_str = append.as_deref().unwrap_or("");
+            let text = crate::format_vim!("\n{indent}{append_str}\n{closing_indent}");
+            // Cursor lands on the first new line (after \n + indent + append),
+            // not at the end of the full text.
+            let cursor_len = 1 + indent.len() + append_str.len();
+            (text, cursor_len)
+        }
     }
 }
 

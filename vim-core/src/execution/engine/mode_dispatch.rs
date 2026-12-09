@@ -626,6 +626,46 @@ impl VimEngine {
                 r
             };
 
+            let home = matches!(
+                command,
+                Command::Motion {
+                    motion: crate::grammar::Motion::LineStart,
+                    ..
+                }
+            ) && !self.state.multi_cursor().is_active();
+            if let Some(target) = ctx
+                .providers()
+                .home
+                .filter(|_| home)
+                .and_then(|p| {
+                    p.home(crate::document::RuleText::new(
+                        ctx.doc().text(),
+                        ctx.cursor_offset().get(),
+                    ))
+                })
+                .filter(|&t| t <= ctx.doc().text().len() && ctx.doc().text().is_char_boundary(t))
+            {
+                let mut response = Response::consumed_empty();
+                response.effects.push(Effect::SetCursor {
+                    offset: Offset::new(target),
+                });
+                super::super::effect_processor::process_effects_with_text(
+                    &mut self.state,
+                    &mut self.parser,
+                    false,
+                    &mut response,
+                    Some(ctx.doc().text()),
+                    self.options.undolevels(),
+                    self.options.tabstop(),
+                    self.options.undo_auto_group_ms(),
+                    self.resolved_options.cursor_shape_overrides(),
+                );
+                let mut prepended: SmallVec<[_; 4]> = break_response.effects;
+                prepended.extend(response.effects.drain(..));
+                response.effects = prepended;
+                response.provenance = Some(EffectProvenance::new(command_name, keystroke_seq));
+                return response;
+            }
             let was_repeat = self.is_repeating;
             match self.execute_effect_plan(command, was_repeat, ctx) {
                 Ok(mut response) => {
