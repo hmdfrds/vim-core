@@ -853,6 +853,7 @@ fn emergency_reset_field_inventory() {
         ref cmd_buffer,
         ref run_tags,
         ref fork_active,
+        ref pending_host_type,
 
         // === PRESERVED fields (intentionally not cleared) ===
         ref keymap,
@@ -874,6 +875,7 @@ fn emergency_reset_field_inventory() {
         ref shadow,
         ref shadow_generation,
         ref native_insert,
+        ref host_typing,
         ref engine_held_prefixes,
         ref sticky_prefixes,
         ref key_interest_dirty,
@@ -1042,6 +1044,12 @@ fn emergency_reset_field_inventory() {
         "fork_active must be false after emergency_reset()",
     );
 
+    // pending_host_type: no request waits for the host.
+    assert!(
+        pending_host_type.is_none(),
+        "no host-typing request may wait after emergency_reset()",
+    );
+
     // ── Acknowledge PRESERVED fields ─────────────────────────────────
     // These fields are intentionally NOT cleared by emergency_reset().
     // Using `let _ = field;` to suppress unused-variable warnings while
@@ -1062,6 +1070,7 @@ fn emergency_reset_field_inventory() {
     let _ = shadow; // Self-healing shadow document (preserved across reset).
     let _ = shadow_generation; // Last-seen generation counter (preserved across reset).
     let _ = native_insert; // Host capability for native insert mode.
+    let _ = host_typing; // Host capability for replays typed by the host.
     let _ = engine_held_prefixes; // Host switch for Insert mapping prefixes.
     let _ = sticky_prefixes; // User-configured sticky prefix bitflags (config, not session).
     let _ = cold; // Cold state (pipeline, recorder, overlays, federation).

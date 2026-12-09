@@ -58,9 +58,14 @@ pub fn execute(
     // can strip trailing whitespace when no text is typed before <Esc>.
     // Uses expanded indent length (tabs → spaces) for expandtab support.
     let auto_indent_len = match entry_type {
-        InsertEntryType::NewLineBelow | InsertEntryType::NewLineAbove => {
+        InsertEntryType::NewLineBelow => {
             let line = line_of(text, cursor);
             get_line_indent(text, line, tabstop, expandtab, autoindent, indent_provider)
+                .cursor_indent_len()
+        }
+        InsertEntryType::NewLineAbove => {
+            let line = line_of(text, cursor);
+            line_indent_above(text, line, tabstop, expandtab, autoindent, indent_provider)
                 .cursor_indent_len()
         }
         _ => 0,
@@ -248,7 +253,7 @@ fn structural_new_line_above(
 ) -> Effects {
     let line = line_of(text, cursor);
     let line_start_offset = line_start(text, line).unwrap_or(0);
-    let result = get_line_indent(text, line, tabstop, expandtab, autoindent, indent_provider);
+    let result = line_indent_above(text, line, tabstop, expandtab, autoindent, indent_provider);
     let text_to_insert = match &result {
         IndentResult::Simple { indent, append } => {
             let append_str = append.as_deref().unwrap_or("");
@@ -451,7 +456,7 @@ fn compute_entry_offset(
             let line = line_of(text, cursor);
             let line_start_offset = line_start(text, line).unwrap_or(0);
             let result =
-                get_line_indent(text, line, tabstop, expandtab, autoindent, indent_provider);
+                line_indent_above(text, line, tabstop, expandtab, autoindent, indent_provider);
             line_start_offset + result.cursor_indent_len()
         }
 
@@ -469,6 +474,24 @@ fn compute_entry_offset(
             ls + ws_len
         }
     }
+}
+
+/// Get the indent for the line `O` opens above `line`: the provider's
+/// [`IndentProvider::indent_for_line_above`], else as for `o`.
+fn line_indent_above(
+    text: &str,
+    line: usize,
+    tabstop: usize,
+    expandtab: bool,
+    autoindent: bool,
+    indent_provider: Option<&dyn IndentProvider>,
+) -> IndentResult {
+    let start = line_start(text, line).unwrap_or(0);
+    indent_provider
+        .and_then(|p| p.indent_for_line_above(crate::document::RuleText::new(text, start)))
+        .unwrap_or_else(|| {
+            get_line_indent(text, line, tabstop, expandtab, autoindent, indent_provider)
+        })
 }
 
 /// Get the indent for a new line opened after `line`.

@@ -57,11 +57,12 @@ impl VimEngine {
             ..edit
         };
         debug!(target: "vim::engine::external", "typed edit for {key:?}");
+        self.typeahead.insert_opened_by_replay = false;
         if !self.typed_edit_reaches_session() {
             return self.apply_external_edit(edit);
         }
         self.host_prefix_takes_edit(&edit, key);
-        self.apply_typed_edit(&edit, Some(key), true)
+        self.apply_typed_edit(&edit, Some(key), true, true)
     }
 
     /// Reconcile an edit the host made for `key` typed over a selection.
@@ -93,7 +94,7 @@ impl VimEngine {
             crate::state::SelectionEnd::Before(selected)
         };
         self.typeahead.stroke_note = Some(crate::state::InsertStroke::Selected { other_end, key });
-        self.apply_typed_edit(&edit, Some(key), true)
+        self.apply_typed_edit(&edit, Some(key), true, true)
     }
 
     /// Whether a typed edit can be applied as engine typing: a single-cursor
@@ -110,13 +111,14 @@ impl VimEngine {
     }
 
     /// Apply an edit at the caret as engine typing. `host_applied` when
-    /// the host made it already: the engine records it, without emitting
-    /// it.
+    /// the host made it already: the engine does not emit it, and records it
+    /// when `record`.
     pub(super) fn apply_typed_edit(
         &mut self,
         edit: &ExternalEdit,
         key: Option<KeyEvent>,
         host_applied: bool,
+        record: bool,
     ) -> Response {
         self.state.clear_transient();
         let Some(shadow) = self.shadow.as_ref() else {
@@ -128,7 +130,7 @@ impl VimEngine {
         let inserted = edit.inserted.as_str();
         let caret_after = edit.caret_after;
         let selected = self.typeahead.stroke_note.take();
-        let stroke = host_applied.then(|| {
+        let stroke = (host_applied && record).then(|| {
             if let Some(stroke) = selected {
                 return (stroke, true);
             }
@@ -210,7 +212,15 @@ impl VimEngine {
 
         if mutated {
             if let Some(is) = self.state.insert_state_mut() {
-                let did_ai = typed_did_ai(is.did_ai(), pre, offset, old_len, inserted, key);
+                let did_ai = typed_did_ai(
+                    is.did_ai(),
+                    pre,
+                    offset,
+                    old_len,
+                    inserted,
+                    caret_after.get(),
+                    key,
+                );
                 is.set_did_ai(did_ai);
             }
         }
@@ -263,21 +273,30 @@ impl VimEngine {
 
 /// Vim's `did_ai` after the host typed `key` as an edit at `offset` that
 /// replaced `old_len` bytes of `pre` with `inserted`, as engine typing sets
-/// it: a line break that leaves only blanks on its new line sets it, a
-/// backspace keeps it unless it leaves the cursor in the first two columns
-/// (edit.c `ins_bs()`), and anything else ends it (`insertchar()`).
+/// it: a line break that leaves only blanks before the caret on its line
+/// sets it, a backspace keeps it unless it leaves the cursor in the first
+/// two columns (edit.c `ins_bs()`), and anything else ends it
+/// (`insertchar()`). The caret's line, not the last one, counts: a host
+/// that splits a pair leaves the closer on a line after the caret.
 fn typed_did_ai(
     did_ai: bool,
     pre: &str,
     offset: usize,
     old_len: usize,
     inserted: &str,
+    caret_after: usize,
     key: Option<KeyEvent>,
 ) -> bool {
     match key.map(|k| k.key()) {
-        Some(Key::Enter) => inserted.rsplit_once('\n').is_some_and(|(_, indent)| {
-            !indent.is_empty() && indent.bytes().all(|b| b == b' ' || b == b'\t')
-        }),
+        Some(Key::Enter) => {
+            let upto = caret_after
+                .checked_sub(offset)
+                .and_then(|n| inserted.get(..n))
+                .unwrap_or(inserted);
+            upto.rsplit_once('\n').is_some_and(|(_, indent)| {
+                !indent.is_empty() && indent.bytes().all(|b| b == b' ' || b == b'\t')
+            })
+        }
         Some(Key::Backspace) if inserted.is_empty() => {
             let line_start = crate::commands::helpers::line_start_for_offset(pre, offset);
             did_ai && offset - line_start > 1 && old_len > 0

@@ -335,7 +335,10 @@ impl VimEngine {
     ) {
         let flags = self.typeahead.key_flags;
         let note = self.typeahead.stroke_note.take();
-        if !insert_like(before) || flags.contains(TypeaheadFlags::REDO) {
+        if !insert_like(before)
+            || flags.contains(TypeaheadFlags::REDO)
+            || std::mem::take(&mut self.typeahead.skip_stroke)
+        {
             return;
         }
         let mode = self.state.mode();
@@ -438,6 +441,9 @@ impl VimEngine {
                 response
             }
             InsertStroke::Selected { other_end, key } => {
+                if let Some(response) = self.host_types_selected(other_end, key, flags) {
+                    return response;
+                }
                 let (back, forward) = match other_end {
                     SelectionEnd::Before(n) => (n, 0),
                     SelectionEnd::After(n) => (0, n),
@@ -457,7 +463,7 @@ impl VimEngine {
                 }
                 self.typeahead.buffer.inject_front([TypeaheadEntry::stroke(
                     InsertStroke::Key(key),
-                    flags & TypeaheadFlags::REDO,
+                    flags & (TypeaheadFlags::REDO | TypeaheadFlags::ENGINE_TYPES),
                 )]);
                 response
             }
@@ -483,7 +489,7 @@ impl VimEngine {
             ExternalEditKind::Typed,
         );
         if self.typed_edit_reaches_session() {
-            return self.apply_typed_edit(&edit, None, false);
+            return self.apply_typed_edit(&edit, None, false, false);
         }
         let range = edit.deleted;
         let mut response = Response::consumed_empty();

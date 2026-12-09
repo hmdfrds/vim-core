@@ -65,6 +65,8 @@ pub struct Response {
     /// a federable state change (register write, global mark set, search pattern
     /// update, or mode change).
     pub(crate) state_events: SmallVec<[crate::state::federation::StateEvent; 2]>,
+    /// A key the engine left for the host to type, after the effects.
+    pub(crate) host_type: Option<crate::execution::HostTypeRequest>,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -94,6 +96,17 @@ impl Response {
     #[must_use]
     pub fn host_requests(&self) -> &[HostRequest] {
         &self.host_requests
+    }
+
+    /// A key the host is asked to type with its own rules, after the
+    /// effects are applied. Answer it with
+    /// [`VimEngine::complete_host_typing`](crate::execution::VimEngine::complete_host_typing)
+    /// before the next key goes to `process`: a key that comes first sends
+    /// the waiting one back for the engine to type.
+    #[inline]
+    #[must_use]
+    pub const fn host_type_request(&self) -> Option<&crate::execution::HostTypeRequest> {
+        self.host_type.as_ref()
     }
 
     /// Take ownership of the host requests vec.
@@ -198,6 +211,7 @@ impl Response {
             provenance: None,
             precommand_cancelled: false,
             state_events: SmallVec::new(),
+            host_type: None,
         }
     }
 
@@ -216,6 +230,7 @@ impl Response {
             provenance: None,
             precommand_cancelled: false,
             state_events: SmallVec::new(),
+            host_type: None,
         }
     }
 
@@ -230,6 +245,7 @@ impl Response {
             provenance: None,
             precommand_cancelled: false,
             state_events: SmallVec::new(),
+            host_type: None,
         }
     }
 
@@ -248,6 +264,7 @@ impl Response {
             provenance: None,
             precommand_cancelled: false,
             state_events: SmallVec::new(),
+            host_type: None,
         }
     }
 
@@ -262,6 +279,7 @@ impl Response {
             provenance: None,
             precommand_cancelled: false,
             state_events: SmallVec::new(),
+            host_type: None,
         }
     }
 

@@ -76,7 +76,12 @@ impl VimEngine {
             ModeAction::InsertCommand {
                 command,
                 insert_mode,
-            } => self.execute_insert_command(command, insert_mode, ctx),
+            } => {
+                if let Some(response) = self.host_typing_step(&command, key, &ctx) {
+                    return response;
+                }
+                self.execute_insert_command(command, insert_mode, ctx)
+            }
             ModeAction::CommandLine(cl_result) => self.execute_command_line_result(&cl_result, ctx),
             // Select mode: replace selection with typed char.
             ModeAction::SelectReplace { char: ch } => self.execute_select_replace(ch, ctx),
@@ -626,6 +631,46 @@ impl VimEngine {
                 r
             };
 
+            let home = matches!(
+                command,
+                Command::Motion {
+                    motion: crate::grammar::Motion::LineStart,
+                    ..
+                }
+            ) && !self.state.multi_cursor().is_active();
+            if let Some(target) = ctx
+                .providers()
+                .home
+                .filter(|_| home)
+                .and_then(|p| {
+                    p.home(crate::document::RuleText::new(
+                        ctx.doc().text(),
+                        ctx.cursor_offset().get(),
+                    ))
+                })
+                .filter(|&t| t <= ctx.doc().text().len() && ctx.doc().text().is_char_boundary(t))
+            {
+                let mut response = Response::consumed_empty();
+                response.effects.push(Effect::SetCursor {
+                    offset: Offset::new(target),
+                });
+                super::super::effect_processor::process_effects_with_text(
+                    &mut self.state,
+                    &mut self.parser,
+                    false,
+                    &mut response,
+                    Some(ctx.doc().text()),
+                    self.options.undolevels(),
+                    self.options.tabstop(),
+                    self.options.undo_auto_group_ms(),
+                    self.resolved_options.cursor_shape_overrides(),
+                );
+                let mut prepended: SmallVec<[_; 4]> = break_response.effects;
+                prepended.extend(response.effects.drain(..));
+                response.effects = prepended;
+                response.provenance = Some(EffectProvenance::new(command_name, keystroke_seq));
+                return response;
+            }
             let was_repeat = self.is_repeating;
             match self.execute_effect_plan(command, was_repeat, ctx) {
                 Ok(mut response) => {
@@ -712,25 +757,12 @@ impl VimEngine {
             }
         }
 
-        // Record where the insert started, for formatting (Vim's Insstart):
-        // at the first insert command, and again when the cursor is not where
-        // the previous insert command left it, as after an arrow key (Vim's
-        // stop_arrow()).
-        let tabstop = self.resolved_options.tabstop();
-        if let Some(is) = self.state.insert_state_mut() {
-            // With several cursors the host cursor can end on another cursor
-            // than the primary one; it then takes that cursor's start.
-            is.follow_host_cursor(Offset::new(cursor), |o| {
-                crate::commands::helpers::line_of(text, o.get())
-            });
-            if is.insert_start().is_none() || is.insert_start_cursor() != Some(Offset::new(cursor))
-            {
-                let blank_vcol = is.insert_start().and_then(|s| s.blank_vcol);
-                is.set_insert_start(crate::commands::insert::wrap::insert_start_at(
-                    text, cursor, tabstop, blank_vcol,
-                ));
-            }
-        }
+        Self::sync_insert_start(
+            &mut self.state,
+            self.resolved_options.tabstop(),
+            text,
+            cursor,
+        );
 
         // 1. Pre-compute operation data ONCE (read-only state access)
         let precomputed = super::insert::precompute_insert(
@@ -1712,6 +1744,32 @@ impl VimEngine {
         is.restart_after_arrow(Offset::new(cursor), keep_floor);
     }
 
+    /// Record where the insert started, for formatting (Vim's Insstart):
+    /// at the first insert command, and again when the cursor is not where
+    /// the previous insert command left it, as after an arrow key (Vim's
+    /// stop_arrow()).
+    pub(super) fn sync_insert_start(
+        state: &mut crate::state::VimState,
+        tabstop: usize,
+        text: &str,
+        cursor: usize,
+    ) {
+        if let Some(is) = state.insert_state_mut() {
+            // With several cursors the host cursor can end on another cursor
+            // than the primary one; it then takes that cursor's start.
+            is.follow_host_cursor(Offset::new(cursor), |o| {
+                crate::commands::helpers::line_of(text, o.get())
+            });
+            if is.insert_start().is_none() || is.insert_start_cursor() != Some(Offset::new(cursor))
+            {
+                let blank_vcol = is.insert_start().and_then(|s| s.blank_vcol);
+                is.set_insert_start(crate::commands::insert::wrap::insert_start_at(
+                    text, cursor, tabstop, blank_vcol,
+                ));
+            }
+        }
+    }
+
     /// The abbreviation that typing `command` expands, as the number of
     /// bytes of the trigger word before the cursor and its replacement.
     ///
@@ -1748,7 +1806,7 @@ impl VimEngine {
 
     /// The abbreviation that ends `text_before`, the text typed in this
     /// insert, when `trigger` follows it at `cursor`.
-    fn abbreviation_before(
+    pub(super) fn abbreviation_before(
         &self,
         trigger: char,
         text_before: &str,

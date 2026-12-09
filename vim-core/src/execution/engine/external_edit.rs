@@ -45,7 +45,7 @@ impl VimEngine {
         if edit.kind == crate::execution::ExternalEditKind::Typed
             && self.typed_edit_reaches_session()
         {
-            return self.apply_typed_edit(&edit, None, true);
+            return self.apply_typed_edit(&edit, None, true, true);
         }
         self.state.clear_transient();
 

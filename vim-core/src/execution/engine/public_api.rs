@@ -1549,18 +1549,24 @@ impl VimEngine {
     ///
     /// Space: O(1)
     pub fn abort_replay(&mut self) {
-        self.typeahead.buffer.clear();
-        self.typeahead.macro_stack.clear();
-        self.typeahead.macro_effect_counter = 0;
-        self.state.macros_mut().reset_replay_depth();
-        self.cmd_buffer = None;
-        self.run_tags.cmd = crate::primitives::Tags::new();
+        self.drop_pending_keys();
         // Commit merged undo group if macro replay was active.
         let cursor = self.state.undo_cursor_hint();
         let timestamp = self.state.undo_timestamp_hint();
         self.state
             .undo_tree_mut()
             .end_merge(cursor, timestamp, None);
+    }
+
+    /// The keys of [`abort_replay`](Self::abort_replay), without ending a
+    /// macro's undo merge.
+    pub(super) fn drop_pending_keys(&mut self) {
+        self.typeahead.buffer.clear();
+        self.typeahead.macro_stack.clear();
+        self.typeahead.macro_effect_counter = 0;
+        self.state.macros_mut().reset_replay_depth();
+        self.cmd_buffer = None;
+        self.run_tags.cmd = crate::primitives::Tags::new();
     }
 
     // ─── Host Request Query API ──────────────────────────────────────────
@@ -1935,6 +1941,26 @@ impl VimEngine {
         self.native_insert = enabled;
     }
 
+    /// Whether a replay asks the host to type the keys it types live.
+    ///
+    /// When `true` (and [`native_insert`](Self::native_insert)), a drained
+    /// Insert key whose live route is the host's ends with a
+    /// [`HostTypeRequest`](crate::execution::HostTypeRequest), answered
+    /// with [`complete_host_typing`](Self::complete_host_typing) before the
+    /// next [`process`](Self::process).
+    #[inline]
+    #[must_use]
+    pub const fn host_typing(&self) -> bool {
+        self.host_typing
+    }
+
+    /// Turn replay host typing on or off. Called by `VimSession` from
+    /// `HostCapability::HostTyping`.
+    #[inline]
+    pub const fn set_host_typing(&mut self, enabled: bool) {
+        self.host_typing = enabled;
+    }
+
     /// Whether Insert mapping prefixes are held by the engine.
     ///
     /// `false` (default): with [`native_insert`](Self::native_insert), a
@@ -2036,6 +2062,7 @@ impl VimEngine {
         self.typeahead.macro_stack.clear();
         self.typeahead.buffer.clear();
         self.typeahead.host_prefix = None;
+        self.pending_host_type = None;
         self.host.pending.clear();
         self.host.source_depths.clear();
         self.end_file_holds();
@@ -2090,6 +2117,7 @@ impl VimEngine {
         self.parser.set_recording(None);
         self.state.undo_tree_mut().abandon_pending();
         self.fork_active = false;
+        self.pending_host_type = None;
         self.shadow_generation = None;
         self.state.syntax_selection_mut().clear();
         self.state.set_sticky_column(None);
@@ -2637,6 +2665,8 @@ impl From<VimState> for VimEngine {
             last_external_edit_node: None,
             last_force_committed_node: None,
             native_insert: false,
+            host_typing: false,
+            pending_host_type: None,
             engine_held_prefixes: false,
             cmd_buffer: None,
             pending_macro_error: None,

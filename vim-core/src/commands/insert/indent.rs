@@ -71,7 +71,8 @@ fn change_indent(
         return CommandResult::empty(cursor);
     };
 
-    let mut open = Effects::new().begin_undo();
+    // Part of the Insert's undo step, as in Vim's ins_shift() (edit.c).
+    let mut open = Effects::new();
     open.push(indent_effect(ls, &line[..old_len], &indent));
     let new_cursor = if cur >= ls + old_len {
         cur - old_len + indent.len()
@@ -102,9 +103,8 @@ fn change_indent(
         }
         ls + bytes
     };
-    let mut effects = open.end_undo();
-    effects.push(Effect::set_cursor(Offset::new(new_cursor)));
-    CommandResult::effects_only(effects)
+    open.push(Effect::set_cursor(Offset::new(new_cursor)));
+    CommandResult::effects_only(open)
 }
 
 /// Remove ALL leading whitespace on current line (^^D / 0^D common logic).
@@ -138,7 +138,7 @@ pub fn outdent_all_at_cursor(text: &str, cursor: Offset) -> CommandResult {
         return CommandResult::empty(cursor);
     }
 
-    let mut open = Effects::new().begin_undo();
+    let mut open = Effects::new();
 
     // Delete trigger character first (it's after the whitespace region).
     if trigger_len > 0 {
@@ -154,12 +154,9 @@ pub fn outdent_all_at_cursor(text: &str, cursor: Offset) -> CommandResult {
         open = open.delete(Range::from_raw(line_start, line_start + leading_ws));
     }
 
-    let mut effects = open.end_undo();
-
     // Cursor lands at line start (all indent + trigger removed).
-    let new_cursor = Offset::new(line_start);
-    effects.push(Effect::set_cursor(new_cursor));
-    CommandResult::effects_only(effects)
+    open.push(Effect::set_cursor(Offset::new(line_start)));
+    CommandResult::effects_only(open)
 }
 
 #[cfg(test)]
@@ -234,8 +231,8 @@ mod tests {
         let cursor = Offset::new(9); // after the '^'
         let result = outdent_all_at_cursor(text, cursor);
         assert!(!result.is_empty());
-        // Should have: begin_undo, delete trigger, delete whitespace, end_undo, set_cursor
-        assert!(result.effects.len() >= 4);
+        // Should have: delete trigger, delete whitespace, set_cursor
+        assert!(result.effects.len() >= 3);
         // Verify cursor lands at line start (offset 0)
         let last_effect = result.effects.iter().last().unwrap();
         assert!(
@@ -252,8 +249,8 @@ mod tests {
         let cursor = Offset::new(1);
         let result = outdent_all_at_cursor(text, cursor);
         assert!(!result.is_empty());
-        // Should have: begin_undo, delete trigger, end_undo, set_cursor
-        assert!(result.effects.len() >= 3);
+        // Should have: delete trigger, set_cursor
+        assert!(result.effects.len() >= 2);
     }
 
     #[test]

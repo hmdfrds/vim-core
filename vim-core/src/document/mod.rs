@@ -51,8 +51,8 @@ pub use fold::FoldProvider;
 pub use host_display_lines::HostDisplayLineProvider;
 pub use host_fold::HostFoldProvider;
 pub use indent::{
-    detect_indent_style, CachedIndentAction, CachedIndentHint, IndentProvider, IndentResult,
-    IndentStyle,
+    detect_indent_style, CachedIndentAction, CachedIndentHint, HomeProvider, IndentProvider,
+    IndentResult, IndentStyle, RuleText,
 };
 pub use providers::Providers;
 pub use search::SearchProvider;
