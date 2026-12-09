@@ -72,6 +72,14 @@ pub(super) struct TypeaheadCoordinator {
     /// What the key being processed records instead of itself (an
     /// abbreviation's expansion).
     pub(in crate::execution::engine) stroke_note: Option<crate::state::InsertStroke>,
+    /// The key being processed records nothing: it went back to the
+    /// typeahead, which records it when it runs.
+    pub(in crate::execution::engine) skip_stroke: bool,
+    /// The key being processed is replayed: drained from the typeahead or
+    /// given by a mapping, not typed.
+    pub(in crate::execution::engine) key_drained: bool,
+    /// A replay opened the Insert, and nothing has been typed in it since.
+    pub(in crate::execution::engine) insert_opened_by_replay: bool,
     /// Running count of macro entries pumped during the current replay.
     pub(in crate::execution::engine) macro_effect_counter: usize,
     /// The Insert mapping prefix the host typed, while it waits.
@@ -90,6 +98,9 @@ impl TypeaheadCoordinator {
             last_drained_stroke: None,
             key_flags: TypeaheadFlags::empty(),
             stroke_note: None,
+            skip_stroke: false,
+            key_drained: false,
+            insert_opened_by_replay: false,
             macro_effect_counter: 0,
             host_prefix: None,
             retract_clean: None,

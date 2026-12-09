@@ -34,6 +34,7 @@ use crate::errors::VimError;
 use crate::execution::context::{InputContext, Validated};
 use crate::execution::engine::VimEngine;
 use crate::execution::host::{HostRequest, HostResult, RequestDisposition, SplitDirection};
+use crate::execution::host_typing::{HostTypeOutcome, HostTypeRequest};
 use crate::execution::safety_harness::SafetyHarness;
 use crate::keymap::{KeyClaim, KeyEvent, KeyHold};
 use crate::primitives::Offset;
@@ -185,6 +186,20 @@ pub trait VimHost: Document {
     ///
     /// Default: no-op.
     fn on_before_drain(&mut self) {}
+
+    /// Type a replayed key with the host's own rules.
+    ///
+    /// Called with [`HostCapability::HostTyping`] when a replay reaches a key
+    /// whose live route is the host's (see [`HostTypeRequest`]). Effects
+    /// before the key were applied already, so the host types into current
+    /// text. Report what the key did with [`HostTypeOutcome::Typed`];
+    /// [`HostTypeOutcome::Unsupported`] lets the engine type it;
+    /// [`HostTypeOutcome::Rejected`] stops the replay.
+    ///
+    /// Default: `Unsupported`.
+    fn type_key(&mut self, _request: &HostTypeRequest) -> HostTypeOutcome {
+        HostTypeOutcome::Unsupported
+    }
 
     /// Multi-buffer scope for cross-buffer read access.
     ///
@@ -351,6 +366,8 @@ pub struct VimSession<H: VimHost> {
     capabilities: HostCapabilitySet,
     safety: SafetyHarness,
     pub(crate) pending_deferred: Vec<DeferredAction>,
+    /// The host answered `Unsupported` once already: it is logged once.
+    unsupported_logged: bool,
 }
 
 impl<H: VimHost> VimSession<H> {
@@ -362,13 +379,14 @@ impl<H: VimHost> VimSession<H> {
     pub fn with_host(host: H) -> Self {
         let capabilities = host.capabilities().with_implications();
         let mut engine = VimEngine::new();
-        engine.set_native_insert(capabilities.has(HostCapability::NativeInsert));
+        Self::set_input_model(&mut engine, capabilities);
         Self {
             engine,
             host,
             capabilities,
             safety: SafetyHarness::new(),
             pending_deferred: Vec::new(),
+            unsupported_logged: false,
         }
     }
 
@@ -380,14 +398,20 @@ impl<H: VimHost> VimSession<H> {
     #[must_use]
     pub fn from_parts(mut engine: VimEngine, host: H) -> Self {
         let capabilities = host.capabilities().with_implications();
-        engine.set_native_insert(capabilities.has(HostCapability::NativeInsert));
+        Self::set_input_model(&mut engine, capabilities);
         Self {
             engine,
             host,
             capabilities,
             safety: SafetyHarness::new(),
             pending_deferred: Vec::new(),
+            unsupported_logged: false,
         }
+    }
+
+    const fn set_input_model(engine: &mut VimEngine, capabilities: HostCapabilitySet) {
+        engine.set_native_insert(capabilities.has(HostCapability::NativeInsert));
+        engine.set_host_typing(capabilities.has(HostCapability::HostTyping));
     }
 
     /// Decompose the session into its engine and host.
@@ -439,6 +463,7 @@ impl<H: VimHost> VimSession<H> {
 
         let mut host_requests = Vec::new();
         self.handle_sync_requests(response.host_requests(), &mut host_requests, 0);
+        self.type_by_host(response.host_type_request(), &mut host_requests);
 
         let drain_requests = self.drain_pending();
         host_requests.extend(drain_requests);
@@ -485,6 +510,7 @@ impl<H: VimHost> VimSession<H> {
                 // drain mode (see method doc comment).
                 let mut discarded = Vec::new();
                 self.handle_sync_requests(response.host_requests(), &mut discarded, 0);
+                self.type_by_host(response.host_type_request(), &mut discarded);
             }
             MacroOutput::TextBlock {
                 text,
@@ -696,8 +722,7 @@ impl<H: VimHost> VimSession<H> {
     /// also enables Scrolling).
     pub const fn upgrade_capability(&mut self, cap: HostCapability) {
         self.capabilities = self.capabilities.with(cap).with_implications();
-        self.engine
-            .set_native_insert(self.capabilities.has(HostCapability::NativeInsert));
+        Self::set_input_model(&mut self.engine, self.capabilities);
     }
 
     /// Remove a capability mid-session.
@@ -707,8 +732,7 @@ impl<H: VimHost> VimSession<H> {
     /// effects that require this capability.
     pub const fn downgrade_capability(&mut self, cap: HostCapability) {
         self.capabilities = self.capabilities.without(cap);
-        self.engine
-            .set_native_insert(self.capabilities.has(HostCapability::NativeInsert));
+        Self::set_input_model(&mut self.engine, self.capabilities);
     }
 
     // ── Session Lifecycle ────────────────────────────────────────────────
@@ -990,6 +1014,35 @@ impl<H: VimHost> VimSession<H> {
         }
     }
 
+    /// Hand the host a key the engine left for it to type, and finish the
+    /// key with the host's answer. A rejected key drops the keys still
+    /// pending, so the drain ends.
+    fn type_by_host(
+        &mut self,
+        request: Option<&HostTypeRequest>,
+        host_requests: &mut Vec<HostRequest>,
+    ) {
+        let Some(request) = request.cloned() else {
+            return;
+        };
+        // The text before the host typed: an external-edit node the answer
+        // makes starts from it.
+        let pre_text = self.host.text().to_owned();
+        let outcome = self.host.type_key(&request);
+        if outcome == HostTypeOutcome::Unsupported && !self.unsupported_logged {
+            self.unsupported_logged = true;
+            info!(
+                target: "vim::session",
+                "the host could not type {:?}; the engine types replayed keys it cannot type (logged once per session)",
+                request.key()
+            );
+        }
+        let response = self.engine.complete_host_typing(outcome);
+        self.deliver_effects(response.effects());
+        self.sync_internal_undo_nodes(&pre_text);
+        self.handle_sync_requests(response.host_requests(), host_requests, 0);
+    }
+
     /// With [`HostCapability::KeepHiddenTarget`], open the closed fold that
     /// hides the cursor's line. Runs when a key and its mapping end: Godot
     /// cannot draw a cursor in a closed fold, where Vim draws it on the fold
@@ -1110,6 +1163,7 @@ impl<H: VimHost> VimSession<H> {
                     self.sync_shadow_after_undo_redo(response.effects());
                     self.sync_internal_undo_nodes(&pre_text);
                     self.handle_sync_requests(response.host_requests(), &mut host_requests, 0);
+                    self.type_by_host(response.host_type_request(), &mut host_requests);
 
                     // Typed keys held behind a file request survive the
                     // flush and run next (getchar.c `flush_buffers()` with
@@ -1382,6 +1436,7 @@ impl<H: VimHost> VimSession<H> {
 /// Capabilities form a partial order (lattice). Some capabilities imply others:
 /// - `WindowManagement` implies `Scrolling`
 /// - `SubstitutePreview` implies `SearchHighlight`
+/// - `HostTyping` implies `NativeInsert`
 ///
 /// The engine uses declared capabilities to:
 /// 1. Filter/transform effects before delivery
@@ -1480,6 +1535,21 @@ pub enum HostCapability {
     /// Not part of [`HostCapabilitySet::FULL`]: it changes where the cursor
     /// ends, so a host turns it on by name.
     KeepHiddenTarget = 27,
+
+    // ── Replays typed by the host (bit 28) ──────────────────────────────
+    /// The host types replayed Insert keys with its own rules.
+    ///
+    /// When declared: a replayed key whose live route is the host's (a
+    /// printable character, `<BS>`, `<Tab>`, `<S-Tab>`, or a key typed over
+    /// a selection, in Insert mode with one cursor) is handed to
+    /// [`VimHost::type_key`], and a character that completes an
+    /// abbreviation or breaks the line at `'textwidth'` goes back to the
+    /// typeahead after the engine's part, to be typed the same way.
+    /// When absent: the engine types every replayed key.
+    ///
+    /// Implies [`HostCapability::NativeInsert`]. Not part of
+    /// [`HostCapabilitySet::FULL`]: a host turns it on by name.
+    HostTyping = 28,
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -1613,6 +1683,9 @@ impl HostCapabilitySet {
         }
         if bits & (1 << HostCapability::SubstitutePreview as u64) != 0 {
             bits |= 1 << HostCapability::SearchHighlight as u64;
+        }
+        if bits & (1 << HostCapability::HostTyping as u64) != 0 {
+            bits |= 1 << HostCapability::NativeInsert as u64;
         }
         Self(bits)
     }
@@ -2058,7 +2131,8 @@ pub fn fallback_effect(kind: EffectKind, caps: HostCapabilitySet) -> Option<Effe
         | HostCapability::Reindent
         | HostCapability::CommandWindow
         | HostCapability::NativeInsert
-        | HostCapability::KeepHiddenTarget => None,
+        | HostCapability::KeepHiddenTarget
+        | HostCapability::HostTyping => None,
     }
 }
 

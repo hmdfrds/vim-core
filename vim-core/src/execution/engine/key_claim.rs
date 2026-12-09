@@ -152,7 +152,7 @@ impl VimEngine {
     }
 
     /// Insert mode where the host types.
-    fn host_typing_claim(
+    pub(super) fn host_typing_claim(
         &self,
         key: KeyEvent,
         mapped: bool,

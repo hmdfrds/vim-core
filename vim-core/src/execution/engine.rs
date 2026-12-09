@@ -30,6 +30,7 @@ pub(crate) mod hooks;
 mod host_completion;
 mod host_cursor;
 mod host_prefix;
+mod host_typing_step;
 mod insert;
 mod insert_redo;
 mod key_claim;
@@ -251,6 +252,10 @@ pub struct VimEngine {
     /// keystrokes through the full pipeline. Set from `HostCapability::NativeInsert`
     /// by `VimSession` at construction.
     native_insert: bool,
+    /// A replay asks the host to type the keys it types live.
+    host_typing: bool,
+    /// The key a host-typing request waits for an answer on.
+    pending_host_type: Option<host_typing_step::PendingHostType>,
     /// Insert mapping prefixes go to the engine, which holds them, instead
     /// of being typed by the host at once.
     engine_held_prefixes: bool,
@@ -556,6 +561,12 @@ impl VimEngine {
         key: KeyEvent,
         ctx: InputContext<'_, D, Validated>,
     ) -> Response {
+        if !self.fork_active {
+            if let Some(response) = self.requeue_behind_host_request(key) {
+                return response;
+            }
+        }
+
         // A typed key behind a deferred file request, or behind keys held
         // for one, waits its turn in `drain_next_key`; past the typeahead
         // limit it is dropped.
@@ -644,6 +655,8 @@ impl VimEngine {
         let is_typed_key = drained_flags.is_none_or(|f| f.contains(TypeaheadFlags::TYPED));
         self.typeahead.key_flags = drained_flags.unwrap_or_else(TypeaheadFlags::user_typed);
         self.typeahead.stroke_note = None;
+        self.typeahead.skip_stroke = false;
+        self.typeahead.key_drained = drained_flags.is_some();
         let drained_stroke = self.typeahead.last_drained_stroke.take();
 
         // A key for a mapping prefix the host typed: take the typed text back
@@ -895,6 +908,17 @@ impl VimEngine {
         }
 
         self.note_key_tags();
+        // A key a mapping gave is replayed, like a drained one.
+        self.typeahead.key_drained |=
+            resolved_key != key || !resolved_flags.contains(TypeaheadFlags::TYPED);
+        if !mode.is_insert()
+            && !mode.is_replace()
+            && self.state.return_to() == crate::primitives::ReturnTo::None
+        {
+            self.typeahead.insert_opened_by_replay = self.typeahead.key_drained;
+        } else if drained_flags.is_none() {
+            self.typeahead.insert_opened_by_replay = false;
+        }
 
         // ── Alt-key decomposition for terminal hosts ──────────
         // When an Alt-modified key passed through mapping expansion without

@@ -91,6 +91,7 @@ mod host_notification;
 mod host_owned;
 mod host_response;
 mod host_session;
+mod host_typing;
 mod key_notation;
 pub mod multi_cursor;
 mod multi_cursor_executor;
@@ -103,6 +104,7 @@ pub use host_response::{
     ScrollPlacement, SearchMatchInfo, SelectionInfo, SubstitutePreviewState,
 };
 pub use host_session::{HostSession, UnknownRequestError};
+pub use host_typing::{HostTypeOutcome, HostTypeRequest};
 pub use multi_cursor_executor::MultiCursorContext;
 pub use session_host::SessionHost;
 mod insert_handler;

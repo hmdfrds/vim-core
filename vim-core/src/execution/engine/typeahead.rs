@@ -106,7 +106,7 @@ bitflags! {
     /// - **Live insert detection**: `TYPED` distinguishes real user input
     ///   from replayed/expanded keys.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-    pub(in crate::execution::engine) struct TypeaheadFlags: u8 {
+    pub(in crate::execution::engine) struct TypeaheadFlags: u16 {
         /// Key is eligible for mapping expansion (Neovim RM_YES).
         const REMAPPABLE = 0b0001;
         /// Key came from user typing (controls recording, `is_live_insert_input`).
@@ -125,6 +125,14 @@ bitflags! {
         /// The removal of a mapping prefix the host typed: recorded
         /// nowhere.
         const RETRACT    = 0b100_0000;
+        /// A character put back after the abbreviation it completed: it
+        /// expands none (getchar.c `tb_no_abbr_cnt`).
+        const NO_ABBREV  = 0b1000_0000;
+        /// A character put back after the `'textwidth'` break it made: it
+        /// formats nothing again.
+        const FORMATTED  = 0b1_0000_0000;
+        /// A key the host could not type: the engine types it.
+        const ENGINE_TYPES = 0b10_0000_0000;
     }
 }
 
