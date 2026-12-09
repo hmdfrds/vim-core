@@ -1786,7 +1786,7 @@ impl VimEngine {
     ///
     /// Idempotent: no-op if not currently recording.
     pub fn abort_recording(&mut self) {
-        self.recording.buffer = None;
+        self.recording.discard();
         self.state.macros_mut().stop_recording();
         self.parser.set_recording(None);
     }
@@ -2104,7 +2104,7 @@ impl VimEngine {
     pub fn emergency_reset(&mut self) {
         self.reset();
         self.is_repeating = false;
-        self.recording.buffer = None;
+        self.recording.discard();
         self.command_line_session = None;
         self.sticky_session = None;
         self.cmd_buffer = None;

@@ -866,7 +866,7 @@ impl VimEngine {
                         && self.recording.buffer.is_some()
                         && is_typed_key
                     {
-                        self.record_key(key, &mut response);
+                        self.record_pending_key(key, &mut response);
                     }
                     return response;
                 }
@@ -1197,7 +1197,11 @@ impl VimEngine {
             //    expansion RHS keys are NOT recorded — only the original user
             //    keystroke that triggered them is recorded.
             if was_recording && self.recording.buffer.is_some() && is_typed_key {
-                self.record_key(key, &mut response);
+                if resolved_key == key {
+                    self.record_key(key, &mut response);
+                } else {
+                    self.record_pending_key(key, &mut response);
+                }
             }
 
             response = self.register_pending_host_requests(response);

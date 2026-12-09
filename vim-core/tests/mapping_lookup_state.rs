@@ -294,3 +294,16 @@ fn timeout_looks_up_the_keys_after_the_first_again() {
     }
     assert_eq!(s.text(), "jK\n");
 }
+
+/// getchar.c `get_recorded()`: the keys that stopped the recording are not
+/// in the register, also when the stopping `q` broke a pending prefix.
+#[test]
+fn stopping_q_that_broke_a_prefix_is_not_recorded() {
+    let config = "nnoremap ,ab X\nnnoremap a x";
+    let s = run("abc\n", config, "qq,aq");
+    assert_eq!(s.get_register('q').map(|r| r.0), Some(",a".to_owned()));
+    let s = run("abc\n", config, "qq2,aq");
+    assert_eq!(s.get_register('q').map(|r| r.0), Some("2,a".to_owned()));
+    let s = run("abc\n", config, "qqxq");
+    assert_eq!(s.get_register('q').map(|r| r.0), Some("x".to_owned()));
+}
