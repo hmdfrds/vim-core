@@ -253,18 +253,6 @@ impl super::VimEngine {
         ConfigResponse { response, outcome }
     }
 
-    /// Run a config file's text as [`source_script`](Self::source_script)
-    /// runs a config without a name with [`TrustAll`], which allows every
-    /// command. The response ends with "Config file sourced".
-    #[deprecated(
-        since = "0.10.0",
-        note = "use `source_script`, whose host judges each command and which says what \
-                the config came to; `source_config_text` goes in v0.11.0"
-    )]
-    pub fn source_config_text(&mut self, text: &str) -> Response {
-        self.source_config_named("", text, 1)
-    }
-
     /// Run the config `text` named `name` as
     /// [`source_script`](Self::source_script) runs it with [`TrustAll`],
     /// as the `depth`th of the files that run, as when a host answers
