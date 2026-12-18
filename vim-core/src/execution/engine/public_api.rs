@@ -2197,18 +2197,25 @@ impl VimEngine {
 
         let state = self.parser.state();
 
-        let (title, static_hints, has_operator, prefix_key) = match state {
+        let (title, static_hints, operator, prefix_key) = match state {
             InputState::AwaitingPrefix {
                 prefix, operator, ..
             } => {
                 let (title, table) = hints::builtin_prefix_hints(*prefix)?;
-                (title, table, operator.is_some(), KeyEvent::char(*prefix))
+                (title, table, *operator, KeyEvent::char(*prefix))
             }
             InputState::AwaitingWindowCommand { .. } => {
                 let (title, table) = hints::window_prefix_hints();
-                (title, table, false, KeyEvent::ctrl('w'))
+                (title, table, None, KeyEvent::ctrl('w'))
             }
             _ => return None,
+        };
+        let has_operator = operator.is_some();
+        // The table the prefix key was looked up in: Operator-pending when it
+        // followed an operator, else the mode's own.
+        let prefix_mode = match operator {
+            Some(op) if !self.mode().is_visual() => Mode::OperatorPending(op),
+            _ => self.mode(),
         };
 
         // Collect into a map keyed by display string; user mappings shadow built-ins.
@@ -2228,7 +2235,7 @@ impl VimEngine {
         }
 
         // Overlay user mapping continuations (shadow built-ins by key).
-        if let Some(mm) = MappingMode::from_mode(self.mode()) {
+        if let Some(mm) = MappingMode::lookup_for(prefix_mode) {
             for (continuation_key, entry) in keymap.list_continuations(mm, &[prefix_key]) {
                 let key_display =
                     crate::VimString::from(continuation_key.to_vim_notation().as_ref());
@@ -2266,7 +2273,7 @@ impl VimEngine {
             return None;
         }
 
-        let mm = MappingMode::from_mode(self.mode())?;
+        let mm = self.next_key_mapping_mode(*pending.first()?)?;
         let continuations = keymap.list_continuations(mm, pending);
         if continuations.is_empty() {
             return None;

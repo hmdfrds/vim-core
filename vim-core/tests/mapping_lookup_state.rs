@@ -449,3 +449,33 @@ fn claim_and_process_agree_in_visual_and_select() {
         }
     }
 }
+
+/// The keys a hint lists after the typed prefix, in Vim notation.
+fn hint_keys(config: &str, keys: &str) -> Option<Vec<String>> {
+    let s = run("abc def\n", config, keys);
+    let engine = s.engine();
+    engine
+        .key_hints(engine.keymap())
+        .map(|info| info.hints.into_iter().map(|h| h.key.to_string()).collect())
+}
+
+/// Hints list the mappings of the table the prefix was looked up in.
+#[test]
+fn key_hints_read_the_table_of_the_prefix() {
+    let has_a = |config: &str, keys: &str| {
+        hint_keys(config, keys).is_some_and(|keys| keys.iter().any(|k| k == "a"))
+    };
+    assert!(has_a("onoremap ,a l", "d,"));
+    assert!(has_a("xnoremap ,a l", "v,"));
+    assert!(has_a("vnoremap ,a l", "v,"));
+    assert!(has_a("snoremap ,a l", "v<C-g>,"));
+    assert!(has_a("vnoremap ,a l", "v<C-g>,"));
+    assert!(!has_a("xnoremap ,a l\nsnoremap ,b l", "v<C-g>,"));
+    assert!(!has_a("nnoremap ,a l\nonoremap ,b l", "d,"));
+    let has_x = |config: &str, keys: &str| {
+        hint_keys(config, keys).is_some_and(|keys| keys.iter().any(|k| k == "x"))
+    };
+    assert!(has_x("onoremap gx l", "dg"));
+    assert!(!has_x("nnoremap gx l", "dg"));
+    assert!(has_x("nnoremap gx l", "g"));
+}

@@ -643,6 +643,10 @@ impl Keymap {
     /// entry is returned.
     ///
     /// Used by the which-key infobox to show available next keys after a prefix.
+    ///
+    /// For [`VisualOnly`](MappingMode::VisualOnly) and
+    /// [`SelectOnly`](MappingMode::SelectOnly) the `:vmap` mappings of each
+    /// layer count too, as in [`lookup`](Self::lookup).
     #[must_use]
     pub fn list_continuations(
         &self,
@@ -654,16 +658,26 @@ impl Keymap {
         let mut results = Vec::new();
         let depth = prefix.len();
 
-        // Collect tries in priority order: buffer-local > filetype > global.
-        let buf_trie = self.buf_table(mm);
-        let ft_trie = self
+        // Collect tries in priority order: buffer-local > filetype > global,
+        // in each layer the mode's own table before the `:vmap` one.
+        let ft_maps = self
             .active_filetype
             .as_deref()
-            .and_then(|ft| self.filetype_maps.get(ft))
-            .map(|ft_maps| &ft_maps[mm]);
-        let global_trie = self.user_table(mm);
+            .and_then(|ft| self.filetype_maps.get(ft));
+        let shared = mm.shared_visual();
+        let tries = [self.buf_table(mm), shared.and_then(|v| self.buf_table(v))]
+            .into_iter()
+            .chain([
+                ft_maps.map(|maps| &maps[mm]),
+                shared.and_then(|v| ft_maps.map(|maps| &maps[v])),
+            ])
+            .chain([
+                Some(self.user_table(mm)),
+                shared.map(|v| self.user_table(v)),
+            ])
+            .flatten();
 
-        for trie in buf_trie.into_iter().chain(ft_trie).chain(Some(global_trie)) {
+        for trie in tries {
             for (lhs, entry) in trie.entries() {
                 if lhs.len() == depth + 1 && lhs.get(..depth) == Some(prefix) {
                     if let Some(&continuation_key) = lhs.get(depth) {
