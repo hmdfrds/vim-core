@@ -371,6 +371,17 @@ impl VimEngine {
         response
     }
 
+    /// Cancel the command line: one from `<C-o>` restarts the Insert, as
+    /// `getcmdline()` returning no line leaves `restart_edit` set.
+    fn cancel_command_line_at<D: Document>(
+        &mut self,
+        ctx: &InputContext<'_, D, Validated>,
+    ) -> Response {
+        let mut response = self.cancel_command_line();
+        self.return_after_command_line(&mut response, ctx.doc().text(), ctx.cursor_offset().get());
+        response
+    }
+
     /// `text` and `cursor` are the text and cursor before the command.
     fn maybe_return_to_mode(&mut self, response: &mut Response, text: Option<(&str, usize)>) {
         // Vim normal.c normal_end(): Insert restarts only once Visual has
@@ -2349,7 +2360,7 @@ impl VimEngine {
         ctx: InputContext<'_, D, Validated>,
     ) -> Response {
         match result {
-            CommandLineResult::Cancel => self.cancel_command_line(),
+            CommandLineResult::Cancel => self.cancel_command_line_at(&ctx),
             CommandLineResult::Commit => self.commit_command_line(ctx),
             CommandLineResult::Edit(edit) => {
                 // Tab completion is handled at engine level (needs commands layer)
@@ -2370,7 +2381,7 @@ impl VimEngine {
                 if matches!(edit, crate::primitives::CommandLineEdit::Backspace)
                     && self.state.command_line().input().is_empty()
                 {
-                    return self.cancel_command_line();
+                    return self.cancel_command_line_at(&ctx);
                 }
 
                 let effects = crate::commands::command_line::effects::edit(*edit);

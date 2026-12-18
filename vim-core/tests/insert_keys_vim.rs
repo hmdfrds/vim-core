@@ -221,3 +221,22 @@ fn ctrl_o_puts_the_cursor_on_the_last_character() {
         assert_eq!(session.cursor_offset(), cursor, "{keys}");
     }
 }
+
+/// A command line from Insert `<C-o>` that is cancelled runs nothing, and
+/// Insert restarts as after a command: `nv_colon()` and `nv_search()`
+/// (normal.c) get no line from `getcmdline()` (ex_getln.c) and leave
+/// `restart_edit` set, so `normal_cmd()` ends in `edit()`.
+#[test]
+fn a_cancelled_ctrl_o_command_line_returns_to_insert() {
+    use vim_core::primitives::Mode;
+    for keys in [
+        "Afoo<C-o>:<Esc>x",
+        "Afoo<C-o>:ec<C-c>x",
+        "Afoo<C-o>:<BS>x",
+        "Afoo<C-o>/oo<Esc>x",
+    ] {
+        let (session, mode) = mode_after("ab\n", "", keys);
+        assert_eq!(mode, Mode::Insert, "{keys}");
+        assert_eq!(session.text(), "abfoox\n", "{keys}");
+    }
+}
