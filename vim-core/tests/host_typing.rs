@@ -692,6 +692,60 @@ fn an_external_edit_inside_insert_keeps_the_record() {
     }
 }
 
+/// The host accepts a completion on `key`: it inserts `rest` at the caret
+/// and reports that as the key's edit.
+fn accept(s: &mut VimSession<Editor>, key: KeyEvent, rest: &str) {
+    let at = s.host().cursor;
+    let edit = s.host_mut().replace(at, at, rest, at + rest.len());
+    let _ = s.reconcile_typed_edit(edit, key);
+}
+
+/// A completion a commit character accepts (`.` after `fo` giving
+/// `foobar.`) is made again as its text; a `(` the host closes stays the
+/// key.
+#[test]
+fn a_completion_a_commit_character_accepts_replays_as_its_text() {
+    let mut s = editor("x\nx\n", 0);
+    feed(&mut s, "A");
+    type_live(&mut s, "fo");
+    accept(&mut s, KeyEvent::char('.'), "obar.");
+    type_live(&mut s, "(");
+    feed(&mut s, "<Esc>j.");
+    assert_eq!(text(&s), "xfoobar.()\nxfoobar.()\n");
+    assert_eq!(requested(&s), ["f", "o", "("]);
+}
+
+/// A completion the host accepts on `<Tab>` or `<CR>` is not what typing
+/// the key makes: `.`, a count and a macro make the accepted text again,
+/// and the host is asked only for the keys it typed.
+#[test]
+fn a_completion_accepted_by_a_key_replays_as_its_text() {
+    for key in [KeyEvent::new(Key::Tab, Modifiers::NONE), KeyEvent::enter()] {
+        let name = key.to_vim_notation().into_owned();
+        let mut s = editor("x\nx\n", 0);
+        feed(&mut s, "A");
+        type_live(&mut s, "fo");
+        accept(&mut s, key, "obar");
+        feed(&mut s, "<Esc>j.");
+        assert_eq!(text(&s), "xfoobar\nxfoobar\n", "{name}");
+        assert_eq!(requested(&s), ["f", "o"], "{name}");
+
+        let mut s = editor("x\n", 0);
+        feed(&mut s, "2A");
+        type_live(&mut s, "fo");
+        accept(&mut s, key, "obar");
+        feed(&mut s, "<Esc>");
+        assert_eq!(text(&s), "xfoobarfoobar\n", "{name}");
+
+        let mut s = editor("x\nx\n", 0);
+        feed(&mut s, "qqA");
+        type_live(&mut s, "fo");
+        accept(&mut s, key, "obar");
+        feed(&mut s, "<Esc>j0q@q");
+        assert_eq!(text(&s), "xfoobar\nxfoobar\n", "{name}");
+    }
+}
+
 /// A key typed over a selection is replayed by the host over the same
 /// selection.
 #[test]

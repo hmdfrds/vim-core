@@ -18,7 +18,8 @@
 //! macro all ask again for the keys the host typed, also one it answered
 //! with more than itself (`(` giving `()`), as Vim types its redo buffer
 //! again with its own rules: each replay makes what typing the same keys
-//! there makes.
+//! there makes. An answer that is not what typing the key makes (a
+//! completion the host accepted on `<Tab>`) is made again as that edit.
 
 use crate::execution::ExternalEdit;
 use crate::keymap::KeyEvent;

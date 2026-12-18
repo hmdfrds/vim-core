@@ -123,11 +123,68 @@ fn caret_step(
     })
 }
 
+/// Whether the host's `edit` for `key` is what typing that key makes, by
+/// any typing rules: for a character, the character alone, after blanks
+/// that replace blanks before the caret (a dedent), or before the closer
+/// `pairs` (the default pairs when unset) adds for it; a deletion back from
+/// the caret for `<BS>`; blanks for `<Tab>` and `<S-Tab>`. A completion
+/// accepted by the key is not, and a replay makes the edit again.
+pub(super) fn typing_edit(
+    key: KeyEvent,
+    pre: &str,
+    caret: Option<usize>,
+    edit: &ExternalEdit,
+    pairs: Option<&AutoPairs>,
+) -> bool {
+    let Some(caret) = caret else {
+        return false;
+    };
+    let offset = edit.deleted.start().get().min(pre.len());
+    let end = edit.deleted.end().get().min(pre.len());
+    let inserted = edit.inserted.as_str();
+    let after = edit.caret_after.get();
+    let blanks = |s: &str| s.chars().all(|c| c == ' ' || c == '\t');
+    match key.key() {
+        Key::Char(c) => {
+            if offset == end && inserted.is_empty() {
+                return true;
+            }
+            let Some((typed, tail)) = after
+                .checked_sub(offset)
+                .filter(|&n| inserted.is_char_boundary(n))
+                .map(|n| inserted.split_at(n))
+            else {
+                return false;
+            };
+            let Some(lead) = typed.strip_suffix(c) else {
+                return false;
+            };
+            let default_pairs = AutoPairs::default();
+            let pairs = pairs.unwrap_or(&default_pairs);
+            let closer = tail.is_empty()
+                || pairs.pairs.iter().any(|p| {
+                    let mut buf = [0u8; 4];
+                    p.open == c && tail == p.close.encode_utf8(&mut buf)
+                });
+            let deleted = pre.get(offset..end).unwrap_or_default();
+            closer
+                && blanks(lead)
+                && blanks(deleted)
+                && (deleted.is_empty() || end == caret)
+                && (lead.is_empty() || !deleted.is_empty())
+        }
+        Key::Backspace => inserted.is_empty() && offset < caret && caret <= end,
+        Key::Tab => pre.get(offset..end).is_some_and(blanks) && blanks(inserted),
+        _ => false,
+    }
+}
+
 /// How a replay types a key the host typed live.
 #[derive(Clone, Copy)]
 pub(crate) enum Retype<'a> {
-    /// The host is asked to type it again.
-    Host,
+    /// The host is asked to type it again; the engine's auto-pairs, for
+    /// the closers typing a key may add.
+    Host(Option<&'a AutoPairs>),
     /// The engine types it, with these auto-pairs.
     Engine(Option<&'a AutoPairs>),
 }
@@ -159,8 +216,10 @@ pub(crate) fn typed_key_stroke(
         result.map(|r| r.effects.as_slice() == edit_effects(offset, old_len, inserted, after))
     };
     let pairs = match retype {
-        Retype::Host if at && plain => return (InsertStroke::Key(key), true),
-        Retype::Host => None,
+        Retype::Host(pairs) if at && plain && typing_edit(key, pre, caret, edit, pairs) => {
+            return (InsertStroke::Key(key), true);
+        }
+        Retype::Host(_) => None,
         Retype::Engine(pairs) => pairs,
     };
     let engine_like = match key.key() {
@@ -642,6 +701,59 @@ mod tests {
                 cursor: 2
             }
         );
+    }
+
+    fn typed(pre: &str, caret: usize, from: usize, to: usize, text: &str, after: usize) -> bool {
+        let edit = ExternalEdit::new(
+            Range::new(Offset::new(from), Offset::new(to)),
+            text,
+            Offset::new(after),
+            ExternalEditKind::Typed,
+        );
+        typing_edit(
+            KeyEvent::char(text.trim().chars().last().unwrap_or(' ')),
+            pre,
+            Some(caret),
+            &edit,
+            None,
+        )
+    }
+
+    #[test]
+    fn a_character_with_a_closer_or_a_dedent_is_typing() {
+        // The character, with the closer of its pair, after a dedent.
+        assert!(typed("ab", 2, 2, 2, "x", 3));
+        let edit = ExternalEdit::new(
+            Range::new(Offset::new(1), Offset::new(1)),
+            "()",
+            Offset::new(2),
+            ExternalEditKind::Typed,
+        );
+        assert!(typing_edit(KeyEvent::char('('), "a", Some(1), &edit, None));
+        assert!(typed("\t\t", 2, 0, 2, "\t}", 2));
+        // A completion a commit character accepts.
+        assert!(!typed("fo", 2, 2, 2, "obar.", 7));
+        let edit = ExternalEdit::new(
+            Range::new(Offset::new(0), Offset::new(2)),
+            "foobar.",
+            Offset::new(7),
+            ExternalEditKind::Typed,
+        );
+        assert!(!typing_edit(
+            KeyEvent::char('.'),
+            "fo",
+            Some(2),
+            &edit,
+            None
+        ));
+        // A closer the pairs do not add.
+        let edit = ExternalEdit::new(
+            Range::new(Offset::new(0), Offset::new(0)),
+            "<>",
+            Offset::new(1),
+            ExternalEditKind::Typed,
+        );
+        assert!(!typing_edit(KeyEvent::char('<'), "", Some(0), &edit, None));
     }
 
     #[test]

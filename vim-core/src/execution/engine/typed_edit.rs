@@ -152,7 +152,7 @@ impl VimEngine {
         let caret_after = edit.caret_after;
         let selected = self.typeahead.stroke_note.take();
         let retype = if key.is_some_and(|k| self.host_would_type(k)) {
-            super::insert_redo::Retype::Host
+            super::insert_redo::Retype::Host(self.options.auto_pairs())
         } else {
             super::insert_redo::Retype::Engine(self.options.auto_pairs())
         };

@@ -258,6 +258,10 @@ impl super::VimEngine {
         if self.recording.buffer.is_none() || self.fork_active {
             return;
         }
+        let caret = self
+            .state
+            .insert_state()
+            .and_then(super::typed_edit::session_caret);
         let entry = self.shadow.as_ref().and_then(|shadow| {
             let pre = shadow.text();
             let start = edit.deleted.start().get().min(pre.len());
@@ -271,7 +275,18 @@ impl super::VimEngine {
                 })
                 .unwrap_or(end);
             match how {
-                HostRecord::Typed if super::key_claim::insert_acts(&key) => return None,
+                HostRecord::Typed
+                    if super::key_claim::insert_acts(&key)
+                        && super::insert_redo::typing_edit(
+                            key,
+                            pre,
+                            caret,
+                            edit,
+                            self.options.auto_pairs(),
+                        ) =>
+                {
+                    return None
+                }
                 HostRecord::Key => return None,
                 HostRecord::Typed | HostRecord::Selected => {}
             }
