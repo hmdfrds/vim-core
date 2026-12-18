@@ -497,34 +497,19 @@ impl<H: VimHost> VimSession<H> {
             return false;
         };
 
-        match output {
-            MacroOutput::Key(key) => {
-                let pre_text = self.host.text().to_owned();
-                let ctx = Self::build_context(&self.host, &self.safety);
-                let response = self.engine.process(key, ctx);
+        let MacroOutput::Key(key) = output;
+        let pre_text = self.host.text().to_owned();
+        let ctx = Self::build_context(&self.host, &self.safety);
+        let response = self.engine.process(key, ctx);
 
-                self.deliver_effects(response.effects());
-                self.sync_shadow_after_undo_redo(response.effects());
-                self.sync_internal_undo_nodes(&pre_text);
-                // Async requests are intentionally discarded in single-step
-                // drain mode (see method doc comment).
-                let mut discarded = Vec::new();
-                self.handle_sync_requests(response.host_requests(), &mut discarded, 0);
-                self.type_by_host(response.host_type_request(), &mut discarded);
-            }
-            MacroOutput::TextBlock {
-                text,
-                cursor_offset,
-            } => {
-                // Text blocks are direct insertions from macro replay.
-                // Build Insert + SetCursor effects and deliver them.
-                let cursor = self.host.cursor_offset();
-                let insert_effect = Effect::insert(Offset::new(cursor), &text);
-                let cursor_effect =
-                    Effect::set_cursor(Offset::new(cursor.saturating_add(cursor_offset)));
-                self.host.apply_effects(&[insert_effect, cursor_effect]);
-            }
-        }
+        self.deliver_effects(response.effects());
+        self.sync_shadow_after_undo_redo(response.effects());
+        self.sync_internal_undo_nodes(&pre_text);
+        // Async requests are intentionally discarded in single-step
+        // drain mode (see method doc comment).
+        let mut discarded = Vec::new();
+        self.handle_sync_requests(response.host_requests(), &mut discarded, 0);
+        self.type_by_host(response.host_type_request(), &mut discarded);
 
         true
     }
@@ -1147,44 +1132,30 @@ impl<H: VimHost> VimSession<H> {
                 break;
             }
 
-            match output {
-                MacroOutput::Key(key) => {
-                    let pre_text = self.host.text().to_owned();
-                    let ctx = Self::build_context(&self.host, &self.safety);
-                    let response = self.engine.process(key, ctx);
-                    let consumed = response.consumed();
+            let MacroOutput::Key(key) = output;
+            let pre_text = self.host.text().to_owned();
+            let ctx = Self::build_context(&self.host, &self.safety);
+            let response = self.engine.process(key, ctx);
+            let consumed = response.consumed();
 
-                    let has_error = response
-                        .effects()
-                        .iter()
-                        .any(|e| matches!(e, Effect::ShowError { .. }));
+            let has_error = response
+                .effects()
+                .iter()
+                .any(|e| matches!(e, Effect::ShowError { .. }));
 
-                    self.deliver_effects(response.effects());
-                    self.sync_shadow_after_undo_redo(response.effects());
-                    self.sync_internal_undo_nodes(&pre_text);
-                    self.handle_sync_requests(response.host_requests(), &mut host_requests, 0);
-                    self.type_by_host(response.host_type_request(), &mut host_requests);
+            self.deliver_effects(response.effects());
+            self.sync_shadow_after_undo_redo(response.effects());
+            self.sync_internal_undo_nodes(&pre_text);
+            self.handle_sync_requests(response.host_requests(), &mut host_requests, 0);
+            self.type_by_host(response.host_type_request(), &mut host_requests);
 
-                    // Typed keys held behind a file request survive the
-                    // flush and run next (getchar.c `flush_buffers()` with
-                    // FLUSH_MINIMAL keeps typed keys).
-                    if !consumed || has_error {
-                        self.engine.abort_replay();
-                        if !self.engine.holds_typed_keys() {
-                            break;
-                        }
-                    }
-                }
-                MacroOutput::TextBlock {
-                    text,
-                    cursor_offset,
-                } => {
-                    let cursor = self.host.cursor_offset();
-                    let effects = [
-                        Effect::insert(Offset::new(cursor), &text),
-                        Effect::set_cursor(Offset::new(cursor.saturating_add(cursor_offset))),
-                    ];
-                    self.host.apply_effects(&effects);
+            // Typed keys held behind a file request survive the
+            // flush and run next (getchar.c `flush_buffers()` with
+            // FLUSH_MINIMAL keeps typed keys).
+            if !consumed || has_error {
+                self.engine.abort_replay();
+                if !self.engine.holds_typed_keys() {
+                    break;
                 }
             }
         }

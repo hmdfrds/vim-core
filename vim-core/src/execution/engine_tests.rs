@@ -2286,13 +2286,9 @@ fn macro_aborts_on_effect_limit() {
     let mut drained = 0;
     while let Some(output) = engine.drain_next_key() {
         drained += 1;
-        match output {
-            MacroOutput::Key(key) => {
-                let ctx = InputContext::new(&doc, 0).validate().unwrap();
-                let _response = engine.process(key, ctx);
-            }
-            MacroOutput::TextBlock { .. } => {}
-        }
+        let MacroOutput::Key(key) = output;
+        let ctx = InputContext::new(&doc, 0).validate().unwrap();
+        let _response = engine.process(key, ctx);
         if drained > 200 {
             panic!("drain loop did not terminate");
         }
@@ -3922,9 +3918,7 @@ fn expr_mapping_noremap_round_trip() {
     // Step 4: Drain the injected key — it should produce a cursor-move effect
     assert!(engine.has_pending_keys(), "injected keys should be pending");
     let drained_output = engine.drain_next_key().expect("should have a pending key");
-    let MacroOutput::Key(drained_key) = drained_output else {
-        panic!("expected MacroOutput::Key, got {:?}", drained_output);
-    };
+    let MacroOutput::Key(drained_key) = drained_output;
     let ctx2 = InputContext::new(&doc, 0).validate().unwrap();
     let result = engine.process(drained_key, ctx2);
     assert!(
@@ -4160,9 +4154,7 @@ fn silent_expr_mapping_suppresses_messages() {
     // Step 4: Drain and process the injected Ctrl-G key
     assert!(engine.has_pending_keys(), "injected keys should be pending");
     let drained_output = engine.drain_next_key().expect("should have a pending key");
-    let MacroOutput::Key(drained_key) = drained_output else {
-        panic!("expected MacroOutput::Key, got {:?}", drained_output);
-    };
+    let MacroOutput::Key(drained_key) = drained_output;
     let ctx = InputContext::new(&doc, 0).validate().unwrap();
     let result = engine.process(drained_key, ctx);
 
@@ -4220,9 +4212,7 @@ fn non_silent_expr_mapping_preserves_messages() {
 
     // Drain and process the injected key
     let drained_output = engine.drain_next_key().expect("should have a pending key");
-    let MacroOutput::Key(drained_key) = drained_output else {
-        panic!("expected MacroOutput::Key, got {:?}", drained_output);
-    };
+    let MacroOutput::Key(drained_key) = drained_output;
     let ctx = InputContext::new(&doc, 0).validate().unwrap();
     let result = engine.process(drained_key, ctx);
 
@@ -4340,9 +4330,7 @@ fn silent_mapping_preserves_show_error() {
     // from typeahead.
     if engine.has_pending_keys() {
         let next_output = engine.drain_next_key().unwrap();
-        let MacroOutput::Key(next_key) = next_output else {
-            panic!("expected MacroOutput::Key, got {:?}", next_output);
-        };
+        let MacroOutput::Key(next_key) = next_output;
         let ctx2 = InputContext::new(&doc, 0).validate().unwrap();
         let r2 = engine.process(next_key, ctx2);
         // ShowError from 'fZ' failure should NOT be filtered by <silent>
@@ -5088,9 +5076,7 @@ fn expr_mapping_result_resolves_action_name() {
         "injected action key should be pending"
     );
     let drained_output = engine.drain_next_key().expect("should have a pending key");
-    let MacroOutput::Key(drained_key) = drained_output else {
-        panic!("expected MacroOutput::Key, got {:?}", drained_output);
-    };
+    let MacroOutput::Key(drained_key) = drained_output;
     let ctx = InputContext::new(&doc, 0).validate().unwrap();
     let result = engine.process(drained_key, ctx);
 

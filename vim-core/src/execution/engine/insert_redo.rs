@@ -204,7 +204,37 @@ fn step_chars(text: &str, at: usize, n: u32, back: bool) -> usize {
     }
 }
 
+/// Byte offset `jump` characters after (before, when negative) `at` in
+/// `text`, on a character boundary.
+pub(super) fn jump_chars(text: &str, at: usize, jump: i64) -> usize {
+    let mut at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    let n = u32::try_from(jump.unsigned_abs()).unwrap_or(u32::MAX);
+    step_chars(text, at, n, jump < 0)
+}
+
 impl VimEngine {
+    /// Make a macro's edit outside Insert and Replace: the edit at `caret`
+    /// with the cursor left after it, as a text block was inserted.
+    pub(super) fn replay_macro_edit(
+        &mut self,
+        stroke: InsertStroke,
+        text: &str,
+        caret: usize,
+    ) -> Response {
+        match stroke {
+            InsertStroke::Edit {
+                back,
+                forward,
+                text: inserted,
+                cursor,
+            } => self.replay_edit(text, caret, back, forward, &inserted, cursor),
+            InsertStroke::Key(_) | InsertStroke::Selected { .. } => Response::consumed_empty(),
+        }
+    }
+
     /// Queue `strokes` at the front of the typeahead, `rounds` times, with
     /// `<CR>` before each round after the first for `o`/`O` (edit.c
     /// `start_redo_ins()`), then `<Esc>` when `esc`.

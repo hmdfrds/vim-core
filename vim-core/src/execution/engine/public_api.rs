@@ -2118,6 +2118,7 @@ impl VimEngine {
         self.state.undo_tree_mut().abandon_pending();
         self.fork_active = false;
         self.pending_host_type = None;
+        self.macro_anchor = None;
         self.shadow_generation = None;
         self.state.syntax_selection_mut().clear();
         self.state.set_sticky_column(None);
@@ -2671,6 +2672,7 @@ impl From<VimState> for VimEngine {
             shadow_generation: None,
             last_external_edit_node: None,
             last_force_committed_node: None,
+            macro_anchor: None,
             native_insert: false,
             host_typing: false,
             pending_host_type: None,

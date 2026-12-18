@@ -307,32 +307,20 @@ impl super::VimEngine {
                 break;
             };
 
-            match output {
-                super::macro_replay::MacroOutput::Key(key) => {
-                    let input_ctx = engine.build_shadow_input(&shadow_doc, &ctx);
-                    let mut key_response = engine.process(key, input_ctx);
+            let super::macro_replay::MacroOutput::Key(key) = output;
+            let input_ctx = engine.build_shadow_input(&shadow_doc, &ctx);
+            let mut key_response = engine.process(key, input_ctx);
 
-                    if !key_response.host_requests().is_empty() {
-                        aborted = true;
-                        break;
-                    }
+            if !key_response.host_requests().is_empty() {
+                aborted = true;
+                break;
+            }
 
-                    let effects = key_response.take_effects();
-                    if Self::apply_shadow_effects(effects, &mut shadow_doc, &mut ctx) {
-                        aborted = true;
-                        abort_reason = ShadowAbortReason::HostInteractionRequired;
-                        break;
-                    }
-                }
-                super::macro_replay::MacroOutput::TextBlock {
-                    text,
-                    cursor_offset,
-                } => {
-                    // Apply text block directly to shadow document at current cursor.
-                    let insert_pos = ctx.cursor();
-                    shadow_doc.apply_insert(insert_pos, &text);
-                    ctx.set_cursor(insert_pos + cursor_offset);
-                }
+            let effects = key_response.take_effects();
+            if Self::apply_shadow_effects(effects, &mut shadow_doc, &mut ctx) {
+                aborted = true;
+                abort_reason = ShadowAbortReason::HostInteractionRequired;
+                break;
             }
             ctx.increment_keys_processed();
         }

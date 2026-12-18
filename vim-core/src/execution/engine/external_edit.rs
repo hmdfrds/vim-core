@@ -42,6 +42,11 @@ impl VimEngine {
     pub fn apply_external_edit(&mut self, edit: ExternalEdit) -> Response {
         debug!(target: "vim::engine::external", "applying external edit (kind={:?}, deleted={}, inserted={})", edit.kind, edit.deleted.len(), edit.inserted.len());
         self.resolve_host_prefix_by_edit(edit.deleted, &edit.inserted);
+        self.shift_macro_anchor(
+            edit.deleted.start().get(),
+            edit.deleted.len(),
+            edit.inserted.len(),
+        );
         if edit.kind == crate::execution::ExternalEditKind::Typed
             && self.typed_edit_reaches_session()
         {
@@ -378,14 +383,34 @@ impl VimEngine {
         let inserted = edit.inserted.clone();
         let caret_after = edit.caret_after();
         let deleted_range_start = edit.deleted().start().get();
-        let record_macro = edit.kind.recorded_for_macro();
+        let record_macro = edit.kind.recorded_for_macro() && self.recording.buffer.is_some();
+        // Relative to the macro anchor, in the text before the edit.
+        let entry = record_macro
+            .then(|| {
+                let pre = self.shadow.as_ref()?.text();
+                let start = deleted_range_start.min(pre.len());
+                let end = edit.deleted().end().get().min(pre.len());
+                let anchor = self.macro_anchor.unwrap_or(end);
+                Some(super::recording::macro_edit(
+                    pre,
+                    anchor,
+                    start,
+                    end,
+                    &inserted,
+                    caret_after.get(),
+                ))
+            })
+            .flatten();
         let response = self.apply_external_edit(edit);
 
         // Only record to the macro buffer if the kind permits it.
         // Kinds like FormatOnType, Refactor, AutoPair, and HostDrift should
         // NOT be recorded — replaying them would produce incorrect results
         // since the host-side trigger won't fire on replay.
-        if record_macro {
+        if let Some(entry) = entry {
+            self.append_edit_to_recording(&entry);
+            self.macro_anchor = Some(caret_after.get());
+        } else if record_macro {
             // Record the net-new text as a text block: if the inserted text extends
             // the replaced prefix, only record the extension. Otherwise record all
             // of the inserted text.

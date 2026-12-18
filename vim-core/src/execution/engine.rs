@@ -247,6 +247,11 @@ pub struct VimEngine {
     /// `UndoStore` entry for this node to keep the two systems in sync.
     last_force_committed_node: Option<crate::primitives::NodeId>,
 
+    /// While a macro is recorded: where its replay's cursor is, the cursor
+    /// after the last recorded input. A caret move nothing recorded leaves
+    /// it.
+    macro_anchor: Option<usize>,
+
     // ── Native Insert ────────────────────────────────────────────────
     /// Whether the host handles printable chars and Enter natively in insert
     /// mode. When `false` (default), the engine processes all insert-mode
@@ -659,6 +664,7 @@ impl VimEngine {
         self.typeahead.skip_stroke = false;
         self.typeahead.key_drained = drained_flags.is_some();
         let drained_stroke = self.typeahead.last_drained_stroke.take();
+        let drained_jump = std::mem::take(&mut self.typeahead.last_drained_jump);
 
         // A key for a mapping prefix the host typed: take the typed text back
         // before the key runs, or keep it.
@@ -692,11 +698,22 @@ impl VimEngine {
 
         // A stroke of an Insert record that is not a key.
         if let Some(stroke) = drained_stroke {
-            if !mode.is_insert() && !mode.is_replace() {
-                return Response::consumed_empty();
-            }
             let flags = self.typeahead.key_flags;
-            return self.replay_stroke(*stroke, flags, ctx.doc().text(), ctx.cursor_offset().get());
+            let text = ctx.doc().text();
+            let caret = insert_redo::jump_chars(text, ctx.cursor_offset().get(), drained_jump);
+            // A macro's text block is made in any mode; a stroke of the
+            // Insert record only in Insert or Replace.
+            let response = if mode.is_insert() || mode.is_replace() {
+                self.replay_stroke(*stroke, flags, text, caret)
+            } else if flags.contains(TypeaheadFlags::STUFFED) {
+                Response::consumed_empty()
+            } else {
+                self.replay_macro_edit(*stroke, text, caret)
+            };
+            if !self.fork_active {
+                self.follow_macro_anchor(&response.effects, None);
+            }
+            return response;
         }
 
         // ── sethandler delegation ─────────────────────────────────
@@ -1319,6 +1336,7 @@ impl VimEngine {
         // here — the drift gate on the next call will catch any mismatch.
         if !self.fork_active {
             self.update_shadow_from_effects(&response.effects);
+            self.follow_macro_anchor(&response.effects, Some(pre_caret));
         }
 
         // ── Federation state event extraction ────────────────────
