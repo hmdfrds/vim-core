@@ -31,6 +31,23 @@ impl VimEngine {
         self.next_key_lookup(key).and_then(MappingMode::lookup_for)
     }
 
+    /// The `:sethandler` handler [`process`](Self::process) applies to a
+    /// typed `key` now, or `None` when it applies none: no handler is set
+    /// for the mode the key is looked up in, or the key is read without
+    /// mapping (the argument of `f`, `g`, `"`, `<C-r>` and the like).
+    ///
+    /// The mode is the one Vim reads mappings in: Operator-pending after an
+    /// operator, Visual or Select by the selection, where an `x:` or `s:`
+    /// handler comes before a `v:` one. A host that routes keys before it
+    /// calls `process` asks this instead of reading
+    /// [`handler_map`](Self::handler_map) by the mode. `Some(Handler::Host)`
+    /// means `process` ignores the key; keys a mapping, a macro or
+    /// `:normal` replays always run in the engine.
+    #[must_use]
+    pub fn handler_for_key(&self, key: KeyEvent) -> Option<Handler> {
+        self.next_key_handler(key)
+    }
+
     /// The `:sethandler` handler set for `key` in the table it is looked up
     /// in, an `x:` or `s:` one before a `v:` one.
     pub(super) fn next_key_handler(&self, key: KeyEvent) -> Option<Handler> {

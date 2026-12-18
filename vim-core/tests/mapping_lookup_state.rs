@@ -497,3 +497,52 @@ fn cmdline_register_name_after_ctrl_r_ctrl_r_is_not_mapped() {
         assert_eq!(s.text(), "Q\n", "{keys}");
     }
 }
+
+/// `handler_for_key` names the handler `process` applies to the next typed
+/// key: `Host` exactly when `process` ignores it.
+#[test]
+fn handler_for_key_agrees_with_process() {
+    use vim_core::keymap::Handler;
+    let key = "<C-y>";
+    let states = ["", "d", "g", "2d", "v", "V", "v<C-g>", "i"];
+    for mode in ["n", "o", "v", "x", "s", "i"] {
+        for handler in ["host", "vim"] {
+            let config = format!("sethandler {key} {mode}:{handler}");
+            for prefix in states {
+                let mut s = run("abc def\nghi\n", &config, prefix);
+                let k = parse_keys_from_string(key)[0];
+                let named = s.engine().handler_for_key(k);
+                let consumed = s.process_key_host(k).consumed();
+                assert_eq!(
+                    named == Some(Handler::Host),
+                    !consumed,
+                    "{config} after {prefix:?}: handler {named:?}, consumed {consumed}"
+                );
+            }
+        }
+    }
+    let named = |config: &str, prefix: &str| {
+        let s = run("abc def\nghi\n", config, prefix);
+        s.engine().handler_for_key(parse_keys_from_string(key)[0])
+    };
+    assert_eq!(named("sethandler <C-y> n:host", ""), Some(Handler::Host));
+    assert_eq!(named("sethandler <C-y> n:host", "d"), None);
+    assert_eq!(named("sethandler <C-y> n:host", "g"), None);
+    assert_eq!(named("sethandler <C-y> o:host", "d"), Some(Handler::Host));
+    assert_eq!(named("sethandler <C-y> x:host", "v"), Some(Handler::Host));
+    assert_eq!(named("sethandler <C-y> x:host", "v<C-g>"), None);
+    assert_eq!(
+        named("sethandler <C-y> s:host", "v<C-g>"),
+        Some(Handler::Host)
+    );
+    assert_eq!(
+        named("sethandler <C-y> v:host", "v<C-g>"),
+        Some(Handler::Host)
+    );
+    assert_eq!(
+        named("sethandler <C-y> v:host\nsethandler <C-y> x:vim", "v"),
+        Some(Handler::Vim)
+    );
+    assert_eq!(named("sethandler <C-y> i:host", "i"), Some(Handler::Host));
+    assert_eq!(named("", ""), None);
+}
