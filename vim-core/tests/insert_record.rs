@@ -143,6 +143,36 @@ fn a_stepped_over_closer_repeats_as_a_step() {
     assert_eq!(s.text(), "\ta(x)\n\tb(x)");
 }
 
+/// With the engine's auto-pairs set to the host's, a pair the host closed
+/// is the key: the engine's own typing of it makes the same edit, so `.`
+/// types the key with the engine's rules where it repeats, which close
+/// nothing before a letter. So is a backspace that deletes the pair.
+#[test]
+fn a_pair_the_engine_also_closes_records_the_key() {
+    let mut s = native("x\nbc");
+    s.engine_mut()
+        .options_mut()
+        .set_auto_pairs(Some(vim_core::primitives::AutoPairs::default()));
+    keys(&mut s, "a");
+    host_edit(&mut s, KeyEvent::char('('), 1, 0, "()", 2);
+    host_char(&mut s, 'x');
+    host_edit(&mut s, KeyEvent::char('['), 3, 0, "[]", 4);
+    host_edit(&mut s, key(Key::Backspace), 3, 2, "", 3);
+    keys(&mut s, "<Esc>");
+    assert_eq!(s.text(), "x(x)\nbc");
+    assert_eq!(
+        s.engine().state().last_insert_strokes(),
+        &[
+            InsertStroke::Key(KeyEvent::char('(')),
+            InsertStroke::Key(KeyEvent::char('x')),
+            InsertStroke::Key(KeyEvent::char('[')),
+            InsertStroke::Key(key(Key::Backspace)),
+        ]
+    );
+    keys(&mut s, "j0.");
+    assert_eq!(s.text(), "x(x)\nb(xc");
+}
+
 /// An auto-closed bracket is an edit of the record; a typed key is a key.
 #[test]
 fn host_keys_record_keys_and_edits() {

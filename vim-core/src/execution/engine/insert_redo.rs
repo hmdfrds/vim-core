@@ -6,12 +6,13 @@ use std::num::NonZeroU32;
 
 use super::typeahead::{TypeaheadEntry, TypeaheadFlags};
 use super::{Response, VimEngine};
+use crate::commands::insert::auto_pairs;
 use crate::effects::Effect;
 use crate::execution::response::ResponseKind;
 use crate::execution::{ExternalEdit, ExternalEditKind};
 use crate::grammar::{Command, Parser};
 use crate::keymap::{Key, KeyEvent, Modifiers};
-use crate::primitives::{InsertEntryType, Mode, Offset, Range};
+use crate::primitives::{AutoPairs, InsertEntryType, Mode, Offset, Range};
 use crate::state::{InsertStroke, SelectionEnd, VimState};
 
 const fn insert_like(mode: Mode) -> bool {
@@ -123,12 +124,14 @@ fn caret_step(
 }
 
 /// The stroke for `key` the host typed: the key, when its edit is the one
-/// the engine's own typing of it makes, else the edit.
+/// the engine's own typing of it makes (with `pairs`, its auto-pairs), else
+/// the edit.
 pub(crate) fn typed_key_stroke(
     key: KeyEvent,
     pre: &str,
     caret: Option<usize>,
     edit: &ExternalEdit,
+    pairs: Option<&AutoPairs>,
 ) -> (InsertStroke, bool) {
     let offset = edit.deleted.start().get().min(pre.len());
     let old_len = edit.deleted.len().min(pre.len() - offset);
@@ -143,14 +146,20 @@ pub(crate) fn typed_key_stroke(
     // Ctrl+Backspace and the like are no keys of Insert mode: their edit
     // is what `.` and a macro make again.
     let plain = key.modifiers() & !Modifiers::SHIFT == Modifiers::NONE;
+    let paired = |result: Option<crate::commands::CommandResult>| {
+        result.map(|r| r.effects.as_slice() == edit_effects(offset, old_len, inserted, after))
+    };
     let engine_like = match key.key() {
         _ if !at || !plain => false,
-        Key::Char(c) => {
-            typed_at_end && {
-                let mut buf = [0u8; 4];
-                inserted == c.encode_utf8(&mut buf)
-            }
-        }
+        Key::Char(c) => pairs
+            .zip(caret)
+            .and_then(|(p, at)| paired(auto_pairs::auto_pair_hook(pre, Offset::new(at), c, p)))
+            .unwrap_or_else(|| {
+                typed_at_end && {
+                    let mut buf = [0u8; 4];
+                    inserted == c.encode_utf8(&mut buf)
+                }
+            }),
         Key::Enter => {
             typed_at_end
                 && inserted
@@ -158,7 +167,12 @@ pub(crate) fn typed_key_stroke(
                     .is_some_and(|rest| rest.is_empty() || blank(rest))
         }
         Key::Tab => typed_at_end && blank(inserted),
-        Key::Backspace => inserted.is_empty() && old_len > 0 && caret == Some(offset + old_len),
+        Key::Backspace => pairs
+            .zip(caret)
+            .and_then(|(p, at)| paired(auto_pairs::auto_pair_backspace(pre, Offset::new(at), p)))
+            .unwrap_or_else(|| {
+                inserted.is_empty() && old_len > 0 && caret == Some(offset + old_len)
+            }),
         Key::Delete => {
             inserted.is_empty()
                 && caret == Some(offset)
@@ -173,6 +187,30 @@ pub(crate) fn typed_key_stroke(
     } else {
         (stroke, at)
     }
+}
+
+/// The effects the engine's typing makes for an edit that replaced
+/// `old_len` bytes at `offset` with `inserted` and left the caret at
+/// `caret_after`.
+fn edit_effects(offset: usize, old_len: usize, inserted: &str, caret_after: usize) -> Vec<Effect> {
+    let range = Range::new(Offset::new(offset), Offset::new(offset + old_len));
+    let mut effects = Vec::with_capacity(2);
+    match (old_len, inserted.is_empty()) {
+        (0, true) => {}
+        (0, false) => effects.push(Effect::Insert {
+            offset: Offset::new(offset),
+            text: inserted.into(),
+        }),
+        (_, true) => effects.push(Effect::Delete { range }),
+        (_, false) => effects.push(Effect::Replace {
+            range,
+            text: inserted.into(),
+        }),
+    }
+    effects.push(Effect::SetCursor {
+        offset: Offset::new(caret_after),
+    });
+    effects
 }
 
 /// The stroke for the edit `effects` make to `pre` at `caret`, when they

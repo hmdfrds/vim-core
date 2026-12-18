@@ -157,7 +157,13 @@ impl VimEngine {
             }
             let caret = self.state.insert_state().and_then(session_caret);
             match key {
-                Some(key) => super::insert_redo::typed_key_stroke(key, pre, caret, edit),
+                Some(key) => super::insert_redo::typed_key_stroke(
+                    key,
+                    pre,
+                    caret,
+                    edit,
+                    self.options.auto_pairs(),
+                ),
                 None => super::insert_redo::edit_stroke(
                     pre,
                     caret,
