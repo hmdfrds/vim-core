@@ -276,6 +276,9 @@ impl VimEngine {
             }
         }
 
+        if mutated {
+            self.shadow_generation = None;
+        }
         if let Some(shadow) = &mut self.shadow {
             match (old_len, inserted.is_empty()) {
                 (0, true) => {}

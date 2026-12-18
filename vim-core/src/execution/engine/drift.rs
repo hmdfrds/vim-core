@@ -68,6 +68,9 @@ impl VimEngine {
         let Some(shadow) = &mut self.shadow else {
             return;
         };
+        if effects.iter().any(Effect::is_text_mutation) {
+            self.shadow_generation = None;
+        }
         for effect in effects {
             match effect {
                 Effect::Insert { offset, text } => {

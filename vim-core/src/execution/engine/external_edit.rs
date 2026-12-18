@@ -343,6 +343,9 @@ impl VimEngine {
         }
 
         // ⑦ Update shadow document
+        if old_len > 0 || new_len > 0 {
+            self.shadow_generation = None;
+        }
         if let Some(shadow) = &mut self.shadow {
             if old_len > 0 && new_len > 0 {
                 shadow.apply_replace(offset, offset + old_len, &inserted_text);
@@ -696,6 +699,7 @@ impl VimEngine {
 
         // ⑦ Update shadow document: apply all edits in forward order with
         //    cumulative delta adjustment.
+        self.shadow_generation = None;
         if let Some(shadow) = &mut self.shadow {
             let mut delta: isize = 0;
             for edit in &edits {

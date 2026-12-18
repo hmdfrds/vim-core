@@ -52,12 +52,22 @@ struct Pad {
     typed: Vec<KeyEvent>,
     undo_before: HashMap<NodeId, String>,
     open_group: Option<String>,
+    /// The document version, moved by every text change, when the host
+    /// reports one.
+    version: Option<u64>,
     indent: Option<Indent>,
 }
 
 impl Pad {
+    fn changed(&mut self) {
+        if let Some(v) = self.version.as_mut() {
+            *v += 1;
+        }
+    }
+
     fn edit(&mut self, from: usize, to: usize, with: &str, caret: usize) -> ExternalEdit {
         self.text.replace_range(from..to, with);
+        self.changed();
         self.cursor = caret;
         ExternalEdit::new(
             Range::new(Offset::new(from), Offset::new(to)),
@@ -113,6 +123,10 @@ impl Document for Pad {
             .map_or(self.text.len(), |i| offset + i);
         Some(Offset::new(offset + pos.col().get().min(end - offset)))
     }
+
+    fn text_generation(&self) -> Option<u64> {
+        self.version
+    }
 }
 
 impl VimHost for Pad {
@@ -133,6 +147,9 @@ impl VimHost for Pad {
 
     fn apply_effects(&mut self, effects: &[Effect]) {
         for effect in effects {
+            if effect.is_text_mutation() {
+                self.changed();
+            }
             match effect {
                 Effect::Insert { offset, text } => self.text.insert_str(offset.get(), text),
                 Effect::Delete { range } => {
@@ -193,6 +210,7 @@ fn session(text: &str, cursor: usize, caps: HostCapabilitySet) -> VimSession<Pad
         typed: Vec::new(),
         undo_before: HashMap::new(),
         open_group: None,
+        version: None,
         indent: None,
     });
     s.engine_mut().set_shadow_text(text);
@@ -413,6 +431,23 @@ fn config(s: &mut VimSession<Pad>, text: &str) {
     let _ = s
         .engine_mut()
         .source_script(ConfigText::new("", text), &mut TrustAll::new());
+}
+
+/// An undo in the host right after an engine edit puts the host back at
+/// the version it had before the key. The engine compares the texts at
+/// the next key anyway, so its copy of the text follows the undo.
+#[test]
+fn a_host_undo_after_an_engine_edit_is_seen() {
+    let mut s = session("ab\n", 0, HostCapabilitySet::CORE);
+    s.host_mut().version = Some(10);
+    feed(&mut s, "x");
+    assert_eq!(text(&s), "b\n");
+    assert_eq!(s.host().version, Some(11));
+    // Ctrl+Z in the host, which the engine is not told about.
+    s.host_mut().text = "ab\n".to_owned();
+    s.host_mut().version = Some(10);
+    feed(&mut s, "l");
+    assert_eq!(s.engine().shadow_text(), Some("ab\n"));
 }
 
 fn shadowed(text: &str, cursor: usize, caps: HostCapabilitySet, on: bool) -> VimSession<Pad> {
