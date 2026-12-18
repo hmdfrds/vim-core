@@ -317,8 +317,11 @@ pub enum WindowNavAction {
 ///
 /// Contains the consumed flag, any host requests requiring async completion,
 /// and deferred actions for the host to handle (e.g., window navigation).
+/// A host builds one with [`ProcessResult::new`] and the `with_` setters:
+/// fields may be added.
 #[derive(Debug)]
 #[must_use]
+#[non_exhaustive]
 pub struct ProcessResult {
     /// Whether the key was consumed by the engine.
     pub consumed: bool,
@@ -336,6 +339,36 @@ pub struct ProcessResult {
     /// A host that follows the engine's typing (a completion popup) skips
     /// such a pass.
     pub replayed: bool,
+}
+
+impl ProcessResult {
+    /// A result with no requests, no deferred actions and nothing replayed.
+    pub const fn new(consumed: bool) -> Self {
+        Self {
+            consumed,
+            host_requests: Vec::new(),
+            deferred_actions: Vec::new(),
+            replayed: false,
+        }
+    }
+
+    /// With these host requests.
+    pub fn with_host_requests(mut self, host_requests: Vec<HostRequest>) -> Self {
+        self.host_requests = host_requests;
+        self
+    }
+
+    /// With these deferred actions.
+    pub fn with_deferred_actions(mut self, deferred_actions: Vec<DeferredAction>) -> Self {
+        self.deferred_actions = deferred_actions;
+        self
+    }
+
+    /// With `replayed` set as given.
+    pub const fn with_replayed(mut self, replayed: bool) -> Self {
+        self.replayed = replayed;
+        self
+    }
 }
 
 /// Safety limit for mapping/macro drain. Aborts runaway mappings.
