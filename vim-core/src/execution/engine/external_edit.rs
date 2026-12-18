@@ -197,6 +197,12 @@ impl VimEngine {
                 )
             });
         if let Some(insert_state) = self.state.insert_state_mut().filter(|_| !joined) {
+            // The keys typed next go where the host's caret is now, as the
+            // engine types them at the cursor: the record of the keys
+            // typed so far goes on.
+            if insert_state.insert_start_cursor().is_some() && (old_len > 0 || new_len > 0) {
+                insert_state.set_insert_start_cursor(caret_after);
+            }
             let entry = insert_state.entry_offset().map_or(0, Offset::get);
             let cursor = entry + insert_state.accumulated_text().len();
 

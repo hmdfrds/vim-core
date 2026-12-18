@@ -632,6 +632,66 @@ fn a_replayed_edit_keeps_the_text_copy_and_one_undo_step() {
     assert_eq!(text(&s), "a(x)\na\n");
 }
 
+/// Another plugin's edit, not typed, at `at` (from the caret) inside an
+/// Insert.
+fn external_insert(s: &mut VimSession<Editor>, at: isize, inserted: &str) {
+    let caret = s.host().cursor;
+    let offset = caret.checked_add_signed(at).expect("offset");
+    let after = if offset <= caret {
+        caret + inserted.len()
+    } else {
+        caret
+    };
+    s.host_mut().text.insert_str(offset, inserted);
+    s.host_mut().cursor = after;
+    let _ = s.notify_external_edit(ExternalEdit::new(
+        Range::new(Offset::new(offset), Offset::new(offset)),
+        inserted,
+        Offset::new(after),
+        ExternalEditKind::HostNotified,
+    ));
+}
+
+/// Vim has no edit from outside inside an Insert. As the engine typing the
+/// keys does, `.` types every key typed in it, around another plugin's
+/// edit before, at and after the caret; with a host that types replays as
+/// well, which is asked for each key again.
+#[test]
+fn an_external_edit_inside_insert_keeps_the_record() {
+    for (at, first) in [(-1isize, "axZZywb"), (0, "axyZZwb"), (1, "axywbZZ")] {
+        for host_types in [false, true] {
+            let mut s = editor("ab\nab\n", 0);
+            feed(&mut s, "a");
+            if host_types {
+                type_live(&mut s, "xy");
+            } else {
+                feed(&mut s, "xy");
+            }
+            external_insert(&mut s, at, "ZZ");
+            if host_types {
+                type_live(&mut s, "w");
+            } else {
+                feed(&mut s, "w");
+            }
+            feed(&mut s, "<Esc>");
+            assert_eq!(
+                text(&s),
+                format!("{first}\nab\n"),
+                "at={at} host={host_types}"
+            );
+            feed(&mut s, "j$.");
+            assert_eq!(
+                text(&s),
+                format!("{first}\nabxyw\n"),
+                "at={at} host={host_types}"
+            );
+            if host_types {
+                assert_eq!(requested(&s), ["x", "y", "w"], "at={at}");
+            }
+        }
+    }
+}
+
 /// A key typed over a selection is replayed by the host over the same
 /// selection.
 #[test]
