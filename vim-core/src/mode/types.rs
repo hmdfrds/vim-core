@@ -170,11 +170,15 @@ pub enum ModeAction {
     /// Command-line action result.
     CommandLine(CommandLineResult),
 
-    /// Replace selection with a character (Select mode — printable char typed).
+    /// Replace the selection with a typed character (Select mode: a
+    /// printable character, or a line break for `<CR>`, `<C-j>` and
+    /// `<C-m>`, as Vim's normal.c `normal_cmd()`).
     ///
-    /// Deletes the current selection, enters Insert mode, and inserts the char.
+    /// Deletes the current selection, enters Insert mode, and types the key
+    /// there.
     SelectReplace {
-        /// The character that replaces the selection.
+        /// The character that replaces the selection: `'\n'` for a line
+        /// break.
         char: char,
     },
 

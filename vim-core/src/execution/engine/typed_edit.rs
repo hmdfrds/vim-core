@@ -151,13 +151,18 @@ impl VimEngine {
         let inserted = edit.inserted.as_str();
         let caret_after = edit.caret_after;
         let selected = self.typeahead.stroke_note.take();
+        let retype = if key.is_some_and(|k| self.host_would_type(k)) {
+            super::insert_redo::Retype::Host(self.options.auto_pairs())
+        } else {
+            super::insert_redo::Retype::Engine(self.options.auto_pairs())
+        };
         let stroke = (host_applied && record).then(|| {
             if let Some(stroke) = selected {
                 return (stroke, true);
             }
             let caret = self.state.insert_state().and_then(session_caret);
             match key {
-                Some(key) => super::insert_redo::typed_key_stroke(key, pre, caret, edit),
+                Some(key) => super::insert_redo::typed_key_stroke(key, pre, caret, edit, retype),
                 None => super::insert_redo::edit_stroke(
                     pre,
                     caret,
@@ -286,7 +291,9 @@ impl VimEngine {
         if mutated {
             self.shadow_generation = None;
         }
-        if let Some(shadow) = &mut self.shadow {
+        // An edit the engine made reaches the copy with the response's
+        // effects, at the end of `process`.
+        if let Some(shadow) = self.shadow.as_mut().filter(|_| host_applied) {
             match (old_len, inserted.is_empty()) {
                 (0, true) => {}
                 (0, false) => shadow.apply_insert(offset, inserted),
@@ -382,6 +389,31 @@ pub(super) fn reconcile_session_text(
         return false;
     }
     if rel == rel_end && edit.inserted.is_empty() {
+        // A caret the key moved inside the session text, as over a closer
+        // the host inserted, splits it there.
+        let split = edit.caret_after.checked_sub(start).filter(|&split| {
+            split <= region.len()
+                && region.is_char_boundary(split)
+                && split != is.accumulated_text().len()
+        });
+        if let Some(split) = split {
+            let dot = is.mark_dot_override_pos();
+            let (before, after): (Vec<_>, Vec<_>) =
+                breaks.into_iter().partition(|&(at, _)| at < split);
+            is.set_session_text(
+                (
+                    &region[..split],
+                    before.into_iter().map(|(_, len)| len).collect(),
+                ),
+                (
+                    &region[split..],
+                    after.into_iter().map(|(_, len)| len).collect(),
+                ),
+            );
+            if let Some(dot) = dot.filter(|&dot| dot <= split) {
+                is.set_mark_dot_override(dot);
+            }
+        }
         is.set_insert_start_cursor(Offset::new(edit.caret_after));
         return true;
     }

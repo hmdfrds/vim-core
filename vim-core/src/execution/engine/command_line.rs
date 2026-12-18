@@ -548,7 +548,10 @@ impl VimEngine {
 
         match session.prompt {
             CommandLinePrompt::Ex | CommandLinePrompt::ExVisual => {
-                self.execute_ex_command_line(&input, session, ctx, &tags)
+                let (text, cursor) = (ctx.doc().text(), ctx.cursor_offset().get());
+                let mut response = self.execute_ex_command_line(&input, session, ctx, &tags);
+                self.return_after_command_line(&mut response, text, cursor);
+                response
             }
             CommandLinePrompt::SearchForward => {
                 self.execute_search_command_line(&input, session, ctx, Direction::Forward)

@@ -216,3 +216,42 @@ fn host_typing_insert_leaves_typing_keys_to_the_host() {
         assert_eq!(session.claim_key(key), KeyClaim::Engine, "{key}");
     }
 }
+
+/// `<C-@>` is Vim's own Insert key (insert.txt `i_CTRL-@`: insert the last
+/// inserted text and stop Insert), so a host that types gives it to the
+/// engine, also as Ctrl+Shift+2: the claim, `would_handle_key`, the key
+/// interest set and `handler_for_key` agree, and `:sethandler` gives it
+/// back to the host.
+#[test]
+fn ctrl_at_is_a_vim_insert_key() {
+    let shifted = KeyEvent::new(
+        vim_core::keymap::Key::Char('@'),
+        vim_core::keymap::Modifiers::CTRL | vim_core::keymap::Modifiers::SHIFT,
+    );
+    let mut s = session("abc\n", "", "Axy<Esc>0A");
+    for key in [KeyEvent::ctrl('@'), shifted] {
+        assert_eq!(s.claim_key(key), KeyClaim::Engine, "{key}");
+        assert!(s.would_handle_key(key), "{key}");
+        assert_eq!(s.engine().handler_for_key(key), None, "{key}");
+    }
+    let interest = s.engine().compute_key_interest();
+    assert!(interest.insert.contains(&"<C-@>".to_owned()));
+    let _ = s.process_key_host(KeyEvent::ctrl('@'));
+    assert_eq!(s.text(), "abcxyxy\n");
+    assert_eq!(s.engine().mode(), vim_core::primitives::Mode::Normal);
+
+    // The handler of `<C-@>` covers Ctrl+Shift+@ too, which the claim
+    // takes as the same key.
+    let s = session("abc\n", "sethandler <C-@> i:host", "Axy<Esc>0A");
+    for key in [KeyEvent::ctrl('@'), shifted] {
+        assert_eq!(s.claim_key(key), KeyClaim::Host, "{key}");
+        assert!(!s.would_handle_key(key), "{key}");
+        assert_eq!(
+            s.engine().handler_for_key(key),
+            Some(vim_core::keymap::Handler::Host),
+            "{key}"
+        );
+    }
+    let interest = s.engine().compute_key_interest();
+    assert!(!interest.insert.contains(&"<C-@>".to_owned()));
+}

@@ -63,7 +63,7 @@ impl VimEngine {
 
     /// [`host_types_in_replay`](Self::host_types_in_replay) outside a
     /// shadow replay.
-    fn host_would_type(&self, key: KeyEvent) -> bool {
+    pub(super) fn host_would_type(&self, key: KeyEvent) -> bool {
         self.host_typing
             && self.native_insert
             && self.state.mode() == Mode::Insert
@@ -249,6 +249,10 @@ impl VimEngine {
                     // A macro's undo merge ends after the `<Esc>`, when the
                     // drain finds no key, so the Insert is one undo step.
                     self.drop_pending_keys();
+                    // The `<Esc>` ends the replay: no count round after it.
+                    if let Some(is) = self.state.insert_state_mut() {
+                        is.drop_count();
+                    }
                     let entry = if pending.flags.contains(TypeaheadFlags::REDO) {
                         TypeaheadEntry::stroke(
                             InsertStroke::Key(KeyEvent::escape()),

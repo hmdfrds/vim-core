@@ -6,12 +6,13 @@ use std::num::NonZeroU32;
 
 use super::typeahead::{TypeaheadEntry, TypeaheadFlags};
 use super::{Response, VimEngine};
+use crate::commands::insert::auto_pairs;
 use crate::effects::Effect;
 use crate::execution::response::ResponseKind;
 use crate::execution::{ExternalEdit, ExternalEditKind};
 use crate::grammar::{Command, Parser};
 use crate::keymap::{Key, KeyEvent, Modifiers};
-use crate::primitives::{InsertEntryType, Mode, Offset, Range};
+use crate::primitives::{AutoPairs, InsertEntryType, Mode, Offset, Range};
 use crate::state::{InsertStroke, SelectionEnd, VimState};
 
 const fn insert_like(mode: Mode) -> bool {
@@ -96,32 +97,142 @@ pub(crate) fn edit_stroke(
     )
 }
 
-/// The stroke for `key` the host typed: the key, when its edit is the one
-/// the engine's own typing of it makes, else the edit.
+/// The stroke for a typed key that only moved the caret from `caret`, as a
+/// host steps over a closing bracket: the text it passed, put back with the
+/// caret on its other side.
+fn caret_step(
+    pre: &str,
+    caret: Option<usize>,
+    offset: usize,
+    old_len: usize,
+    inserted: &str,
+    caret_after: usize,
+) -> Option<InsertStroke> {
+    if old_len != 0 || !inserted.is_empty() || caret != Some(offset) || caret_after == offset {
+        return None;
+    }
+    let (from, to) = (offset.min(caret_after), offset.max(caret_after));
+    let passed = pre.get(from..to)?;
+    let n = char_count(passed);
+    let forward = caret_after > offset;
+    Some(InsertStroke::Edit {
+        back: if forward { 0 } else { n },
+        forward: if forward { n } else { 0 },
+        text: passed.into(),
+        cursor: if forward { n } else { 0 },
+    })
+}
+
+/// Whether the host's `edit` for `key` is what typing that key makes, by
+/// any typing rules: for a character, the character alone, after blanks
+/// that replace blanks before the caret (a dedent), or before the closer
+/// `pairs` (the default pairs when unset) adds for it; a deletion back from
+/// the caret for `<BS>`; blanks for `<Tab>` and `<S-Tab>`. A completion
+/// accepted by the key is not, and a replay makes the edit again.
+pub(super) fn typing_edit(
+    key: KeyEvent,
+    pre: &str,
+    caret: Option<usize>,
+    edit: &ExternalEdit,
+    pairs: Option<&AutoPairs>,
+) -> bool {
+    let Some(caret) = caret else {
+        return false;
+    };
+    let offset = edit.deleted.start().get().min(pre.len());
+    let end = edit.deleted.end().get().min(pre.len());
+    let inserted = edit.inserted.as_str();
+    let after = edit.caret_after.get();
+    let blanks = |s: &str| s.chars().all(|c| c == ' ' || c == '\t');
+    match key.key() {
+        Key::Char(c) => {
+            if offset == end && inserted.is_empty() {
+                return true;
+            }
+            let Some((typed, tail)) = after
+                .checked_sub(offset)
+                .filter(|&n| inserted.is_char_boundary(n))
+                .map(|n| inserted.split_at(n))
+            else {
+                return false;
+            };
+            let Some(lead) = typed.strip_suffix(c) else {
+                return false;
+            };
+            let default_pairs = AutoPairs::default();
+            let pairs = pairs.unwrap_or(&default_pairs);
+            let closer = tail.is_empty()
+                || pairs.pairs.iter().any(|p| {
+                    let mut buf = [0u8; 4];
+                    p.open == c && tail == p.close.encode_utf8(&mut buf)
+                });
+            let deleted = pre.get(offset..end).unwrap_or_default();
+            closer
+                && blanks(lead)
+                && blanks(deleted)
+                && (deleted.is_empty() || end == caret)
+                && (lead.is_empty() || !deleted.is_empty())
+        }
+        Key::Backspace => inserted.is_empty() && offset < caret && caret <= end,
+        Key::Tab => pre.get(offset..end).is_some_and(blanks) && blanks(inserted),
+        _ => false,
+    }
+}
+
+/// How a replay types a key the host typed live.
+#[derive(Clone, Copy)]
+pub(crate) enum Retype<'a> {
+    /// The host is asked to type it again; the engine's auto-pairs, for
+    /// the closers typing a key may add.
+    Host(Option<&'a AutoPairs>),
+    /// The engine types it, with these auto-pairs.
+    Engine(Option<&'a AutoPairs>),
+}
+
+/// The stroke for `key` the host typed: the key, when a replay typing it
+/// again makes this edit (the host types it, or the engine's own typing of
+/// it makes the edit), else the edit.
 pub(crate) fn typed_key_stroke(
     key: KeyEvent,
     pre: &str,
     caret: Option<usize>,
     edit: &ExternalEdit,
+    retype: Retype<'_>,
 ) -> (InsertStroke, bool) {
     let offset = edit.deleted.start().get().min(pre.len());
     let old_len = edit.deleted.len().min(pre.len() - offset);
     let inserted = edit.inserted.as_str();
     let after = edit.caret_after.get();
-    let (stroke, at) = edit_stroke(pre, caret, offset, old_len, inserted, after);
+    let (stroke, at) = match caret_step(pre, caret, offset, old_len, inserted, after) {
+        Some(step) => (step, true),
+        None => edit_stroke(pre, caret, offset, old_len, inserted, after),
+    };
     let typed_at_end = old_len == 0 && caret == Some(offset) && after == offset + inserted.len();
     let blank = |s: &str| !s.is_empty() && s.chars().all(|c| c == ' ' || c == '\t');
     // Ctrl+Backspace and the like are no keys of Insert mode: their edit
     // is what `.` and a macro make again.
     let plain = key.modifiers() & !Modifiers::SHIFT == Modifiers::NONE;
+    let paired = |result: Option<crate::commands::CommandResult>| {
+        result.map(|r| r.effects.as_slice() == edit_effects(offset, old_len, inserted, after))
+    };
+    let pairs = match retype {
+        Retype::Host(pairs) if at && plain && typing_edit(key, pre, caret, edit, pairs) => {
+            return (InsertStroke::Key(key), true);
+        }
+        Retype::Host(_) => None,
+        Retype::Engine(pairs) => pairs,
+    };
     let engine_like = match key.key() {
         _ if !at || !plain => false,
-        Key::Char(c) => {
-            typed_at_end && {
-                let mut buf = [0u8; 4];
-                inserted == c.encode_utf8(&mut buf)
-            }
-        }
+        Key::Char(c) => pairs
+            .zip(caret)
+            .and_then(|(p, at)| paired(auto_pairs::auto_pair_hook(pre, Offset::new(at), c, p)))
+            .unwrap_or_else(|| {
+                typed_at_end && {
+                    let mut buf = [0u8; 4];
+                    inserted == c.encode_utf8(&mut buf)
+                }
+            }),
         Key::Enter => {
             typed_at_end
                 && inserted
@@ -129,7 +240,12 @@ pub(crate) fn typed_key_stroke(
                     .is_some_and(|rest| rest.is_empty() || blank(rest))
         }
         Key::Tab => typed_at_end && blank(inserted),
-        Key::Backspace => inserted.is_empty() && old_len > 0 && caret == Some(offset + old_len),
+        Key::Backspace => pairs
+            .zip(caret)
+            .and_then(|(p, at)| paired(auto_pairs::auto_pair_backspace(pre, Offset::new(at), p)))
+            .unwrap_or_else(|| {
+                inserted.is_empty() && old_len > 0 && caret == Some(offset + old_len)
+            }),
         Key::Delete => {
             inserted.is_empty()
                 && caret == Some(offset)
@@ -144,6 +260,30 @@ pub(crate) fn typed_key_stroke(
     } else {
         (stroke, at)
     }
+}
+
+/// The effects the engine's typing makes for an edit that replaced
+/// `old_len` bytes at `offset` with `inserted` and left the caret at
+/// `caret_after`.
+fn edit_effects(offset: usize, old_len: usize, inserted: &str, caret_after: usize) -> Vec<Effect> {
+    let range = Range::new(Offset::new(offset), Offset::new(offset + old_len));
+    let mut effects = Vec::with_capacity(2);
+    match (old_len, inserted.is_empty()) {
+        (0, true) => {}
+        (0, false) => effects.push(Effect::Insert {
+            offset: Offset::new(offset),
+            text: inserted.into(),
+        }),
+        (_, true) => effects.push(Effect::Delete { range }),
+        (_, false) => effects.push(Effect::Replace {
+            range,
+            text: inserted.into(),
+        }),
+    }
+    effects.push(Effect::SetCursor {
+        offset: Offset::new(caret_after),
+    });
+    effects
 }
 
 /// The stroke for the edit `effects` make to `pre` at `caret`, when they
@@ -299,7 +439,7 @@ impl VimEngine {
 
     /// `<Esc>` of a counted insert: type the record again for each round
     /// left (edit.c `ins_esc()`). `None` when the insert ends.
-    pub(super) fn repeat_counted_insert(&mut self, text: &str, cursor: usize) -> Option<Response> {
+    pub(super) fn repeat_counted_insert(&mut self) -> Option<Response> {
         let is = self.state.insert_state_mut()?;
         let count = is.count().get();
         if count <= 1 {
@@ -316,34 +456,19 @@ impl VimEngine {
             is.entry_type(),
             InsertEntryType::NewLineBelow | InsertEntryType::NewLineAbove
         );
-        // Text the session left after the caret (an auto-closed bracket) is
-        // stepped over, so each round follows the last.
-        let trailing = crate::VimString::from(is.trailing_text());
-        let lead: Vec<InsertStroke> = if !trailing.is_empty()
-            && text.get(cursor..cursor + trailing.len()) == Some(&*trailing)
-        {
-            let n = char_count(&trailing);
-            vec![InsertStroke::Edit {
-                back: 0,
-                forward: n,
-                text: trailing.clone(),
-                cursor: n,
-            }]
-        } else {
-            Vec::new()
-        };
+        // Each round types at the caret, before any text the session left
+        // after it (an auto-closed bracket): edit.c `ins_esc()` and
+        // getchar.c `start_redo_ins()`.
         let mut first = crate::VimString::from(is.accumulated_text());
-        first.push_str(&trailing);
+        first.push_str(is.trailing_text());
         let is = self.state.insert_state_mut()?;
         is.set_first_round_text(first);
         is.set_count(NonZeroU32::MIN);
         self.state.undo_tree_mut().restore_pending_entry_cursor();
         let lead = if open_line {
-            let mut l = lead;
-            l.push(InsertStroke::Key(KeyEvent::enter()));
-            l
+            vec![InsertStroke::Key(KeyEvent::enter())]
         } else {
-            lead
+            Vec::new()
         };
         self.push_insert_frame(&lead, &strokes, open_line, count - 1, true, true);
         Some(Response::consumed_empty())
@@ -576,6 +701,59 @@ mod tests {
                 cursor: 2
             }
         );
+    }
+
+    fn typed(pre: &str, caret: usize, from: usize, to: usize, text: &str, after: usize) -> bool {
+        let edit = ExternalEdit::new(
+            Range::new(Offset::new(from), Offset::new(to)),
+            text,
+            Offset::new(after),
+            ExternalEditKind::Typed,
+        );
+        typing_edit(
+            KeyEvent::char(text.trim().chars().last().unwrap_or(' ')),
+            pre,
+            Some(caret),
+            &edit,
+            None,
+        )
+    }
+
+    #[test]
+    fn a_character_with_a_closer_or_a_dedent_is_typing() {
+        // The character, with the closer of its pair, after a dedent.
+        assert!(typed("ab", 2, 2, 2, "x", 3));
+        let edit = ExternalEdit::new(
+            Range::new(Offset::new(1), Offset::new(1)),
+            "()",
+            Offset::new(2),
+            ExternalEditKind::Typed,
+        );
+        assert!(typing_edit(KeyEvent::char('('), "a", Some(1), &edit, None));
+        assert!(typed("\t\t", 2, 0, 2, "\t}", 2));
+        // A completion a commit character accepts.
+        assert!(!typed("fo", 2, 2, 2, "obar.", 7));
+        let edit = ExternalEdit::new(
+            Range::new(Offset::new(0), Offset::new(2)),
+            "foobar.",
+            Offset::new(7),
+            ExternalEditKind::Typed,
+        );
+        assert!(!typing_edit(
+            KeyEvent::char('.'),
+            "fo",
+            Some(2),
+            &edit,
+            None
+        ));
+        // A closer the pairs do not add.
+        let edit = ExternalEdit::new(
+            Range::new(Offset::new(0), Offset::new(0)),
+            "<>",
+            Offset::new(1),
+            ExternalEditKind::Typed,
+        );
+        assert!(!typing_edit(KeyEvent::char('<'), "", Some(0), &edit, None));
     }
 
     #[test]

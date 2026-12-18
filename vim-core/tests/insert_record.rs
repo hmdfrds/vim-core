@@ -98,17 +98,79 @@ fn dot_types_a_delete_again() {
     assert_eq!(s.text(), "\txb\n\txb");
 }
 
-/// A count types the next round after the bracket the host closed.
+/// A count types the next round at the caret, inside the bracket the host
+/// closed, as typing the keys again does: Vim types the rounds from the
+/// redo buffer where the cursor is (edit.c `ins_esc()`, getchar.c
+/// `start_redo_ins()`).
 #[test]
-fn count_types_after_an_auto_closed_bracket() {
+fn count_types_inside_an_auto_closed_bracket() {
     let mut s = native("\ta");
     keys(&mut s, "2A");
     let at = s.cursor_offset();
     host_edit(&mut s, KeyEvent::char('('), at, 0, "()", at + 1);
     host_char(&mut s, 'x');
     keys(&mut s, "<Esc>");
-    assert_eq!(s.text(), "\ta(x)(x)");
+    assert_eq!(s.text(), "\ta(x(x))");
     assert_eq!(s.mode(), Mode::Normal);
+    assert_eq!(s.cursor_offset(), 5);
+}
+
+/// A typed closer the host only stepped over is recorded as that step: a
+/// count's next round types after it, and the closer is part of `".`.
+#[test]
+fn a_stepped_over_closer_repeats_as_a_step() {
+    let mut s = native("\ta");
+    keys(&mut s, "2A");
+    let at = s.cursor_offset();
+    host_edit(&mut s, KeyEvent::char('('), at, 0, "()", at + 1);
+    host_char(&mut s, 'x');
+    let at = s.cursor_offset();
+    host_edit(&mut s, KeyEvent::char(')'), at, 0, "", at + 1);
+    host_char(&mut s, 'y');
+    keys(&mut s, "<Esc>");
+    assert_eq!(s.text(), "\ta(x)y(x)y");
+
+    let mut s = native("\ta\n\tb");
+    keys(&mut s, "A");
+    let at = s.cursor_offset();
+    host_edit(&mut s, KeyEvent::char('('), at, 0, "()", at + 1);
+    host_char(&mut s, 'x');
+    let at = s.cursor_offset();
+    host_edit(&mut s, KeyEvent::char(')'), at, 0, "", at + 1);
+    keys(&mut s, "<Esc>");
+    assert_eq!(s.engine().state().last_inserted_text(), "(x)");
+    keys(&mut s, "j.");
+    assert_eq!(s.text(), "\ta(x)\n\tb(x)");
+}
+
+/// With the engine's auto-pairs set to the host's, a pair the host closed
+/// is the key: the engine's own typing of it makes the same edit, so `.`
+/// types the key with the engine's rules where it repeats, which close
+/// nothing before a letter. So is a backspace that deletes the pair.
+#[test]
+fn a_pair_the_engine_also_closes_records_the_key() {
+    let mut s = native("x\nbc");
+    s.engine_mut()
+        .options_mut()
+        .set_auto_pairs(Some(vim_core::primitives::AutoPairs::default()));
+    keys(&mut s, "a");
+    host_edit(&mut s, KeyEvent::char('('), 1, 0, "()", 2);
+    host_char(&mut s, 'x');
+    host_edit(&mut s, KeyEvent::char('['), 3, 0, "[]", 4);
+    host_edit(&mut s, key(Key::Backspace), 3, 2, "", 3);
+    keys(&mut s, "<Esc>");
+    assert_eq!(s.text(), "x(x)\nbc");
+    assert_eq!(
+        s.engine().state().last_insert_strokes(),
+        &[
+            InsertStroke::Key(KeyEvent::char('(')),
+            InsertStroke::Key(KeyEvent::char('x')),
+            InsertStroke::Key(KeyEvent::char('[')),
+            InsertStroke::Key(key(Key::Backspace)),
+        ]
+    );
+    keys(&mut s, "j0.");
+    assert_eq!(s.text(), "x(x)\nb(xc");
 }
 
 /// An auto-closed bracket is an edit of the record; a typed key is a key.

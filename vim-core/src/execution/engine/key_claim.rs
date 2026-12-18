@@ -494,7 +494,7 @@ mod tests {
         let engine = native("i");
         let mut expected = sorted(&ESCAPES);
         expected.extend(sorted(&[
-            "<Insert>", "<C-\\>", "<C-^>", "<C-S-^>", "<C-6>", "<C-S-6>",
+            "<Insert>", "<C-\\>", "<C-@>", "<C-S-@>", "<C-^>", "<C-S-^>", "<C-6>", "<C-S-6>",
         ]));
         expected.extend("hjkmitdwuoavreygxnp".chars().map(|c| format!("<C-{c}>")));
         expected.sort();

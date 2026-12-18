@@ -1430,8 +1430,14 @@ impl<H: VimHost> VimSession<H> {
             self.deliver_effects(crate::commands::ex::effects::show_error(err).as_slice());
             return;
         }
+        let held = self.engine.hold_return_for_normal();
         self.run_norm_keys(start_line, end_line, keys, remap);
         self.engine.leave_normal();
+        let cursor = self.host.cursor_offset();
+        let response = self
+            .engine
+            .restart_after_normal(held, self.host.text(), cursor);
+        self.deliver_effects(response.effects());
     }
 
     /// The keys of a `:normal` on each line of `start_line..=end_line`.

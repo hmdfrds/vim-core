@@ -14,7 +14,7 @@ use vim_core::execution::{
     RequestDisposition, TrustAll, VimEngine, VimHost, VimSession,
 };
 use vim_core::keymap::{Key, KeyEvent, Modifiers};
-use vim_core::primitives::{LineNumber, Mode, NodeId, Offset, Position, Range};
+use vim_core::primitives::{LineNumber, Mode, NodeId, Offset, Position, Range, SelectionRange};
 use vim_core::state::{InsertStroke, SelectionEnd};
 
 /// How the model host answers a request.
@@ -116,6 +116,7 @@ struct Editor {
     /// The text before each undo node, and before the group open now.
     undo_before: HashMap<NodeId, String>,
     open_group: Option<String>,
+    selection: Option<SelectionRange>,
 }
 
 const CLOSERS: [(char, char); 4] = [('(', ')'), ('[', ']'), ('{', '}'), ('"', '"')];
@@ -217,6 +218,10 @@ impl VimHost for Editor {
         self.cursor
     }
 
+    fn selection(&self) -> Option<SelectionRange> {
+        self.selection
+    }
+
     fn providers(&self) -> Providers<'_> {
         if self.providers {
             Providers::new()
@@ -240,6 +245,10 @@ impl VimHost for Editor {
                 }
                 Effect::SetCursor { offset } => self.cursor = offset.get().min(self.text.len()),
                 Effect::ShowWarning { text } => self.warnings.push(text.to_string()),
+                Effect::SetSelection { anchor, head, .. } => {
+                    self.selection = Some(SelectionRange::new(*anchor, *head));
+                }
+                Effect::ClearSelection => self.selection = None,
                 Effect::BeginUndoGroup { .. } => {
                     self.open_group.get_or_insert_with(|| self.text.clone());
                 }
@@ -316,6 +325,7 @@ fn model(text: &str, cursor: usize, caps: HostCapabilitySet) -> Editor {
         providers: false,
         undo_before: HashMap::new(),
         open_group: None,
+        selection: None,
     }
 }
 
@@ -534,8 +544,8 @@ fn an_abbreviation_trigger_is_typed_after_the_expansion() {
     assert_eq!(requested(&s), ["("]);
     feed(&mut s, "j0.");
     assert_eq!(text(&s), " the(x)\n the(x)\n");
-    // The host's `()` is recorded as the edit it made.
-    assert_eq!(requested(&s), ["(", "<Space>", "t", "e", "h", "x"]);
+    // The host is asked for the `(` again, as for every key it types.
+    assert_eq!(requested(&s), ["(", "<Space>", "t", "e", "h", "(", "x"]);
 }
 
 /// A character past `'textwidth'`: the engine breaks the line, then the
@@ -547,6 +557,225 @@ fn a_textwidth_character_is_typed_after_the_break() {
     feed(&mut s, "iaaaa bbbbb(<Esc>");
     assert_eq!(text(&s), "aaaa\nbbbbb()\n");
     assert_eq!(requested(&s), ["("]);
+}
+
+/// Feed `keys` one at a time, checking after each that the engine's copy of
+/// the text is the host's: an engine edit applied to it twice would show
+/// as drift on the next key.
+fn feed_in_step(s: &mut VimSession<Editor>, keys: &str) {
+    for key in parse_keys_from_string(keys) {
+        let _ = s.process_key(key);
+        assert_eq!(
+            s.engine().shadow_text(),
+            Some(text(s)),
+            "after {}",
+            key.to_vim_notation()
+        );
+    }
+}
+
+/// An abbreviation the engine expands while the host types leaves one undo
+/// step: the Insert (undo.c `u_savecommon()` runs once per change).
+#[test]
+fn an_abbreviation_keeps_the_text_copy_and_one_undo_step() {
+    let mut s = editor("\n", 0);
+    config(&mut s, "iabbrev tst testing\n");
+    let changes = s.engine().undo_tree().snapshot().change_count;
+    feed_in_step(&mut s, "a");
+    type_live(&mut s, "tst");
+    feed_in_step(&mut s, " ");
+    type_live(&mut s, "x");
+    feed_in_step(&mut s, "<Esc>");
+    assert_eq!(text(&s), "testing x\n");
+    assert!(s.host().warnings.is_empty(), "{:?}", s.host().warnings);
+    assert_eq!(s.engine().undo_tree().snapshot().change_count, changes + 1);
+    feed_in_step(&mut s, "u");
+    assert_eq!(text(&s), "\n");
+}
+
+/// A `'textwidth'` break the engine makes while the host types: the same.
+#[test]
+fn a_textwidth_break_keeps_the_text_copy_and_one_undo_step() {
+    let mut s = editor("\n", 0);
+    config(&mut s, "set textwidth=10 formatoptions=t\n");
+    let changes = s.engine().undo_tree().snapshot().change_count;
+    feed_in_step(&mut s, "i");
+    type_live(&mut s, "aaaa bbbbb  ");
+    feed_in_step(&mut s, "c");
+    type_live(&mut s, "c");
+    feed_in_step(&mut s, "<Esc>");
+    assert_eq!(text(&s), "aaaa bbbbb\ncc\n");
+    assert!(s.host().warnings.is_empty(), "{:?}", s.host().warnings);
+    assert_eq!(s.engine().undo_tree().snapshot().change_count, changes + 1);
+    feed_in_step(&mut s, "u");
+    assert_eq!(text(&s), "\n");
+}
+
+/// `.` that makes a host's recorded edit itself, with a host that types
+/// live but not replays: one undo step for each change.
+#[test]
+fn a_replayed_edit_keeps_the_text_copy_and_one_undo_step() {
+    let mut s = VimSession::with_host(model(
+        "a\na\n",
+        0,
+        HostCapabilitySet::CORE.with(HostCapability::NativeInsert),
+    ));
+    s.engine_mut().set_shadow_text("a\na\n");
+    let changes = s.engine().undo_tree().snapshot().change_count;
+    feed_in_step(&mut s, "A");
+    type_live(&mut s, "(x");
+    feed_in_step(&mut s, "<Esc>j0.");
+    assert_eq!(text(&s), "a(x)\na(x)\n");
+    assert!(requested(&s).is_empty());
+    assert_eq!(s.engine().undo_tree().snapshot().change_count, changes + 2);
+    feed_in_step(&mut s, "u");
+    assert_eq!(text(&s), "a(x)\na\n");
+}
+
+/// Another plugin's edit, not typed, at `at` (from the caret) inside an
+/// Insert.
+fn external_insert(s: &mut VimSession<Editor>, at: isize, inserted: &str) {
+    let caret = s.host().cursor;
+    let offset = caret.checked_add_signed(at).expect("offset");
+    let after = if offset <= caret {
+        caret + inserted.len()
+    } else {
+        caret
+    };
+    s.host_mut().text.insert_str(offset, inserted);
+    s.host_mut().cursor = after;
+    let _ = s.notify_external_edit(ExternalEdit::new(
+        Range::new(Offset::new(offset), Offset::new(offset)),
+        inserted,
+        Offset::new(after),
+        ExternalEditKind::HostNotified,
+    ));
+}
+
+/// Vim has no edit from outside inside an Insert. As the engine typing the
+/// keys does, `.` types every key typed in it, around another plugin's
+/// edit before, at and after the caret; with a host that types replays as
+/// well, which is asked for each key again.
+#[test]
+fn an_external_edit_inside_insert_keeps_the_record() {
+    for (at, first) in [(-1isize, "axZZywb"), (0, "axyZZwb"), (1, "axywbZZ")] {
+        for host_types in [false, true] {
+            let mut s = editor("ab\nab\n", 0);
+            feed(&mut s, "a");
+            if host_types {
+                type_live(&mut s, "xy");
+            } else {
+                feed(&mut s, "xy");
+            }
+            external_insert(&mut s, at, "ZZ");
+            if host_types {
+                type_live(&mut s, "w");
+            } else {
+                feed(&mut s, "w");
+            }
+            feed(&mut s, "<Esc>");
+            assert_eq!(
+                text(&s),
+                format!("{first}\nab\n"),
+                "at={at} host={host_types}"
+            );
+            feed(&mut s, "j$.");
+            assert_eq!(
+                text(&s),
+                format!("{first}\nabxyw\n"),
+                "at={at} host={host_types}"
+            );
+            if host_types {
+                assert_eq!(requested(&s), ["x", "y", "w"], "at={at}");
+            }
+        }
+    }
+}
+
+/// The host accepts a completion on `key`: it inserts `rest` at the caret
+/// and reports that as the key's edit.
+fn accept(s: &mut VimSession<Editor>, key: KeyEvent, rest: &str) {
+    let at = s.host().cursor;
+    let edit = s.host_mut().replace(at, at, rest, at + rest.len());
+    let _ = s.reconcile_typed_edit(edit, key);
+}
+
+/// A completion a commit character accepts (`.` after `fo` giving
+/// `foobar.`) is made again as its text; a `(` the host closes stays the
+/// key.
+#[test]
+fn a_completion_a_commit_character_accepts_replays_as_its_text() {
+    let mut s = editor("x\nx\n", 0);
+    feed(&mut s, "A");
+    type_live(&mut s, "fo");
+    accept(&mut s, KeyEvent::char('.'), "obar.");
+    type_live(&mut s, "(");
+    feed(&mut s, "<Esc>j.");
+    assert_eq!(text(&s), "xfoobar.()\nxfoobar.()\n");
+    assert_eq!(requested(&s), ["f", "o", "("]);
+}
+
+/// A completion the host accepts on `<Tab>` or `<CR>` is not what typing
+/// the key makes: `.`, a count and a macro make the accepted text again,
+/// and the host is asked only for the keys it typed.
+#[test]
+fn a_completion_accepted_by_a_key_replays_as_its_text() {
+    for key in [KeyEvent::new(Key::Tab, Modifiers::NONE), KeyEvent::enter()] {
+        let name = key.to_vim_notation().into_owned();
+        let mut s = editor("x\nx\n", 0);
+        feed(&mut s, "A");
+        type_live(&mut s, "fo");
+        accept(&mut s, key, "obar");
+        feed(&mut s, "<Esc>j.");
+        assert_eq!(text(&s), "xfoobar\nxfoobar\n", "{name}");
+        assert_eq!(requested(&s), ["f", "o"], "{name}");
+
+        let mut s = editor("x\n", 0);
+        feed(&mut s, "2A");
+        type_live(&mut s, "fo");
+        accept(&mut s, key, "obar");
+        feed(&mut s, "<Esc>");
+        assert_eq!(text(&s), "xfoobarfoobar\n", "{name}");
+
+        let mut s = editor("x\nx\n", 0);
+        feed(&mut s, "qqA");
+        type_live(&mut s, "fo");
+        accept(&mut s, key, "obar");
+        feed(&mut s, "<Esc>j0q@q");
+        assert_eq!(text(&s), "xfoobar\nxfoobar\n", "{name}");
+    }
+}
+
+/// A count stops at the first key the host rejects: no round after it asks
+/// again, and the Insert ends with what was typed.
+#[test]
+fn a_count_stops_at_the_first_rejected_key() {
+    for typed in [0, 1] {
+        let mut s = editor("a\n", 0);
+        feed(&mut s, "3A");
+        type_live(&mut s, "(x");
+        s.host_mut().answer = Answer::RejectAfter(typed);
+        feed(&mut s, "<Esc>");
+        assert_eq!(requested(&s).len(), typed + 1, "after {typed}");
+        assert_eq!(s.engine().mode(), Mode::Normal);
+        assert_eq!(s.host().warnings.len(), 1, "{:?}", s.host().warnings);
+    }
+    for replay in [".", "3.", "@q"] {
+        let mut s = editor("a\nb\n", 0);
+        feed(&mut s, "qq2A");
+        type_live(&mut s, "(x");
+        feed(&mut s, "<Esc>j0q");
+        let before = requested(&s).len();
+        s.host_mut().answer = Answer::RejectAfter(before);
+        feed(&mut s, replay);
+        assert_eq!(
+            requested(&s).len(),
+            before + 1,
+            "{replay}: {:?}",
+            requested(&s)
+        );
+        assert_eq!(s.engine().mode(), Mode::Normal, "{replay}");
+    }
 }
 
 /// A key typed over a selection is replayed by the host over the same
@@ -824,21 +1053,54 @@ fn a_rejected_mapping_ends_in_the_mode_it_started_in() {
     assert_eq!(s.engine().mode(), Mode::Insert);
 }
 
-/// `.` repeats the host's `()` as the recorded change without asking; a
-/// macro of the same keys asks again.
+/// `.` and a macro both ask the host to type the `(` it answered with `()`
+/// again, as Vim types the redo buffer again with its own rules.
 #[test]
-fn dot_repeats_the_host_edit_and_a_macro_asks_again() {
-    let mut s = editor("x\nx\nx\n", 0);
+fn dot_and_a_macro_ask_the_host_again() {
+    let mut s = editor("x\nx\n# x\n", 0);
     feed(&mut s, "qqa");
     type_live(&mut s, "(");
     feed(&mut s, "<Esc>j0q");
-    assert_eq!(text(&s), "x()\nx\nx\n");
+    assert_eq!(text(&s), "x()\nx\n# x\n");
+    assert_eq!(
+        s.engine().state().last_insert_strokes(),
+        [InsertStroke::Key(KeyEvent::char('('))]
+    );
     feed(&mut s, ".");
-    assert_eq!(text(&s), "x()\nx()\nx\n");
-    assert!(requested(&s).is_empty());
-    feed(&mut s, "j0@q");
-    assert_eq!(text(&s), "x()\nx()\nx()\n");
+    assert_eq!(text(&s), "x()\nx()\n# x\n");
     assert_eq!(requested(&s), ["("]);
+    // In a comment the host closes nothing, and `.` follows it.
+    feed(&mut s, "j$.");
+    assert_eq!(text(&s), "x()\nx()\n# x(\n");
+    assert_eq!(requested(&s), ["(", "("]);
+    feed(&mut s, "k0@q");
+    assert_eq!(text(&s), "x()\nx()()\n# x(\n");
+    assert_eq!(requested(&s), ["(", "(", "("]);
+}
+
+/// A count asks the host for each key of each round, so a quote typed
+/// where the host closed one steps over it, as typing it again does.
+#[test]
+fn a_count_asks_the_host_for_a_closed_quote() {
+    let mut s = editor("a\n", 0);
+    feed(&mut s, "2A");
+    type_live(&mut s, "\"x");
+    feed(&mut s, "<Esc>");
+    assert_eq!(text(&s), "a\"x\"x\n");
+    assert_eq!(requested(&s), ["\"", "x"]);
+}
+
+/// A key typed in Select mode is put back after the selection is deleted
+/// (normal.c `normal_cmd()`), and the host types it with its own rules.
+#[test]
+fn a_select_key_is_typed_by_the_host() {
+    let mut s = editor("foo bar\nfoo bar\n", 0);
+    feed(&mut s, "ve<C-g>(");
+    assert_eq!(text(&s), "() bar\nfoo bar\n");
+    assert_eq!(requested(&s), ["("]);
+    feed(&mut s, "<Esc>j0.");
+    assert_eq!(text(&s), "() bar\n() bar\n");
+    assert_eq!(requested(&s), ["(", "("]);
 }
 
 /// An engine used without a session: the host applies the effects and

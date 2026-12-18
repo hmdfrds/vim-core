@@ -709,18 +709,6 @@ pub(super) fn apply_insert_mutations(
     }
 }
 
-/// Track a character inserted by Select mode's type-to-replace.
-///
-/// Called from the `SelectReplace` handler in `execute_mode_action` after
-/// the Change operator deletes the selection and enters Insert mode.
-/// The character is appended to the insert session's accumulated text
-/// so that `.` repeat and `^A` (insert previous) work correctly.
-pub(super) fn track_select_replace_char(state: &mut crate::state::VimState, ch: char) {
-    if let Some(insert_state) = state.insert_state_mut() {
-        insert_state.push_char(ch);
-    }
-}
-
 /// Reconcile host-owned external edit bookkeeping into insert state.
 ///
 /// `deleted_len` is a byte count (from the external edit's deleted range),

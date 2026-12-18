@@ -14,10 +14,12 @@
 //! typed, so a replay applies neither again. Only printable characters,
 //! `<BS>`, `<Tab>`, `<S-Tab>` and keys typed over a selection are asked:
 //! `:sethandler <key> i:host` on another key (Enter, for example) gives it
-//! to the host live and changes nothing in a replay. A `.` repeats the
-//! change, so a key the host answered with more than itself (`(` giving
-//! `()`) is replayed as that recorded edit without asking again; a macro
-//! runs the keys, so it asks again.
+//! to the host live and changes nothing in a replay. A `.`, a count and a
+//! macro all ask again for the keys the host typed, also one it answered
+//! with more than itself (`(` giving `()`), as Vim types its redo buffer
+//! again with its own rules: each replay makes what typing the same keys
+//! there makes. An answer that is not what typing the key makes (a
+//! completion the host accepted on `<Tab>`) is made again as that edit.
 
 use crate::execution::ExternalEdit;
 use crate::keymap::KeyEvent;

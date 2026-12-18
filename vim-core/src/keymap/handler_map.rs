@@ -12,7 +12,7 @@
 //! handler_map.set(KeyEvent::ctrl('a'), MappingMode::Insert, Handler::Host);
 //! ```
 
-use super::{KeyEvent, MappingMode};
+use super::{KeyEvent, MappingMode, Modifiers};
 use ahash::AHashMap;
 
 /// Who handles a particular key in a particular mode.
@@ -61,7 +61,14 @@ impl HandlerMap {
     /// The handler set for a key in a mode, or `None` when nothing set it.
     #[must_use]
     pub fn explicit(&self, key: KeyEvent, mode: MappingMode) -> Option<Handler> {
-        self.entries.get(&(key, mode)).copied()
+        self.entries.get(&(key, mode)).copied().or_else(|| {
+            // Ctrl+Shift on any key but an ASCII letter is the Ctrl key
+            // (`<C-S-@>` for `<C-@>`), as the Insert key claim matches it.
+            let ctrl = KeyEvent::new(key.key, Modifiers::CTRL);
+            (key != ctrl && key.exact_ctrl_char().is_some())
+                .then(|| self.entries.get(&(ctrl, mode)).copied())
+                .flatten()
+        })
     }
 
     /// Set the handler for a key across all modes at once.
@@ -76,10 +83,7 @@ impl HandlerMap {
     /// Returns `Handler::Vim` for keys not explicitly set.
     #[must_use]
     pub fn get(&self, key: KeyEvent, mode: MappingMode) -> Handler {
-        self.entries
-            .get(&(key, mode))
-            .copied()
-            .unwrap_or(Handler::Vim)
+        self.explicit(key, mode).unwrap_or(Handler::Vim)
     }
 
     /// Check if a key is handled by the host in the given mode.
@@ -121,6 +125,31 @@ impl HandlerMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctrl_shift_on_a_symbol_follows_its_ctrl_key() {
+        let mut map = HandlerMap::new();
+        map.set(KeyEvent::ctrl('@'), MappingMode::Insert, Handler::Host);
+        let shifted = KeyEvent::new(
+            super::super::Key::Char('@'),
+            Modifiers::CTRL | Modifiers::SHIFT,
+        );
+        assert_eq!(
+            map.explicit(shifted, MappingMode::Insert),
+            Some(Handler::Host)
+        );
+        map.set(shifted, MappingMode::Insert, Handler::Vim);
+        assert_eq!(
+            map.explicit(shifted, MappingMode::Insert),
+            Some(Handler::Vim)
+        );
+        let letter = KeyEvent::new(
+            super::super::Key::Char('p'),
+            Modifiers::CTRL | Modifiers::SHIFT,
+        );
+        map.set(KeyEvent::ctrl('p'), MappingMode::Insert, Handler::Host);
+        assert_eq!(map.explicit(letter, MappingMode::Insert), None);
+    }
 
     #[test]
     fn default_is_vim() {
