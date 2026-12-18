@@ -78,9 +78,10 @@ pub(crate) fn is_ctrl_backslash(key: &KeyEvent) -> bool {
 
 /// The keys of Vim's own Insert mode that a host which types text still
 /// gives to vim-core: `<Esc>`, `<C-c>`, `<C-[>`, `<Insert>` and the Ctrl
-/// commands, `<C-@>` among them (insert.txt `i_CTRL-@`; a host sends
-/// Ctrl+Space as it). `<C-h>`, `<C-i>`, `<C-j>` and `<C-m>` are among them
-/// too: the engine types those.
+/// commands, `<C-@>` among them (insert.txt `i_CTRL-@`). Ctrl+Space is
+/// `<C-@>` only when the host sends it so: vim-core takes `Char(' ')` with
+/// Ctrl as a key of its own, which the host keeps. `<C-h>`, `<C-i>`, `<C-j>`
+/// and `<C-m>` are among them too: the engine types those.
 #[must_use]
 pub(crate) fn is_vim_insert_key(key: &KeyEvent) -> bool {
     if is_escape_class(key) || is_ctrl_backslash(key) {
