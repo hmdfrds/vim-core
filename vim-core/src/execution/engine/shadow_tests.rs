@@ -326,7 +326,13 @@ fn shadow_replay_empty_macro_stack() {
 
     // No macro keys pushed — should return Completed immediately with no cursor
     // (no-op shadow must not emit a cursor that could override the real key's cursor).
-    let result = engine.execute_shadow_replay("hello world".to_owned(), 0, None, None);
+    let result = engine.execute_shadow_replay(
+        "hello world".to_owned(),
+        0,
+        None,
+        None,
+        crate::document::Providers::default(),
+    );
     assert_eq!(result.status, ShadowStatus::Completed);
     assert!(result.text_effects.is_empty());
     assert_eq!(result.final_cursor, None);
@@ -338,7 +344,13 @@ fn shadow_replay_x_deletes_char() {
     let mut engine = VimEngine::new();
     push_macro_keys(&mut engine, "x");
 
-    let result = engine.execute_shadow_replay("hello".to_owned(), 0, None, None);
+    let result = engine.execute_shadow_replay(
+        "hello".to_owned(),
+        0,
+        None,
+        None,
+        crate::document::Providers::default(),
+    );
     assert_eq!(result.status, ShadowStatus::Completed);
     // `x` on 'h' should delete 'h', leaving "ello"
     assert_eq!(result.text_effects.len(), 1);
@@ -350,7 +362,13 @@ fn shadow_replay_j_no_text_change() {
     let mut engine = VimEngine::new();
     push_macro_keys(&mut engine, "j");
 
-    let result = engine.execute_shadow_replay("hello\nworld".to_owned(), 0, None, None);
+    let result = engine.execute_shadow_replay(
+        "hello\nworld".to_owned(),
+        0,
+        None,
+        None,
+        crate::document::Providers::default(),
+    );
     assert_eq!(result.status, ShadowStatus::Completed);
     // `j` only moves cursor, no text change
     assert!(result.text_effects.is_empty());
@@ -364,7 +382,13 @@ fn shadow_replay_clears_fork_active_on_completion() {
     push_macro_keys(&mut engine, "l");
 
     assert!(!engine.fork_active);
-    let _result = engine.execute_shadow_replay("hello".to_owned(), 0, None, None);
+    let _result = engine.execute_shadow_replay(
+        "hello".to_owned(),
+        0,
+        None,
+        None,
+        crate::document::Providers::default(),
+    );
     assert!(!engine.fork_active);
 }
 
@@ -374,7 +398,13 @@ fn shadow_replay_multiple_keys() {
     // Two x commands should delete two characters
     push_macro_keys(&mut engine, "xx");
 
-    let result = engine.execute_shadow_replay("hello".to_owned(), 0, None, None);
+    let result = engine.execute_shadow_replay(
+        "hello".to_owned(),
+        0,
+        None,
+        None,
+        crate::document::Providers::default(),
+    );
     assert_eq!(result.status, ShadowStatus::Completed);
     // Both 'h' and 'e' should be deleted, producing a single diff effect
     assert_eq!(result.text_effects.len(), 1);
@@ -385,7 +415,13 @@ fn shadow_replay_dd_deletes_line() {
     let mut engine = VimEngine::new();
     push_macro_keys(&mut engine, "dd");
 
-    let result = engine.execute_shadow_replay("hello\nworld\n".to_owned(), 0, None, None);
+    let result = engine.execute_shadow_replay(
+        "hello\nworld\n".to_owned(),
+        0,
+        None,
+        None,
+        crate::document::Providers::default(),
+    );
     assert_eq!(result.status, ShadowStatus::Completed);
     // dd should produce a text diff effect
     assert_eq!(result.text_effects.len(), 1);
@@ -398,6 +434,12 @@ fn shadow_replay_with_initial_selection() {
 
     let sel = SelectionRange::new(Offset::new(0), Offset::new(3));
 
-    let result = engine.execute_shadow_replay("hello world".to_owned(), 0, Some(sel), None);
+    let result = engine.execute_shadow_replay(
+        "hello world".to_owned(),
+        0,
+        Some(sel),
+        None,
+        crate::document::Providers::default(),
+    );
     assert_eq!(result.status, ShadowStatus::Completed);
 }

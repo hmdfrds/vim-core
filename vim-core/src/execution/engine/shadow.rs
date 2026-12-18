@@ -260,12 +260,19 @@ impl super::VimEngine {
     /// - Coalesced UI/state effects
     /// - The final cursor position
     /// - Whether the replay completed or was aborted
+    ///
+    /// The keys read the call's `providers` while the shadow text is the
+    /// host's, so a host rule never reads its own document where the fork
+    /// changed it. Past the first change, with providers, the replay stops
+    /// before the next key, and the host drains the rest live. A key the
+    /// host would type stops it too, put back first.
     pub(in crate::execution::engine) fn execute_shadow_replay(
         &mut self,
         initial_text: String,
         cursor: usize,
         selection: Option<SelectionRange>,
         cancel_check: Option<&dyn Fn() -> bool>,
+        providers: crate::document::Providers<'_>,
     ) -> ShadowResult {
         // Acquire a ScopedFork — sets fork_active = true.
         // If forking fails (AlreadyForked), return an empty completed result.
@@ -293,6 +300,7 @@ impl super::VimEngine {
 
         let mut aborted = false;
         let mut abort_reason = ShadowAbortReason::HostInteractionRequired;
+        let mut changed = false;
 
         let engine = fork.engine_mut();
         while engine.has_pending_keys() {
@@ -303,20 +311,30 @@ impl super::VimEngine {
                 break;
             }
 
+            if changed && !providers.is_empty() {
+                aborted = true;
+                break;
+            }
+
             let Some(output) = engine.drain_next_key() else {
                 break;
             };
 
             let super::macro_replay::MacroOutput::Key(key) = output;
-            let input_ctx = engine.build_shadow_input(&shadow_doc, &ctx);
+            let input_ctx = engine
+                .build_shadow_input(&shadow_doc, &ctx)
+                .with_providers(providers);
             let mut key_response = engine.process(key, input_ctx);
 
-            if !key_response.host_requests().is_empty() {
+            if !key_response.host_requests().is_empty()
+                || key_response.host_type_request().is_some()
+            {
                 aborted = true;
                 break;
             }
 
             let effects = key_response.take_effects();
+            changed |= effects.iter().any(Effect::is_text_mutation);
             if Self::apply_shadow_effects(effects, &mut shadow_doc, &mut ctx) {
                 aborted = true;
                 abort_reason = ShadowAbortReason::HostInteractionRequired;

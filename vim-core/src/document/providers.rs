@@ -69,6 +69,20 @@ impl std::fmt::Debug for Providers<'_> {
 }
 
 impl<'shell> Providers<'shell> {
+    /// Whether no provider is set.
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.fold.is_none()
+            && self.display_lines.is_none()
+            && self.search.is_none()
+            && self.indent.is_none()
+            && self.home.is_none()
+            && self.custom_motions.is_none()
+            && self.custom_textobjects.is_none()
+            && self.custom_operators.is_none()
+            && self.syntax.is_none()
+            && self.semantic_textobjects.is_none()
+    }
+
     /// Create an empty provider bundle (all `None`).
     #[inline]
     #[must_use]

@@ -690,6 +690,7 @@ impl VimEngine {
             } else {
                 (None, 0, None)
             };
+        let shadow_providers = *ctx.providers();
 
         // Snapshot recording state BEFORE this key is processed.
         let was_recording = self.recording.buffer.is_some();
@@ -1326,6 +1327,7 @@ impl VimEngine {
             shadow_text_snapshot,
             shadow_cursor,
             shadow_selection,
+            shadow_providers,
             &mut response,
         );
 
@@ -1366,6 +1368,7 @@ impl VimEngine {
         text_snapshot: Option<String>,
         cursor: usize,
         selection: Option<crate::primitives::SelectionRange>,
+        providers: crate::document::Providers<'_>,
         response: &mut Response,
     ) {
         if !self.shadow_enabled || self.fork_active || !self.has_pending_keys() {
@@ -1400,6 +1403,10 @@ impl VimEngine {
         if !response.host_requests.is_empty() {
             return;
         }
+        // The host types the key next: the text is not the snapshot's.
+        if response.host_type.is_some() {
+            return;
+        }
         let Some(initial_text) = text_snapshot else {
             return;
         };
@@ -1413,7 +1420,7 @@ impl VimEngine {
         );
 
         let node_before_shadow = self.state.undo_tree().current();
-        let result = self.execute_shadow_replay(initial_text, cursor, selection, None);
+        let result = self.execute_shadow_replay(initial_text, cursor, selection, None, providers);
         // Shadow execution produces two separate lists:
         //   - other_effects: per-keystroke undo groups + UI/state effects
         //   - text_effects: a single coalesced diff (0 or 1 entries)

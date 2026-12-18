@@ -1,19 +1,47 @@
 //! Macros that record keys a host typed itself (`NativeInsert`): a key
 //! Insert mode acts on is recorded as the key, the edit of any other key as
 //! an edit made again where the replay's cursor is. Also the escapes that keep
-//! typed text from replaying as a key name, and the undo step of a
-//! replayed text block.
+//! typed text from replaying as a key name, the undo step of a replayed
+//! text block, and the shadow replay with host rules.
 
 use std::collections::HashMap;
+use std::sync::Mutex;
 
-use vim_core::document::Document;
+use vim_core::document::{Document, IndentProvider, IndentResult, Providers, RuleText};
 use vim_core::effects::Effect;
 use vim_core::execution::{
-    parse_keys_from_string, ExternalEdit, ExternalEditKind, HostCapability, HostCapabilitySet,
-    HostRequest, HostTypeOutcome, HostTypeRequest, RequestDisposition, VimHost, VimSession,
+    parse_keys_from_string, ConfigText, ExternalEdit, ExternalEditKind, HostCapability,
+    HostCapabilitySet, HostRequest, HostTypeOutcome, HostTypeRequest, RequestDisposition, TrustAll,
+    VimHost, VimSession,
 };
 use vim_core::keymap::{Key, KeyEvent, Modifiers};
-use vim_core::primitives::{MotionType, NodeId, Offset, Position, Range, RegisterName};
+use vim_core::primitives::{LineNumber, MotionType, NodeId, Offset, Position, Range, RegisterName};
+
+/// A host indent rule: four spaces for a new line, two above, and the
+/// text each rule read above was the host's up to where.
+#[derive(Default)]
+struct Indent {
+    above: Mutex<Vec<(usize, usize)>>,
+}
+
+impl IndentProvider for Indent {
+    fn indent_for_new_line(&self, _line: LineNumber) -> IndentResult {
+        IndentResult::Simple {
+            indent: "    ".into(),
+            append: None,
+        }
+    }
+
+    fn indent_for_line_above(&self, at: RuleText<'_>) -> Option<IndentResult> {
+        if let Ok(mut seen) = self.above.lock() {
+            seen.push((at.text.len(), at.host_equal_before));
+        }
+        Some(IndentResult::Simple {
+            indent: "  ".into(),
+            append: None,
+        })
+    }
+}
 
 /// A plain editor that types a key as its character, and keeps the text
 /// before each undo node.
@@ -24,6 +52,7 @@ struct Pad {
     typed: Vec<KeyEvent>,
     undo_before: HashMap<NodeId, String>,
     open_group: Option<String>,
+    indent: Option<Indent>,
 }
 
 impl Pad {
@@ -95,6 +124,13 @@ impl VimHost for Pad {
         self.cursor
     }
 
+    fn providers(&self) -> Providers<'_> {
+        match &self.indent {
+            Some(indent) => Providers::new().with_indent(indent),
+            None => Providers::new(),
+        }
+    }
+
     fn apply_effects(&mut self, effects: &[Effect]) {
         for effect in effects {
             match effect {
@@ -157,6 +193,7 @@ fn session(text: &str, cursor: usize, caps: HostCapabilitySet) -> VimSession<Pad
         typed: Vec::new(),
         undo_before: HashMap::new(),
         open_group: None,
+        indent: None,
     });
     s.engine_mut().set_shadow_text(text);
     s
@@ -370,4 +407,62 @@ fn ctrl_v_ctrl_v_replays_as_keys() {
     let live = text(&s).lines().next().unwrap_or_default().to_owned();
     feed(&mut s, "j@a");
     assert_eq!(text(&s), format!("{live}\n{live}\n"));
+}
+
+fn config(s: &mut VimSession<Pad>, text: &str) {
+    let _ = s
+        .engine_mut()
+        .source_script(ConfigText::new("", text), &mut TrustAll::new());
+}
+
+fn shadowed(text: &str, cursor: usize, caps: HostCapabilitySet, on: bool) -> VimSession<Pad> {
+    let mut s = session(text, cursor, caps);
+    s.engine_mut().set_shadow_execution(on);
+    s
+}
+
+/// A shadow replay reaching a key the host types stops there: the key
+/// and the rest are typed by the host, as without shadow replay.
+#[test]
+fn a_shadow_replay_leaves_host_typing_to_the_host() {
+    let caps = HostCapabilitySet::CORE.with(HostCapability::HostTyping);
+    for on in [false, true] {
+        let mut s = shadowed("foo\n", 0, caps, on);
+        config(&mut s, "nnoremap Q A(x<Esc>\n");
+        feed(&mut s, "Q");
+        assert_eq!(text(&s), "foo(x\n", "shadow {on}");
+        assert_eq!(
+            s.host().typed,
+            [KeyEvent::char('('), KeyEvent::char('x')],
+            "shadow {on}"
+        );
+        assert_eq!(s.engine().shadow_text(), Some("foo(x\n"));
+    }
+}
+
+/// The keys of a shadow replay read the host's rules (`o` gets the
+/// host's indent), and a rule never reads the host's document where the
+/// replay changed it: past a change the host drains the rest live.
+#[test]
+fn a_shadow_replay_reads_host_rules_on_the_host_text() {
+    for on in [false, true] {
+        let mut s = shadowed("abc\ndef\n", 0, HostCapabilitySet::CORE, on);
+        s.host_mut().indent = Some(Indent::default());
+        config(&mut s, "nnoremap Q jox<Esc>\nnnoremap R xO<Esc>\n");
+        feed(&mut s, "Q");
+        assert_eq!(text(&s), "abc\ndef\n    x\n", "shadow {on}");
+        feed(&mut s, "gg0R");
+        assert_eq!(text(&s), "\nbc\ndef\n    x\n", "shadow {on}");
+        let seen = s
+            .host()
+            .indent
+            .as_ref()
+            .and_then(|i| i.above.lock().ok().map(|v| v.clone()))
+            .unwrap_or_default();
+        assert!(!seen.is_empty(), "shadow {on}");
+        assert!(
+            seen.iter().all(|&(len, equal)| len == equal),
+            "shadow {on}: {seen:?}"
+        );
+    }
 }
