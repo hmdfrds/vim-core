@@ -111,10 +111,13 @@ pub(crate) fn typed_key_stroke(
     let (stroke, at) = edit_stroke(pre, caret, offset, old_len, inserted, after);
     let typed_at_end = old_len == 0 && caret == Some(offset) && after == offset + inserted.len();
     let blank = |s: &str| !s.is_empty() && s.chars().all(|c| c == ' ' || c == '\t');
+    // Ctrl+Backspace and the like are no keys of Insert mode: their edit
+    // is what `.` and a macro make again.
+    let plain = key.modifiers() & !Modifiers::SHIFT == Modifiers::NONE;
     let engine_like = match key.key() {
-        _ if !at => false,
+        _ if !at || !plain => false,
         Key::Char(c) => {
-            typed_at_end && key.modifiers() & !Modifiers::SHIFT == Modifiers::NONE && {
+            typed_at_end && {
                 let mut buf = [0u8; 4];
                 inserted == c.encode_utf8(&mut buf)
             }

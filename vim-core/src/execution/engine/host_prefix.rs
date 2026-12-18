@@ -56,8 +56,8 @@ impl VimEngine {
     ///
     /// Call it when routing the key, before its edit is reconciled: an edit
     /// reconciled first is part of the session for good, so a completed
-    /// mapping runs after its text. The host records the key in a macro
-    /// itself, as for any key it types.
+    /// mapping runs after its text. A macro being recorded records the
+    /// key when its edit is reconciled, as for any key the host types.
     ///
     /// Also extends a noted prefix, when
     /// [`resolve_host_prefix`](Self::resolve_host_prefix) gave `Prefix` for

@@ -249,7 +249,7 @@ const fn parser_holds(state: &InputState) -> bool {
 }
 
 /// Whether the Insert grammar, with the parser ready, acts on the key.
-fn insert_acts(key: &KeyEvent) -> bool {
+pub(super) fn insert_acts(key: &KeyEvent) -> bool {
     is_escape_class(key)
         || is_ctrl_backslash(key)
         || !matches!(Parser::insert_key(key), GrammarResult::Invalid)

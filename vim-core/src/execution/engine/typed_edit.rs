@@ -1,6 +1,7 @@
 //! Edits the host typed itself in Insert mode, reconciled as if the engine
 //! had typed them.
 
+use super::recording::HostRecord;
 use super::{Response, VimEngine};
 use crate::document::Document;
 use crate::effects::Effect;
@@ -46,8 +47,10 @@ impl VimEngine {
     /// The host typed `key` itself (`NativeInsert`) and reports the edit it
     /// made with the caret it left. The engine does not run the key: it
     /// updates marks, the change list, the undo group and the Insert session
-    /// as if it had typed it, and `.` repeats it. The edit's kind is taken as
-    /// [`ExternalEditKind::Typed`].
+    /// as if it had typed it, and `.` repeats it. A macro being recorded
+    /// records `key`, or the edit when Insert mode does not act on `key`
+    /// (Ctrl+Backspace), made again where the replay's cursor is then. The
+    /// edit's kind is taken as [`ExternalEditKind::Typed`].
     ///
     /// Outside a single-cursor Insert session (Replace, Visual-block insert,
     /// several cursors) the edit is applied like any other external edit.
@@ -58,11 +61,18 @@ impl VimEngine {
         };
         debug!(target: "vim::engine::external", "typed edit for {key:?}");
         self.typeahead.insert_opened_by_replay = false;
+        let mut recorded = Response::consumed_empty();
         if !self.typed_edit_reaches_session() {
-            return self.apply_external_edit(edit);
+            let mut response = self.apply_external_edit(edit.clone());
+            self.record_host_key(key, &edit, HostRecord::Key, &mut recorded);
+            response.effects.extend(recorded.effects);
+            return response;
         }
+        self.record_host_key(key, &edit, HostRecord::Typed, &mut recorded);
         self.host_prefix_takes_edit(&edit, key);
-        self.apply_typed_edit(&edit, Some(key), true, true)
+        let mut response = self.apply_typed_edit(&edit, Some(key), true, true);
+        response.effects.extend(recorded.effects);
+        response
     }
 
     /// Reconcile an edit the host made for `key` typed over a selection.
@@ -76,9 +86,14 @@ impl VimEngine {
             ..edit
         };
         self.resolve_host_prefix_by_edit(edit.deleted, &edit.inserted);
+        let mut recorded = Response::consumed_empty();
         if !self.typed_edit_reaches_session() {
-            return self.apply_external_edit(edit);
+            let mut response = self.apply_external_edit(edit.clone());
+            self.record_host_key(key, &edit, HostRecord::Key, &mut recorded);
+            response.effects.extend(recorded.effects);
+            return response;
         }
+        self.record_host_key(key, &edit, HostRecord::Selected, &mut recorded);
         let caret = self.state.insert_state().and_then(session_caret);
         let start = edit.deleted.start().get();
         let selected = self.shadow.as_ref().map_or(0, |shadow| {
@@ -94,7 +109,9 @@ impl VimEngine {
             crate::state::SelectionEnd::Before(selected)
         };
         self.typeahead.stroke_note = Some(crate::state::InsertStroke::Selected { other_end, key });
-        self.apply_typed_edit(&edit, Some(key), true, true)
+        let mut response = self.apply_typed_edit(&edit, Some(key), true, true);
+        response.effects.extend(recorded.effects);
+        response
     }
 
     /// Whether a typed edit can be applied as engine typing: a single-cursor

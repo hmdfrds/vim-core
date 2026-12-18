@@ -6,6 +6,7 @@
 
 use std::fmt::Write;
 
+use crate::document::Document;
 use crate::effects::Effect;
 use crate::keymap::{Key, KeyEvent, Modifiers};
 use crate::primitives::{MotionType, RegisterName};
@@ -189,6 +190,18 @@ pub(super) fn macro_edit(
     }
 }
 
+/// How [`record_host_key`](super::VimEngine::record_host_key) records a key
+/// the host typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HostRecord {
+    /// The key, its edit made outside an Insert session.
+    Key,
+    /// The key, or its edit for a key Insert mode does not act on.
+    Typed,
+    /// The edit, which replaced a selection.
+    Selected,
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 // VimEngine recording API
 // ═══════════════════════════════════════════════════════════════════════
@@ -229,6 +242,53 @@ impl super::VimEngine {
         if self.recording.buffer.is_some() {
             self.recording.pending_tail = len;
         }
+    }
+
+    /// Record a key the host typed live, with the edit it made: the key,
+    /// which a replay types again (through the host when it types
+    /// replays), when Insert mode acts on it; else the edit, relative to
+    /// the macro anchor (Ctrl+Backspace, say). No-op unless recording.
+    pub(super) fn record_host_key(
+        &mut self,
+        key: KeyEvent,
+        edit: &crate::execution::ExternalEdit,
+        how: HostRecord,
+        response: &mut super::Response,
+    ) {
+        if self.recording.buffer.is_none() || self.fork_active {
+            return;
+        }
+        let entry = self.shadow.as_ref().and_then(|shadow| {
+            let pre = shadow.text();
+            let start = edit.deleted.start().get().min(pre.len());
+            let end = edit.deleted.end().get().min(pre.len());
+            let anchor = self
+                .macro_anchor
+                .or_else(|| {
+                    self.state
+                        .insert_state()
+                        .and_then(super::typed_edit::session_caret)
+                })
+                .unwrap_or(end);
+            match how {
+                HostRecord::Typed if super::key_claim::insert_acts(&key) => return None,
+                HostRecord::Key => return None,
+                HostRecord::Typed | HostRecord::Selected => {}
+            }
+            Some(macro_edit(
+                pre,
+                anchor,
+                start,
+                end,
+                &edit.inserted,
+                edit.caret_after.get(),
+            ))
+        });
+        match entry {
+            Some(entry) => self.append_edit_to_recording(&entry),
+            None => self.record_key(key, response),
+        }
+        self.macro_anchor = Some(edit.caret_after.get());
     }
 
     /// Keep the macro anchor at the cursor `effects` leave, or at
@@ -290,7 +350,9 @@ impl super::VimEngine {
     ///
     /// Used by the shell to record host-side text mutations (e.g. completion
     /// confirmation) that bypass the engine's normal key processing pipeline.
-    /// A typed `<` should be passed as `<lt>`.
+    /// Keys reported through
+    /// [`reconcile_typed_edit`](super::VimEngine::reconcile_typed_edit) are
+    /// recorded already. A typed `<` should be passed as `<lt>`.
     /// Only printable characters should be passed — control sequences are not
     /// escaped. No-op if not currently recording.
     pub fn append_to_recording(&mut self, text: &str) {
