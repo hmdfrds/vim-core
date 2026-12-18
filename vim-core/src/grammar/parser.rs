@@ -56,6 +56,10 @@ pub struct Parser {
     /// The command `last_command` replaced, which `<C-o>.` repeats inside
     /// an Insert session (getchar.c `old_redobuff`).
     old_command: Option<Command>,
+    /// How many times `last_command` was set, and its count when
+    /// `previous_command` was saved: a change since keeps its place.
+    last_command_sets: u64,
+    previous_saved_at: u64,
     /// Macro recording state.
     /// Tracks which register is being recorded to.
     recording: Option<RegisterName>,
@@ -291,6 +295,7 @@ impl Parser {
     /// old command.
     fn set_last_command(&mut self, command: Command) {
         self.old_command = self.last_command.replace(command);
+        self.last_command_sets += 1;
     }
 
     /// Make `.` repeat the old command, for a `<C-o>` command inside an
@@ -379,16 +384,21 @@ impl Parser {
     /// Called when entering Ctrl-O one-shot normal mode from insert mode.
     pub fn save_previous_command(&mut self) {
         self.previous_command = self.last_command.clone();
+        self.previous_saved_at = self.last_command_sets;
     }
 
     /// Restore `last_command` from `previous_command` and clear it.
     ///
-    /// Called when returning from Ctrl-O one-shot to insert mode, so that
-    /// subsequent `.` replays the command from before Ctrl-O, not the
-    /// one-shot command itself.
+    /// Called when the Ctrl-O one-shot command is done, so that `.` replays
+    /// the command from before Ctrl-O. A change the one-shot command made
+    /// stays the one `.` repeats: Vim's redo buffer holds it, and the
+    /// Insert restarted after it records nothing until a key is typed
+    /// (edit.c `edit()` sets `arrow_used` for `restart_edit`).
     pub fn restore_previous_command(&mut self) {
         if let Some(prev) = self.previous_command.take() {
-            self.last_command = Some(prev);
+            if self.last_command_sets == self.previous_saved_at {
+                self.last_command = Some(prev);
+            }
         }
     }
 
@@ -878,33 +888,37 @@ mod tests {
     }
 
     #[test]
-    fn task_8_6_restore_previous_command_overwrites_last() {
+    fn task_8_6_restore_previous_command_keeps_a_change_since() {
         let mut parser = Parser::new();
         let keymap = Keymap::default();
 
-        // Execute "dd" → last_command = dd
         parser.process(KeyEvent::char('d'), &keymap, Mode::Normal);
         parser.process(KeyEvent::char('d'), &keymap, Mode::Normal);
+        parser.save_previous_command();
+        parser.process(KeyEvent::char('x'), &keymap, Mode::Normal);
+        let x = parser.last_command().cloned();
 
-        // Save previous
+        parser.restore_previous_command();
+        assert_eq!(parser.last_command().cloned(), x);
+        assert!(parser.previous_command().is_none());
+    }
+
+    #[test]
+    fn task_8_6_restore_previous_command_overwrites_old() {
+        let mut parser = Parser::new();
+        let keymap = Keymap::default();
+
+        parser.process(KeyEvent::char('d'), &keymap, Mode::Normal);
+        parser.process(KeyEvent::char('d'), &keymap, Mode::Normal);
+        let dd = parser.last_command().cloned();
         parser.save_previous_command();
 
-        // Execute "x" → last_command = x (overwritten)
-        parser.process(KeyEvent::char('x'), &keymap, Mode::Normal);
+        // Inside the one-shot `.` repeats the change before.
+        parser.repeat_old_command();
+        assert!(parser.last_command().is_none());
 
-        // Restore → last_command should be back to dd
         parser.restore_previous_command();
-        let restored = parser.last_command().unwrap();
-        // The restored command should be a delete-line (dd)
-        assert!(
-            matches!(
-                restored,
-                Command::OperatorMotion { .. }
-                    | Command::OperatorLine { .. }
-                    | Command::Action { .. }
-            ),
-            "Restored command should be the dd, not x"
-        );
+        assert_eq!(parser.last_command().cloned(), dd);
     }
 
     #[test]

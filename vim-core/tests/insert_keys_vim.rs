@@ -172,3 +172,14 @@ fn ctrl_o_normal_returns_to_insert() {
         assert_eq!(session.text(), want, "{keys}");
     }
 }
+
+/// A change made from `<C-o>` is the one `.` repeats afterwards: the redo
+/// buffer holds it, and the Insert restarted after it records nothing
+/// (edit.c `edit()` sets `arrow_used` and keeps the redo buffer when
+/// `restart_edit` is set).
+#[test]
+fn a_ctrl_o_change_is_what_dot_repeats() {
+    let mut session = HostSession::new("z\nabc\n");
+    feed(&mut session, "ifoo<C-o>x<Esc>j0.");
+    assert_eq!(session.text(), "foo\nbc\n");
+}
