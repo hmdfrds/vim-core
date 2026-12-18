@@ -122,12 +122,10 @@ impl VimEngine {
         let result = match super::super::pipeline::classify_parse_result(mode, key, result) {
             Ok(r) => r,
             Err(ref err) => {
-                // Neovim: nv_esc() clears restart_edit when Escape is pressed
-                // during C-o one-shot normal mode, which exits insert mode
-                // entirely (stop_insert is called, setting marks [, ], ^).
-                // Replicate: when an escape-class key cancels in Normal mode
-                // while return_to is active, consume the return_to and trigger
-                // a full insert exit instead of just clearing the message.
+                // An escape-class key as the `<C-o>` command leaves Insert
+                // (marks `[`, `]` and `^` set). Vim's nv_esc() (normal.c)
+                // clears restart_edit only for `<C-c>` and restarts the
+                // Insert after `<Esc>`: a known difference.
                 if mode == Mode::Normal && self.state.return_to().is_some() {
                     let is_escape_class = matches!(
                         err,
@@ -144,7 +142,11 @@ impl VimEngine {
                             || *k == crate::keymap::KeyEvent::ctrl('[')
                     );
                     if is_escape_class {
-                        self.state.take_return_to(); // consume return_to
+                        self.state.take_return_to();
+                        // `<C-o>` ended the Insert's redo record (edit.c
+                        // `ins_esc()`): `.` repeats it.
+                        self.state.set_dot_reads_old_record(false);
+                        self.parser.restore_previous_command();
                         return self
                             .handle_insert_exit(ctx.cursor_offset().get(), ctx.doc().text());
                     }

@@ -183,3 +183,16 @@ fn a_ctrl_o_change_is_what_dot_repeats() {
     feed(&mut session, "ifoo<C-o>x<Esc>j0.");
     assert_eq!(session.text(), "foo\nbc\n");
 }
+
+/// `<C-o>` ends the Insert's redo record as `<Esc>` does (edit.c
+/// `ins_esc()`), so `.` after `<C-o><Esc>` or `<C-o><C-c>` types it.
+/// vim-core leaves Insert on that `<Esc>`, where Vim's `nv_esc()` (normal.c)
+/// restarts it and only `<C-c>` leaves: a known difference.
+#[test]
+fn ctrl_o_then_esc_keeps_the_insert_for_dot() {
+    for keys in ["ifoo<C-o><Esc>j0.", "ifoo<C-o><C-c>j0."] {
+        let mut session = HostSession::new("z\nabc\n");
+        feed(&mut session, keys);
+        assert_eq!(session.text(), "fooz\nfooabc\n", "{keys}");
+    }
+}
