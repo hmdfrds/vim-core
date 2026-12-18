@@ -200,7 +200,7 @@ impl VimEngine {
                 // Borrow text for Ctrl-O cursor adjustment (only when one-shot is active).
                 // `doc()` returns `&'doc D`, so this survives moving `ctx` — no clone needed.
                 let text_for_restart = if self.state.return_to().is_some() {
-                    Some(ctx.doc().text())
+                    Some((ctx.doc().text(), ctx.cursor_offset().get()))
                 } else {
                     None
                 };
@@ -341,12 +341,7 @@ impl VimEngine {
         {
             return;
         }
-        if Self::last_cursor_in_effects(&response.effects).is_none() {
-            response.effects.push(Effect::SetCursor {
-                offset: crate::primitives::Offset::new(cursor),
-            });
-        }
-        self.maybe_return_to_mode(response, Some(text));
+        self.maybe_return_to_mode(response, Some((text, cursor)));
     }
 
     /// Before a `:normal`: its keys run in Normal mode without restarting a
@@ -371,15 +366,13 @@ impl VimEngine {
         }
         self.state.set_return_to(held);
         if self.state.mode() == Mode::Normal {
-            response.effects.push(Effect::SetCursor {
-                offset: crate::primitives::Offset::new(cursor),
-            });
-            self.maybe_return_to_mode(&mut response, Some(text));
+            self.maybe_return_to_mode(&mut response, Some((text, cursor)));
         }
         response
     }
 
-    fn maybe_return_to_mode(&mut self, response: &mut Response, text: Option<&str>) {
+    /// `text` and `cursor` are the text and cursor before the command.
+    fn maybe_return_to_mode(&mut self, response: &mut Response, text: Option<(&str, usize)>) {
         // Vim normal.c normal_end(): Insert restarts only once Visual has
         // ended, so `<C-o>v` stays in Visual until an operator or `<Esc>`.
         if self.state.mode().is_visual_or_select()
@@ -407,18 +400,62 @@ impl VimEngine {
             // can't be past the last char, but in insert mode it can — and Vim
             // always places the insert cursor past end-of-line when returning
             // from <C-o>$ or similar end-of-line motions.
+            let eol_line = self.state.insert_state_mut().and_then(|is| {
+                is.ctrl_o_eol_line()
+                    .inspect(|_| is.set_ctrl_o_eol_line(None))
+            });
             if matches!(
                 target_mode,
                 Mode::Insert | Mode::Replace | Mode::VirtualReplace
             ) {
-                if let Some(text) = text {
-                    if let Some(offset) = Self::last_cursor_in_effects(&response.effects) {
-                        Self::adjust_cursor_for_insert_eol(response, text, offset.get());
-                    }
+                if let Some((text, cursor)) = text {
+                    let offset = Self::last_cursor_in_effects(&response.effects)
+                        .map_or(cursor, crate::primitives::Offset::get);
+                    self.restart_past_eol(response, text, offset, eol_line);
                 }
             }
 
             response.extend_effects(action_effects::switch_mode(target_mode));
+        }
+    }
+
+    /// edit.c `edit()` restarting after `<C-o>`: on the last character of
+    /// a line the cursor goes past it when `<C-o>` left from past the end of
+    /// that line, or when curswant is beyond the cursor (`<C-o>$`). `text`
+    /// is the text before the command's effects.
+    fn restart_past_eol(
+        &self,
+        response: &mut Response,
+        text: &str,
+        offset: usize,
+        eol_line: Option<usize>,
+    ) {
+        let Some(post) = super::edited_text::EditedText::new(text, &response.effects, true) else {
+            return;
+        };
+        let (_, line_end) = post.line_bounds(offset);
+        let Some(last) = post.slice(offset, line_end) else {
+            return;
+        };
+        let mut chars = last.chars();
+        if chars.next().is_none() || chars.next().is_some() {
+            return;
+        }
+        let line_start = post.line_bounds(offset).0;
+        let before = post.slice(line_start, offset).unwrap_or_default();
+        let virtcol = crate::commands::helpers::curswant_of(
+            &before,
+            before.len(),
+            self.resolved_options.tabstop(),
+        );
+        let beyond = self
+            .state
+            .sticky_column()
+            .is_some_and(|c| c.get() > virtcol);
+        if eol_line == Some(post.line_of(offset)) || beyond {
+            response.extend_effects(
+                crate::effects::Effects::new().set_cursor(crate::primitives::Offset::new(line_end)),
+            );
         }
     }
 
@@ -914,7 +951,10 @@ impl VimEngine {
                 self.parser.repeat_old_command();
                 self.state.set_dot_reads_old_record(true);
             }
+            let at_eol = matches!(text.as_bytes().get(cursor), None | Some(b'\n' | b'\r'));
+            let eol_line = at_eol.then(|| text[..cursor.min(text.len())].matches('\n').count());
             if let Some(is) = self.state.insert_state_mut() {
+                is.set_ctrl_o_eol_line(eol_line);
                 is.reset_accumulated_text();
                 is.set_arrow_used();
                 // edit.c `case Ctrl_O:` sets `count = 0`.

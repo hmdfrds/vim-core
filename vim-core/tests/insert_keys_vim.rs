@@ -196,3 +196,28 @@ fn ctrl_o_then_esc_keeps_the_insert_for_dot() {
         assert_eq!(session.text(), "fooz\nfooabc\n", "{keys}");
     }
 }
+
+/// Insert `<C-o>` past the end of a line puts the cursor on the last
+/// character, not in the first column, and elsewhere leaves it (edit.c
+/// `ins_esc()`); curswant stays past the end, and the cursor goes back
+/// past the end when the Insert restarts on that character (`edit()`,
+/// `ins_at_eol`).
+#[test]
+fn ctrl_o_puts_the_cursor_on_the_last_character() {
+    for (text, keys, want, cursor) in [
+        ("\n", "ifoo<C-o>x", "fo\n", 2),
+        ("z\n", "ifoo<C-o>x", "foo\n", 2),
+        ("\n", "i<C-o>x", "\n", 0),
+        ("ab\n", "Afoo<C-o>x", "abfo\n", 4),
+        ("abcdef\nab\n", "jA<C-o>kx", "abxcdef\nab\n", 3),
+        ("ab\n", "A<C-o>:echo<CR>x", "abx\n", 3),
+        ("ab\n", "A<C-o>lx", "abx\n", 3),
+        ("ab\n", "i<C-o>$x", "abx\n", 3),
+        ("abc\n", "i<C-o>ex", "abxc\n", 3),
+    ] {
+        let mut session = HostSession::new(text);
+        feed(&mut session, keys);
+        assert_eq!(session.text(), want, "{keys}");
+        assert_eq!(session.cursor_offset(), cursor, "{keys}");
+    }
+}

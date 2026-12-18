@@ -1753,26 +1753,6 @@ impl VimEngine {
         }
     }
 
-    /// If cursor is on the last char of a line, advance to the insert-mode
-    /// "append" position (one past last char). Vim does this on `<C-o>$`.
-    fn adjust_cursor_for_insert_eol(response: &mut Response, text: &str, pos: usize) {
-        let bytes = text.as_bytes();
-        if let Some(&ch) = bytes.get(pos) {
-            if ch != b'\n' {
-                let char_len = text
-                    .get(pos..)
-                    .and_then(|s| s.chars().next())
-                    .map_or(1, char::len_utf8);
-                let next = pos + char_len;
-                let at_eol = next >= text.len() || bytes.get(next).copied() == Some(b'\n');
-                if at_eol {
-                    use crate::effects::Effects;
-                    response.extend_effects(Effects::new().set_cursor(Offset::new(next)));
-                }
-            }
-        }
-    }
-
     /// Resolved (effective) options, after local overrides are applied.
     #[inline]
     #[must_use]

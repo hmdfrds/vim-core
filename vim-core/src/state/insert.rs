@@ -265,6 +265,9 @@ pub struct InsertState {
     replaying: bool,
     /// The text of the first round of a counted insert, which `".` holds.
     first_round_text: Option<VimString>,
+    /// The line `<C-o>` left from past its end (edit.c `ins_at_eol` and
+    /// `o_lnum`).
+    ctrl_o_eol_line: Option<usize>,
 }
 
 impl InsertState {
@@ -307,6 +310,7 @@ impl InsertState {
             record: InsertRecord::default(),
             replaying: false,
             first_round_text: None,
+            ctrl_o_eol_line: None,
         }
     }
 
@@ -340,6 +344,19 @@ impl InsertState {
     #[inline]
     pub const fn set_count(&mut self, count: NonZeroU32) {
         self.count = count;
+    }
+
+    /// The line `<C-o>` left from past its end, if it did.
+    #[inline]
+    #[must_use]
+    pub const fn ctrl_o_eol_line(&self) -> Option<usize> {
+        self.ctrl_o_eol_line
+    }
+
+    /// Note the line `<C-o>` left from past its end, or `None`.
+    #[inline]
+    pub const fn set_ctrl_o_eol_line(&mut self, line: Option<usize>) {
+        self.ctrl_o_eol_line = line;
     }
 
     /// The text of the first round of a counted insert.

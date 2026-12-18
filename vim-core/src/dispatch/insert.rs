@@ -284,8 +284,28 @@ pub fn dispatch_insert(cmd: &Command, ctx: &InsertContext<'_>) -> CommandResult 
         // ── Special insert commands ────────────────────────────────────
         Command::Insert(InsertKind::OneShot) => {
             // Engine handles set_return_to() on VimState.
-            // We ONLY return the SetMode effect — single owner.
-            CommandResult::effects_only(insert_effects::one_shot_normal())
+            let mut effects = insert_effects::one_shot_normal();
+            // edit.c ins_esc(): past the end of a line, not in its first
+            // column, the cursor goes onto the last character; curswant
+            // stays past it.
+            let cursor = ctx.cursor_usize().min(ctx.text.len());
+            let line_start = crate::commands::helpers::line_start_for_offset(ctx.text, cursor);
+            let at_eol = matches!(ctx.text.as_bytes().get(cursor), None | Some(b'\n' | b'\r'));
+            if at_eol && cursor > line_start {
+                use unicode_segmentation::UnicodeSegmentation;
+                let last = ctx.text[line_start..cursor]
+                    .grapheme_indices(true)
+                    .next_back()
+                    .map_or(cursor, |(i, _)| line_start + i);
+                let curswant = crate::commands::helpers::curswant_of(ctx.text, cursor, ctx.tabstop);
+                effects.push(crate::effects::Effect::SetCursor {
+                    offset: crate::primitives::Offset::new(last),
+                });
+                effects.push(crate::effects::Effect::SetStickyColumn {
+                    column: Some(crate::primitives::VirtualColumn::new(curswant)),
+                });
+            }
+            CommandResult::effects_only(effects)
         }
 
         // ── Paste request (async via host) ────────────────────────────
