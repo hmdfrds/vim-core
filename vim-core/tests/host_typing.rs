@@ -14,7 +14,7 @@ use vim_core::execution::{
     RequestDisposition, TrustAll, VimEngine, VimHost, VimSession,
 };
 use vim_core::keymap::{Key, KeyEvent, Modifiers};
-use vim_core::primitives::{LineNumber, Mode, NodeId, Offset, Position, Range};
+use vim_core::primitives::{LineNumber, Mode, NodeId, Offset, Position, Range, SelectionRange};
 use vim_core::state::{InsertStroke, SelectionEnd};
 
 /// How the model host answers a request.
@@ -116,6 +116,7 @@ struct Editor {
     /// The text before each undo node, and before the group open now.
     undo_before: HashMap<NodeId, String>,
     open_group: Option<String>,
+    selection: Option<SelectionRange>,
 }
 
 const CLOSERS: [(char, char); 4] = [('(', ')'), ('[', ']'), ('{', '}'), ('"', '"')];
@@ -217,6 +218,10 @@ impl VimHost for Editor {
         self.cursor
     }
 
+    fn selection(&self) -> Option<SelectionRange> {
+        self.selection
+    }
+
     fn providers(&self) -> Providers<'_> {
         if self.providers {
             Providers::new()
@@ -240,6 +245,10 @@ impl VimHost for Editor {
                 }
                 Effect::SetCursor { offset } => self.cursor = offset.get().min(self.text.len()),
                 Effect::ShowWarning { text } => self.warnings.push(text.to_string()),
+                Effect::SetSelection { anchor, head, .. } => {
+                    self.selection = Some(SelectionRange::new(*anchor, *head));
+                }
+                Effect::ClearSelection => self.selection = None,
                 Effect::BeginUndoGroup { .. } => {
                     self.open_group.get_or_insert_with(|| self.text.clone());
                 }
@@ -316,6 +325,7 @@ fn model(text: &str, cursor: usize, caps: HostCapabilitySet) -> Editor {
         providers: false,
         undo_before: HashMap::new(),
         open_group: None,
+        selection: None,
     }
 }
 
@@ -859,6 +869,19 @@ fn a_count_asks_the_host_for_a_closed_quote() {
     feed(&mut s, "<Esc>");
     assert_eq!(text(&s), "a\"x\"x\n");
     assert_eq!(requested(&s), ["\"", "x"]);
+}
+
+/// A key typed in Select mode is put back after the selection is deleted
+/// (normal.c `normal_cmd()`), and the host types it with its own rules.
+#[test]
+fn a_select_key_is_typed_by_the_host() {
+    let mut s = editor("foo bar\nfoo bar\n", 0);
+    feed(&mut s, "ve<C-g>(");
+    assert_eq!(text(&s), "() bar\nfoo bar\n");
+    assert_eq!(requested(&s), ["("]);
+    feed(&mut s, "<Esc>j0.");
+    assert_eq!(text(&s), "() bar\n() bar\n");
+    assert_eq!(requested(&s), ["(", "("]);
 }
 
 /// An engine used without a session: the host applies the effects and

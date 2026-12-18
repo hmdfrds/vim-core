@@ -172,7 +172,8 @@ pub enum ModeAction {
 
     /// Replace selection with a character (Select mode — printable char typed).
     ///
-    /// Deletes the current selection, enters Insert mode, and inserts the char.
+    /// Deletes the current selection, enters Insert mode, and types the key
+    /// there.
     SelectReplace {
         /// The character that replaces the selection.
         char: char,

@@ -83,8 +83,8 @@ impl VimEngine {
                 self.execute_insert_command(command, insert_mode, ctx)
             }
             ModeAction::CommandLine(cl_result) => self.execute_command_line_result(&cl_result, ctx),
-            // Select mode: replace selection with typed char.
-            ModeAction::SelectReplace { char: ch } => self.execute_select_replace(ch, ctx),
+            // Select mode: replace the selection with the typed key.
+            ModeAction::SelectReplace { .. } => self.execute_select_replace(key, ctx),
             // Select mode: delete selection (Backspace/Delete).
             // Routes through the Delete operator pipeline (delete selection + Normal mode).
             ModeAction::SelectDelete => self.execute_select_operator(

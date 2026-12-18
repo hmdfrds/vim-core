@@ -244,7 +244,7 @@ fn derived_cases_name_their_source() {
         .iter()
         .filter(|case| case.provenance.is_some())
         .collect();
-    assert_eq!(derived.len(), 8);
+    assert_eq!(derived.len(), 14);
     for case in derived {
         let provenance = case.provenance.as_deref().unwrap_or("");
         if case.name.starts_with("block ") {
