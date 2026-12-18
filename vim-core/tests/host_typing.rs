@@ -746,6 +746,38 @@ fn a_completion_accepted_by_a_key_replays_as_its_text() {
     }
 }
 
+/// A count stops at the first key the host rejects: no round after it asks
+/// again, and the Insert ends with what was typed.
+#[test]
+fn a_count_stops_at_the_first_rejected_key() {
+    for typed in [0, 1] {
+        let mut s = editor("a\n", 0);
+        feed(&mut s, "3A");
+        type_live(&mut s, "(x");
+        s.host_mut().answer = Answer::RejectAfter(typed);
+        feed(&mut s, "<Esc>");
+        assert_eq!(requested(&s).len(), typed + 1, "after {typed}");
+        assert_eq!(s.engine().mode(), Mode::Normal);
+        assert_eq!(s.host().warnings.len(), 1, "{:?}", s.host().warnings);
+    }
+    for replay in [".", "3.", "@q"] {
+        let mut s = editor("a\nb\n", 0);
+        feed(&mut s, "qq2A");
+        type_live(&mut s, "(x");
+        feed(&mut s, "<Esc>j0q");
+        let before = requested(&s).len();
+        s.host_mut().answer = Answer::RejectAfter(before);
+        feed(&mut s, replay);
+        assert_eq!(
+            requested(&s).len(),
+            before + 1,
+            "{replay}: {:?}",
+            requested(&s)
+        );
+        assert_eq!(s.engine().mode(), Mode::Normal, "{replay}");
+    }
+}
+
 /// A key typed over a selection is replayed by the host over the same
 /// selection.
 #[test]
