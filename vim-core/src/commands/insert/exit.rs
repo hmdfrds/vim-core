@@ -183,17 +183,44 @@ pub fn build_insert_exit_effects(
         }
     }
 
+    // A line break typed in a block's first line: ops.c `op_insert()` copies
+    // nothing once the cursor left that line, and `op_change()` copies what
+    // the line grew by, from the block column. The cursor stays where Insert
+    // left it.
+    let broke_line = params.block_insert.is_some() && params.accumulated_text.contains('\n');
+    let grown =
+        if broke_line && params.entry_type == crate::primitives::InsertEntryType::ChangeOperator {
+            let first = params.accumulated_text.split('\n').next().unwrap_or("");
+            let tail = crate::commands::helpers::line_end_for_offset(params.text, insert_offset)
+                .saturating_sub(insert_offset);
+            let mut n = first.len().saturating_sub(tail);
+            while !first.is_char_boundary(n) {
+                n -= 1;
+            }
+            &first[..n]
+        } else {
+            ""
+        };
+
     // Build shared context for exit computations
     let exit_ctx = InsertExitContext {
         text: params.text,
         accumulated_text: params.accumulated_text,
         is_open_line_no_text,
         insert_offset: Offset::new(insert_offset),
-        block_insert: params.block_insert,
+        block_insert: params.block_insert.filter(|_| !broke_line),
     };
 
     // 3. Replicate text for block visual insert
-    let offsets = compute_block_insert_offsets(&exit_ctx);
+    let offsets = if broke_line {
+        compute_block_insert_offsets(&InsertExitContext {
+            accumulated_text: grown,
+            block_insert: params.block_insert,
+            ..exit_ctx
+        })
+    } else {
+        compute_block_insert_offsets(&exit_ctx)
+    };
     // Save top_offset before offsets is consumed by block_replicate.
     // Used in step 6 for mark '.' correction.
     let block_top_offset = offsets.last().map(|(off, _)| *off);

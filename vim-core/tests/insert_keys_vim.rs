@@ -104,3 +104,22 @@ fn esc_dropping_an_autoindent_keeps_curswant() {
     assert_eq!(session.text(), "\t\n\n\nabcdefgh");
     assert_eq!(session.cursor_offset(), "\t\n\n\nabcd".len());
 }
+
+/// A line break in a block change copies what the first line grew by, from
+/// the block column (ops.c `op_change()`): at the end of the lines that is
+/// the text before the break, before text one character less of it. `I`
+/// copies nothing once the cursor left the first line (`op_insert()`).
+/// Neither moves the cursor from where Insert mode left it.
+#[test]
+fn a_line_break_in_a_block_insert() {
+    for (keys, want, cursor) in [
+        ("l<C-v>jcxy<CR>z<Esc>", "axy\nz\ncxy\n", 4),
+        ("<C-v>jcxy<CR>z<Esc>", "xy\nzb\nxd\n", 3),
+        ("<C-v>jIxy<CR>z<Esc>", "xy\nzab\ncd\n", 3),
+    ] {
+        let mut session = HostSession::new("ab\ncd\n");
+        feed(&mut session, keys);
+        assert_eq!(session.text(), want, "{keys}");
+        assert_eq!(session.cursor_offset(), cursor, "{keys}");
+    }
+}
