@@ -96,6 +96,32 @@ pub(crate) fn edit_stroke(
     )
 }
 
+/// The stroke for a typed key that only moved the caret from `caret`, as a
+/// host steps over a closing bracket: the text it passed, put back with the
+/// caret on its other side.
+fn caret_step(
+    pre: &str,
+    caret: Option<usize>,
+    offset: usize,
+    old_len: usize,
+    inserted: &str,
+    caret_after: usize,
+) -> Option<InsertStroke> {
+    if old_len != 0 || !inserted.is_empty() || caret != Some(offset) || caret_after == offset {
+        return None;
+    }
+    let (from, to) = (offset.min(caret_after), offset.max(caret_after));
+    let passed = pre.get(from..to)?;
+    let n = char_count(passed);
+    let forward = caret_after > offset;
+    Some(InsertStroke::Edit {
+        back: if forward { 0 } else { n },
+        forward: if forward { n } else { 0 },
+        text: passed.into(),
+        cursor: if forward { n } else { 0 },
+    })
+}
+
 /// The stroke for `key` the host typed: the key, when its edit is the one
 /// the engine's own typing of it makes, else the edit.
 pub(crate) fn typed_key_stroke(
@@ -108,7 +134,10 @@ pub(crate) fn typed_key_stroke(
     let old_len = edit.deleted.len().min(pre.len() - offset);
     let inserted = edit.inserted.as_str();
     let after = edit.caret_after.get();
-    let (stroke, at) = edit_stroke(pre, caret, offset, old_len, inserted, after);
+    let (stroke, at) = match caret_step(pre, caret, offset, old_len, inserted, after) {
+        Some(step) => (step, true),
+        None => edit_stroke(pre, caret, offset, old_len, inserted, after),
+    };
     let typed_at_end = old_len == 0 && caret == Some(offset) && after == offset + inserted.len();
     let blank = |s: &str| !s.is_empty() && s.chars().all(|c| c == ' ' || c == '\t');
     // Ctrl+Backspace and the like are no keys of Insert mode: their edit

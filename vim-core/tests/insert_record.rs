@@ -115,6 +115,34 @@ fn count_types_inside_an_auto_closed_bracket() {
     assert_eq!(s.cursor_offset(), 5);
 }
 
+/// A typed closer the host only stepped over is recorded as that step: a
+/// count's next round types after it, and the closer is part of `".`.
+#[test]
+fn a_stepped_over_closer_repeats_as_a_step() {
+    let mut s = native("\ta");
+    keys(&mut s, "2A");
+    let at = s.cursor_offset();
+    host_edit(&mut s, KeyEvent::char('('), at, 0, "()", at + 1);
+    host_char(&mut s, 'x');
+    let at = s.cursor_offset();
+    host_edit(&mut s, KeyEvent::char(')'), at, 0, "", at + 1);
+    host_char(&mut s, 'y');
+    keys(&mut s, "<Esc>");
+    assert_eq!(s.text(), "\ta(x)y(x)y");
+
+    let mut s = native("\ta\n\tb");
+    keys(&mut s, "A");
+    let at = s.cursor_offset();
+    host_edit(&mut s, KeyEvent::char('('), at, 0, "()", at + 1);
+    host_char(&mut s, 'x');
+    let at = s.cursor_offset();
+    host_edit(&mut s, KeyEvent::char(')'), at, 0, "", at + 1);
+    keys(&mut s, "<Esc>");
+    assert_eq!(s.engine().state().last_inserted_text(), "(x)");
+    keys(&mut s, "j.");
+    assert_eq!(s.text(), "\ta(x)\n\tb(x)");
+}
+
 /// An auto-closed bracket is an edit of the record; a typed key is a key.
 #[test]
 fn host_keys_record_keys_and_edits() {

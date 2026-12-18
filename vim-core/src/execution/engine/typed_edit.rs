@@ -382,6 +382,31 @@ pub(super) fn reconcile_session_text(
         return false;
     }
     if rel == rel_end && edit.inserted.is_empty() {
+        // A caret the key moved inside the session text, as over a closer
+        // the host inserted, splits it there.
+        let split = edit.caret_after.checked_sub(start).filter(|&split| {
+            split <= region.len()
+                && region.is_char_boundary(split)
+                && split != is.accumulated_text().len()
+        });
+        if let Some(split) = split {
+            let dot = is.mark_dot_override_pos();
+            let (before, after): (Vec<_>, Vec<_>) =
+                breaks.into_iter().partition(|&(at, _)| at < split);
+            is.set_session_text(
+                (
+                    &region[..split],
+                    before.into_iter().map(|(_, len)| len).collect(),
+                ),
+                (
+                    &region[split..],
+                    after.into_iter().map(|(_, len)| len).collect(),
+                ),
+            );
+            if let Some(dot) = dot.filter(|&dot| dot <= split) {
+                is.set_mark_dot_override(dot);
+            }
+        }
         is.set_insert_start_cursor(Offset::new(edit.caret_after));
         return true;
     }
