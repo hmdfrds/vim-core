@@ -559,6 +559,79 @@ fn a_textwidth_character_is_typed_after_the_break() {
     assert_eq!(requested(&s), ["("]);
 }
 
+/// Feed `keys` one at a time, checking after each that the engine's copy of
+/// the text is the host's: an engine edit applied to it twice would show
+/// as drift on the next key.
+fn feed_in_step(s: &mut VimSession<Editor>, keys: &str) {
+    for key in parse_keys_from_string(keys) {
+        let _ = s.process_key(key);
+        assert_eq!(
+            s.engine().shadow_text(),
+            Some(text(s)),
+            "after {}",
+            key.to_vim_notation()
+        );
+    }
+}
+
+/// An abbreviation the engine expands while the host types leaves one undo
+/// step: the Insert (undo.c `u_savecommon()` runs once per change).
+#[test]
+fn an_abbreviation_keeps_the_text_copy_and_one_undo_step() {
+    let mut s = editor("\n", 0);
+    config(&mut s, "iabbrev tst testing\n");
+    let changes = s.engine().undo_tree().snapshot().change_count;
+    feed_in_step(&mut s, "a");
+    type_live(&mut s, "tst");
+    feed_in_step(&mut s, " ");
+    type_live(&mut s, "x");
+    feed_in_step(&mut s, "<Esc>");
+    assert_eq!(text(&s), "testing x\n");
+    assert!(s.host().warnings.is_empty(), "{:?}", s.host().warnings);
+    assert_eq!(s.engine().undo_tree().snapshot().change_count, changes + 1);
+    feed_in_step(&mut s, "u");
+    assert_eq!(text(&s), "\n");
+}
+
+/// A `'textwidth'` break the engine makes while the host types: the same.
+#[test]
+fn a_textwidth_break_keeps_the_text_copy_and_one_undo_step() {
+    let mut s = editor("\n", 0);
+    config(&mut s, "set textwidth=10 formatoptions=t\n");
+    let changes = s.engine().undo_tree().snapshot().change_count;
+    feed_in_step(&mut s, "i");
+    type_live(&mut s, "aaaa bbbbb  ");
+    feed_in_step(&mut s, "c");
+    type_live(&mut s, "c");
+    feed_in_step(&mut s, "<Esc>");
+    assert_eq!(text(&s), "aaaa bbbbb\ncc\n");
+    assert!(s.host().warnings.is_empty(), "{:?}", s.host().warnings);
+    assert_eq!(s.engine().undo_tree().snapshot().change_count, changes + 1);
+    feed_in_step(&mut s, "u");
+    assert_eq!(text(&s), "\n");
+}
+
+/// `.` that makes a host's recorded edit itself, with a host that types
+/// live but not replays: one undo step for each change.
+#[test]
+fn a_replayed_edit_keeps_the_text_copy_and_one_undo_step() {
+    let mut s = VimSession::with_host(model(
+        "a\na\n",
+        0,
+        HostCapabilitySet::CORE.with(HostCapability::NativeInsert),
+    ));
+    s.engine_mut().set_shadow_text("a\na\n");
+    let changes = s.engine().undo_tree().snapshot().change_count;
+    feed_in_step(&mut s, "A");
+    type_live(&mut s, "(x");
+    feed_in_step(&mut s, "<Esc>j0.");
+    assert_eq!(text(&s), "a(x)\na(x)\n");
+    assert!(requested(&s).is_empty());
+    assert_eq!(s.engine().undo_tree().snapshot().change_count, changes + 2);
+    feed_in_step(&mut s, "u");
+    assert_eq!(text(&s), "a(x)\na\n");
+}
+
 /// A key typed over a selection is replayed by the host over the same
 /// selection.
 #[test]

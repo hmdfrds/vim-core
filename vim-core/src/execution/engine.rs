@@ -726,6 +726,7 @@ impl VimEngine {
                 self.replay_macro_edit(*stroke, text, caret)
             };
             if !self.fork_active {
+                self.update_shadow_from_effects(&response.effects);
                 self.follow_macro_anchor(&response.effects, None);
             }
             return response;

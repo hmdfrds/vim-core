@@ -291,7 +291,9 @@ impl VimEngine {
         if mutated {
             self.shadow_generation = None;
         }
-        if let Some(shadow) = &mut self.shadow {
+        // An edit the engine made reaches the copy with the response's
+        // effects, at the end of `process`.
+        if let Some(shadow) = self.shadow.as_mut().filter(|_| host_applied) {
             match (old_len, inserted.is_empty()) {
                 (0, true) => {}
                 (0, false) => shadow.apply_insert(offset, inserted),
