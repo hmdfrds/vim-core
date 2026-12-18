@@ -479,3 +479,21 @@ fn key_hints_read_the_table_of_the_prefix() {
     assert!(!has_x("nnoremap gx l", "dg"));
     assert!(has_x("nnoremap gx l", "g"));
 }
+
+/// ex_getln.c `cmdline_paste()` caller: after `<C-r><C-r>` or `<C-r><C-o>`
+/// the register name is read without mapping, as after `<C-r>`.
+#[test]
+fn cmdline_register_name_after_ctrl_r_ctrl_r_is_not_mapped() {
+    for keys in [":s/x/<C-r><C-r>a/<CR>", ":s/x/<C-r><C-o>a/<CR>"] {
+        let mut s = HostSession::new("x\n");
+        let _ = s.source_config("cnoremap a b");
+        s.set_register('a', "Q", vim_core::primitives::MotionType::CharWise);
+        s.set_register('b', "W", vim_core::primitives::MotionType::CharWise);
+        s.set_register('r', "R", vim_core::primitives::MotionType::CharWise);
+        s.set_register('o', "O", vim_core::primitives::MotionType::CharWise);
+        for key in parse_keys_from_string(keys) {
+            let _ = s.process_key_host(key);
+        }
+        assert_eq!(s.text(), "Q\n", "{keys}");
+    }
+}
