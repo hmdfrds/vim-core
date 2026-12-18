@@ -1934,7 +1934,7 @@ impl VimEngine {
     /// consistent state synchronization.
     #[inline]
     fn handle_insert_exit(&mut self, cursor: usize, text: &str) -> Response {
-        if let Some(response) = self.repeat_counted_insert(text, cursor) {
+        if let Some(response) = self.repeat_counted_insert() {
             return response;
         }
         let keystroke_seq = self.keystroke_seq;

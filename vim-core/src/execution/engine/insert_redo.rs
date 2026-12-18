@@ -299,7 +299,7 @@ impl VimEngine {
 
     /// `<Esc>` of a counted insert: type the record again for each round
     /// left (edit.c `ins_esc()`). `None` when the insert ends.
-    pub(super) fn repeat_counted_insert(&mut self, text: &str, cursor: usize) -> Option<Response> {
+    pub(super) fn repeat_counted_insert(&mut self) -> Option<Response> {
         let is = self.state.insert_state_mut()?;
         let count = is.count().get();
         if count <= 1 {
@@ -316,34 +316,19 @@ impl VimEngine {
             is.entry_type(),
             InsertEntryType::NewLineBelow | InsertEntryType::NewLineAbove
         );
-        // Text the session left after the caret (an auto-closed bracket) is
-        // stepped over, so each round follows the last.
-        let trailing = crate::VimString::from(is.trailing_text());
-        let lead: Vec<InsertStroke> = if !trailing.is_empty()
-            && text.get(cursor..cursor + trailing.len()) == Some(&*trailing)
-        {
-            let n = char_count(&trailing);
-            vec![InsertStroke::Edit {
-                back: 0,
-                forward: n,
-                text: trailing.clone(),
-                cursor: n,
-            }]
-        } else {
-            Vec::new()
-        };
+        // Each round types at the caret, before any text the session left
+        // after it (an auto-closed bracket): edit.c `ins_esc()` and
+        // getchar.c `start_redo_ins()`.
         let mut first = crate::VimString::from(is.accumulated_text());
-        first.push_str(&trailing);
+        first.push_str(is.trailing_text());
         let is = self.state.insert_state_mut()?;
         is.set_first_round_text(first);
         is.set_count(NonZeroU32::MIN);
         self.state.undo_tree_mut().restore_pending_entry_cursor();
         let lead = if open_line {
-            let mut l = lead;
-            l.push(InsertStroke::Key(KeyEvent::enter()));
-            l
+            vec![InsertStroke::Key(KeyEvent::enter())]
         } else {
-            lead
+            Vec::new()
         };
         self.push_insert_frame(&lead, &strokes, open_line, count - 1, true, true);
         Some(Response::consumed_empty())
