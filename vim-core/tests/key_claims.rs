@@ -240,13 +240,18 @@ fn ctrl_at_is_a_vim_insert_key() {
     assert_eq!(s.text(), "abcxyxy\n");
     assert_eq!(s.engine().mode(), vim_core::primitives::Mode::Normal);
 
+    // The handler of `<C-@>` covers Ctrl+Shift+@ too, which the claim
+    // takes as the same key.
     let s = session("abc\n", "sethandler <C-@> i:host", "Axy<Esc>0A");
-    assert_eq!(s.claim_key(KeyEvent::ctrl('@')), KeyClaim::Host);
-    assert!(!s.would_handle_key(KeyEvent::ctrl('@')));
-    assert_eq!(
-        s.engine().handler_for_key(KeyEvent::ctrl('@')),
-        Some(vim_core::keymap::Handler::Host)
-    );
+    for key in [KeyEvent::ctrl('@'), shifted] {
+        assert_eq!(s.claim_key(key), KeyClaim::Host, "{key}");
+        assert!(!s.would_handle_key(key), "{key}");
+        assert_eq!(
+            s.engine().handler_for_key(key),
+            Some(vim_core::keymap::Handler::Host),
+            "{key}"
+        );
+    }
     let interest = s.engine().compute_key_interest();
     assert!(!interest.insert.contains(&"<C-@>".to_owned()));
 }
