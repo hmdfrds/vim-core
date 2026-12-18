@@ -23,15 +23,13 @@ impl VimEngine {
         host_cursor: Offset,
     ) {
         warn!(target: "vim::engine::drift", "drift detected — reconciling (host_len={}, cursor={})", host_text.len(), host_cursor);
-        self.whole_text_copies += 1;
         let shadow_text = self
             .shadow
             .as_ref()
             .expect("reconcile_drift requires shadow")
-            .text()
-            .to_owned();
+            .text();
 
-        let Some(effect) = compute_diff(&shadow_text, host_text) else {
+        let Some(effect) = compute_diff(shadow_text, host_text) else {
             return; // Texts are identical (defensive; caller already checked)
         };
 

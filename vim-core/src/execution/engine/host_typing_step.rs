@@ -212,13 +212,7 @@ impl VimEngine {
                     ..edit
                 };
                 if !self.typed_edit_reaches_session() {
-                    let before = self.shadow.as_ref().map(|s| s.text().to_owned());
-                    self.whole_text_copies += u64::from(before.is_some());
-                    let response = self.apply_external_edit(edit);
-                    if self.has_internal_undo_nodes() {
-                        self.text_before_host_edit = before;
-                    }
-                    return response;
+                    return self.apply_external_edit(edit);
                 }
                 let key = pending.request.key();
                 if let HostTypeRequest::Selected { other_end, key } = pending.request {
@@ -386,18 +380,20 @@ impl VimEngine {
         ) {
             return None;
         }
-        let post = crate::commands::insert::wrap::apply_text_effects(text, effects.as_slice())?;
+        let post = super::edited_text::EditedText::new(text, effects.as_slice(), false)?;
         let caret = effects.as_slice().iter().rev().find_map(|e| match e {
             Effect::SetCursor { offset } => Some(offset.get()),
             _ => None,
         })?;
         let char_start = caret.checked_sub(typed.len())?;
-        if post.get(char_start..caret) != Some(typed) {
+        if post.slice(char_start, caret).as_deref() != Some(typed) {
             return None;
         }
-        let mut target = String::with_capacity(post.len());
-        target.push_str(post.get(..char_start)?);
-        target.push_str(post.get(caret..)?);
+        // The text the break leaves, without the character: one copy.
+        self.whole_text_copies += 1;
+        let mut target = String::with_capacity(post.len() - typed.len());
+        post.push_slice(&mut target, 0, char_start)?;
+        post.push_slice(&mut target, caret, post.len())?;
         let edit = text_diff(text, &target, char_start)?;
         let response = self.apply_typed_edit(&edit, None, false, false, Some(text));
         if let (Some(start), Some(is)) = (start, self.state.insert_state_mut()) {

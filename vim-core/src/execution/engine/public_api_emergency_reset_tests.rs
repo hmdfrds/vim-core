@@ -857,7 +857,7 @@ fn emergency_reset_field_inventory() {
         ref pending_host_type,
         ref macro_anchor,
         ref replayed,
-        ref text_before_host_edit,
+        ref external_edit_undo,
 
         // === PRESERVED fields (intentionally not cleared) ===
         ref keymap,
@@ -1072,7 +1072,7 @@ fn emergency_reset_field_inventory() {
     let _ = handler_map; // Per-key handler delegation (:sethandler).
     let _ = keystroke_seq; // Monotonic counter — harmless if stale.
     assert!(macro_anchor.is_none(), "macro_anchor must be cleared");
-    assert!(!replayed && text_before_host_edit.is_none());
+    assert!(!replayed && external_edit_undo.is_none());
     let _ = whole_text_copies; // A running count (preserved).
     let _ = shadow_enabled; // User toggle for shadow execution.
     let _ = shadow; // Self-healing shadow document (preserved across reset).

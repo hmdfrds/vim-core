@@ -374,6 +374,8 @@ impl VimEngine {
             input: ctx,
         };
         self.run_judged_pieces(&pieces, verdicts.as_deref(), on_error, &mut run);
+        // The line copied the host's text when a command first changed it.
+        self.whole_text_copies += u64::from(run.shadow.is_some());
         if run.undo == UndoGroups::Open {
             let mut end = Effects::new();
             end.push(Effect::EndUndoGroup { node_id: None });

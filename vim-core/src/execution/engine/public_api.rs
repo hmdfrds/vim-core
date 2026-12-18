@@ -1844,8 +1844,19 @@ impl VimEngine {
     }
 
     /// How many copies of the whole document text the engine has made, and
-    /// [`VimSession`](crate::execution::VimSession) for it: a host reads it
-    /// to check that replays and drains copy no text per key.
+    /// [`VimSession`](crate::execution::VimSession) and
+    /// [`HostSession`](crate::execution::HostSession) for it: a host reads
+    /// it to check that replays and drains copy no text per key.
+    ///
+    /// It counts every allocation that holds the whole text: the two of a
+    /// shadow replay (the text it runs on and the text it diffs against),
+    /// the text before an undo node the engine makes of its own (a host
+    /// edit outside the Insert session, a drift), the text after
+    /// `:normal`'s or a command line's first change, the copy a reload of
+    /// the engine's text makes after an undo, and those of rare paths: `.`
+    /// with several cursors (and its 'textwidth' breaks), 'textwidth'
+    /// breaking a line as the host types a key, `gb` and friends. It does not count the host's
+    /// own copies, such as `HostSession`'s undo snapshots.
     #[inline]
     #[must_use]
     pub const fn whole_text_copies(&self) -> u64 {
@@ -1937,9 +1948,15 @@ impl VimEngine {
         self.last_external_edit_node.is_some() || self.last_force_committed_node.is_some()
     }
 
-    /// The text before a host-typed edit that made an undo node of its own.
-    pub(crate) const fn take_text_before_host_edit(&mut self) -> Option<String> {
-        self.text_before_host_edit.take()
+    /// The text before the last external edit that made an undo node of
+    /// its own, rebuilt from `after`, the text the edit left: a copy of the
+    /// whole text, made only for that node.
+    pub(crate) fn text_before_external_edit(&mut self, after: &str) -> Option<String> {
+        let (offset, deleted, inserted) = self.external_edit_undo.take()?;
+        let head = after.get(..offset)?;
+        let tail = after.get(offset + inserted..)?;
+        self.whole_text_copies += 1;
+        Some([head, deleted.as_str(), tail].concat())
     }
 
     /// Whether a key processed since the last call came from a replay: a
@@ -2150,7 +2167,7 @@ impl VimEngine {
         self.pending_host_type = None;
         self.macro_anchor = None;
         self.replayed = false;
-        self.text_before_host_edit = None;
+        self.external_edit_undo = None;
         self.shadow_generation = None;
         self.state.syntax_selection_mut().clear();
         self.state.set_sticky_column(None);
@@ -2707,7 +2724,7 @@ impl From<VimState> for VimEngine {
             macro_anchor: None,
             whole_text_copies: 0,
             replayed: false,
-            text_before_host_edit: None,
+            external_edit_undo: None,
             native_insert: false,
             host_typing: false,
             pending_host_type: None,

@@ -1046,7 +1046,11 @@ impl<H: VimHost> VimSession<H> {
         let response = self.engine.complete_host_typing(outcome);
         // The text before the host typed: an external-edit node the answer
         // makes starts from it.
-        let pre_text = self.engine.take_text_before_host_edit();
+        let pre_text = if self.engine.has_internal_undo_nodes() {
+            self.engine.text_before_external_edit(self.host.text())
+        } else {
+            None
+        };
         self.deliver_effects(response.effects());
         self.sync_internal_undo_nodes(pre_text.as_deref());
         self.handle_sync_requests(response.host_requests(), host_requests, 0);

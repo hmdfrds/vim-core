@@ -720,13 +720,6 @@ impl VimSession<SessionHost> {
         #[cfg(feature = "testing")]
         self.host_mut().captured_effects.clear();
 
-        // Capture pre-drift shadow text for UndoStore snapshot.
-        // If the drift gate fires inside engine.process(), the undo tree gets a
-        // node but the UndoStore has no text snapshot. We capture the shadow text
-        // (= pre-edit text) here, then check after process() whether a drift
-        // edit was created and record the snapshot.
-        let pre_drift_shadow = self.engine().shadow_text().map(str::to_owned);
-
         // Split borrow: engine + host + safety are disjoint fields.
         let response = {
             let (engine, host, safety) = self.engine_host_safety();
@@ -745,20 +738,21 @@ impl VimSession<SessionHost> {
         if let Some(fc_node) = fc_node {
             let host = self.host_mut();
             let cursor = Offset::new(host.cursor_offset);
-            let post_text = host.document.text().to_owned();
-            host.undo_store.end_group(Some(fc_node), &post_text, cursor);
+            host.undo_store
+                .end_group(Some(fc_node), host.document.text(), cursor);
         }
 
         // If the drift gate created its own undo node, create an UndoStore
-        // entry for it (begin + end in one shot using the pre-drift shadow).
+        // entry for it (begin + end in one shot from the pre-drift text, which
+        // the engine rebuilds from the host's text, unchanged since).
         if let Some(ext_node) = ext_node {
-            if let Some(ref pre_text) = pre_drift_shadow {
+            let (engine, host) = self.engine_and_host_mut();
+            if let Some(pre_text) = engine.text_before_external_edit(host.document.text()) {
                 let host = self.host_mut();
                 let cursor = Offset::new(host.cursor_offset);
-                host.undo_store.begin_group(pre_text, cursor);
-                let post_text = host.document.text().to_owned();
+                host.undo_store.begin_group(&pre_text, cursor);
                 host.undo_store
-                    .end_group(Some(ext_node), &post_text, cursor);
+                    .end_group(Some(ext_node), host.document.text(), cursor);
             }
         }
 
@@ -768,8 +762,7 @@ impl VimSession<SessionHost> {
         if fc_node.is_some() && self.engine().mode().is_insert() {
             let host = self.host_mut();
             let cursor = Offset::new(host.cursor_offset);
-            let text = host.document.text().to_owned();
-            host.undo_store.begin_group(&text, cursor);
+            host.undo_store.begin_group(host.document.text(), cursor);
         }
 
         self.deliver_effects(response.effects());
@@ -1494,14 +1487,6 @@ impl VimSession<SessionHost> {
         edit: crate::execution::ExternalEdit,
         typed_key: Option<KeyEvent>,
     ) -> crate::execution::host_api::ProcessResult {
-        // Capture pre-edit text from the engine's SHADOW (not host document).
-        // The host document is already mutated by the time the host calls this,
-        // so self.host().document.text() is post-edit. The shadow still holds
-        // the pre-edit state until engine.apply_external_edit() updates it.
-        let pre_edit_text = self
-            .engine()
-            .shadow_text()
-            .map_or_else(|| self.host().document.text().to_owned(), str::to_owned);
         let cursor_before = Offset::new(self.host().cursor_offset);
 
         let response = match typed_key {
@@ -1516,25 +1501,30 @@ impl VimSession<SessionHost> {
         if let Some(fc_node) = fc_node {
             let host = self.host_mut();
             let cursor_after = Offset::new(host.cursor_offset);
-            let post_text = host.document.text().to_owned();
             host.undo_store
-                .end_group(Some(fc_node), &post_text, cursor_after);
+                .end_group(Some(fc_node), host.document.text(), cursor_after);
         }
 
+        // The text before the edit, which the host has made already: the
+        // engine rebuilds it from the host's text, only for its own node.
         if let Some(ext_node) = ext_node {
+            let (engine, host) = self.engine_and_host_mut();
+            let post = host.document.text();
+            let pre_edit_text = engine.text_before_external_edit(post).unwrap_or_else(|| {
+                engine.count_text_copy();
+                post.to_owned()
+            });
             let host = self.host_mut();
             let cursor_after = Offset::new(host.cursor_offset);
             host.undo_store.begin_group(&pre_edit_text, cursor_before);
-            let post_text = host.document.text().to_owned();
             host.undo_store
-                .end_group(Some(ext_node), &post_text, cursor_after);
+                .end_group(Some(ext_node), host.document.text(), cursor_after);
         }
 
         if fc_node.is_some() && self.engine().mode().is_insert() {
             let host = self.host_mut();
             let cursor = Offset::new(host.cursor_offset);
-            let text = host.document.text().to_owned();
-            host.undo_store.begin_group(&text, cursor);
+            host.undo_store.begin_group(host.document.text(), cursor);
         }
 
         self.deliver_effects(response.effects());

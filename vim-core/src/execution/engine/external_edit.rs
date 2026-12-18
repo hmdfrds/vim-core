@@ -319,6 +319,10 @@ impl VimEngine {
                 .undo_tree_mut()
                 .end_group(caret_after, timestamp, None);
             self.last_external_edit_node = ext_node_id;
+            self.external_edit_undo = ext_node_id.and(self.shadow.as_ref()).and_then(|shadow| {
+                let deleted = shadow.text().get(offset..offset + old_len)?;
+                Some((offset, deleted.to_owned(), new_len))
+            });
 
             if broke_merge {
                 self.state.undo_tree_mut().begin_merge();
@@ -639,6 +643,7 @@ impl VimEngine {
                 .undo_tree_mut()
                 .end_group(caret_after, timestamp, None);
             self.last_external_edit_node = ext_node_id;
+            self.external_edit_undo = None;
 
             // Re-open a continuation group for the ongoing INSERT session
             let new_t0 = None; // will be set after shadow update
@@ -691,6 +696,7 @@ impl VimEngine {
                 .undo_tree_mut()
                 .end_group(caret_after, timestamp, None);
             self.last_external_edit_node = ext_node_id;
+            self.external_edit_undo = None;
 
             if broke_merge {
                 self.state.undo_tree_mut().begin_merge();

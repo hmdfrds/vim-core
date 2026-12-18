@@ -60,6 +60,7 @@ pub use key_interest::KeyInterestSet;
 pub use macro_replay::{parse_keys_from_string, MacroOutput};
 pub use public_api::HostMapping;
 mod drift;
+mod edited_text;
 pub(crate) mod fork;
 mod recording;
 mod shadow;
@@ -256,8 +257,9 @@ pub struct VimEngine {
     whole_text_copies: u64,
     /// A replayed key was processed since the session last asked.
     replayed: bool,
-    /// The text before a host-typed edit that made an undo node of its own.
-    text_before_host_edit: Option<String>,
+    /// What the last external edit that made an undo node of its own
+    /// replaced: its offset, the text it deleted and the length it put in.
+    external_edit_undo: Option<(usize, String, usize)>,
 
     // ── Native Insert ────────────────────────────────────────────────
     /// Whether the host handles printable chars and Enter natively in insert

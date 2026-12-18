@@ -149,7 +149,7 @@ pub(crate) fn typed_key_stroke(
 /// The stroke for the edit `effects` make to `pre` at `caret`, when they
 /// make one edit there.
 fn effects_stroke(pre: &str, caret: usize, effects: &[Effect]) -> Option<InsertStroke> {
-    let post = crate::commands::insert::wrap::apply_text_effects(pre, effects)?;
+    let post = super::edited_text::EditedText::new(pre, effects, false)?;
     let caret_after = effects.iter().rev().find_map(|e| match e {
         Effect::SetCursor { offset } => Some(offset.get()),
         _ => None,
@@ -175,13 +175,13 @@ fn effects_stroke(pre: &str, caret: usize, effects: &[Effect]) -> Option<InsertS
     while !pre.is_char_boundary(pre.len() - s) || !post.is_char_boundary(post.len() - s) {
         s -= 1;
     }
-    let inserted = post.get(p..post.len() - s)?;
+    let inserted = post.slice(p, post.len() - s)?;
     let (stroke, at) = edit_stroke(
         pre,
         Some(caret),
         p,
         pre.len() - s - p,
-        inserted,
+        &inserted,
         caret_after,
     );
     at.then_some(stroke)
