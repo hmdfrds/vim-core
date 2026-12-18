@@ -16,8 +16,8 @@ use crate::primitives::{Mode, ReturnTo, VisualType};
 /// Select mode is Vim's GUI-style selection mode. It intercepts keystrokes
 /// and classifies them into one of four categories:
 ///
-/// 1. **Printable characters** — delete selection, enter Insert mode, insert char
-///    (`ModeAction::SelectReplace { char }`)
+/// 1. **Printable characters and a line break**: delete selection, enter
+///    Insert mode, type the key (`ModeAction::SelectReplace { char }`)
 /// 2. **Backspace / Delete** — delete selection, return to Normal mode
 ///    (`ModeAction::SelectDelete`)
 /// 3. **Escape / Ctrl-C** — exit selection (reuses Visual exit pipeline)
@@ -77,11 +77,19 @@ impl ModeHandler for SelectModeHandler {
             }
         }
 
-        // 5. Printable characters — replace selection with typed char.
+        // 5. Printable characters and a line break replace the selection
+        //    (normal.c `normal_cmd()`: printable, NL, CAR, K_KENTER).
         if let Some(c) = key.as_char() {
             if c >= ' ' {
                 return ModeAction::SelectReplace { char: c };
             }
+        }
+        let line_break = (key.key() == Key::Enter
+            && (key.modifiers() & !crate::keymap::Modifiers::SHIFT).is_empty())
+            || key == KeyEvent::ctrl('j')
+            || key == KeyEvent::ctrl('m');
+        if line_break {
+            return ModeAction::SelectReplace { char: '\n' };
         }
 
         // 6. Everything else — delegate to Visual grammar for one command.
@@ -119,6 +127,28 @@ mod tests {
         match action {
             ModeAction::SelectReplace { char: 'a' } => {}
             other => panic!("Expected SelectReplace {{ char: 'a' }}, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn a_line_break_returns_select_replace() {
+        let handler = SelectModeHandler;
+        let keymap = Keymap::default();
+        for key in [
+            KeyEvent::enter(),
+            KeyEvent::new(Key::Enter, crate::keymap::Modifiers::SHIFT),
+            KeyEvent::ctrl('j'),
+            KeyEvent::ctrl('m'),
+        ] {
+            let mut state = VimState::default();
+            state.set_mode(Mode::Select(VisualType::Char));
+            let mut parser = Parser::new();
+            let mut ctx = ModeContext::new(&mut state, &keymap, &mut parser);
+            let action = handler.handle_key(key, &mut ctx);
+            assert!(
+                matches!(action, ModeAction::SelectReplace { char: '\n' }),
+                "{key:?}: {action:?}"
+            );
         }
     }
 

@@ -118,3 +118,41 @@ fn a_macro_types_the_key_once() {
     let (macro_keys, _) = s.get_register('q').expect("q");
     assert_eq!(macro_keys.matches('x').count(), 1, "{macro_keys:?}");
 }
+
+/// `<CR>`, `<C-j>` and `<C-m>` replace the selection with a line break, as
+/// a printable key does (normal.c `normal_cmd()`: NL, CAR and K_KENTER).
+#[test]
+fn enter_replaces_the_selection_with_a_line_break() {
+    for enter in ["<CR>", "<C-j>", "<C-m>"] {
+        check(
+            "foo.bar\n",
+            "",
+            &format!("ve<C-g>{enter}<Esc>"),
+            "\n.bar\n",
+            Mode::Normal,
+        );
+    }
+    check(
+        "foo bar\nbaz\n",
+        "",
+        "V<C-g><CR><Esc>",
+        "\n\nbaz\n",
+        Mode::Normal,
+    );
+    // ops.c op_change(): the first line of the block shrank, so nothing is
+    // copied to the others.
+    check(
+        "ab\ncd\n",
+        "",
+        "<C-v>j<C-g><CR><Esc>",
+        "\nb\nd\n",
+        Mode::Normal,
+    );
+    check(
+        "foo.bar\nfoo.bar\n",
+        "",
+        "ve<C-g><CR><Esc>j.",
+        "\n.bar\n\n.bar\n",
+        Mode::Normal,
+    );
+}

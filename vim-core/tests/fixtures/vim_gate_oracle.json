@@ -8014,6 +8014,147 @@
     "reg": "e\ng",
     "regtype": "B"
    }
+  },
+  {
+   "name": "Select <CR> replaces the selection with a line break",
+   "provenance": "derived from Vim's normal.c normal_cmd() (Select mode takes NL and CAR as typed text: it fakes a c and puts the key back with ins_char_typebuf()) and ops.c op_change(), not recorded from headless Vim",
+   "lines": [
+    "foo bar",
+    "foo bar"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "ve<C-g><CR>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "",
+     " bar",
+     "foo bar"
+    ],
+    "cursor": [
+     1,
+     0
+    ],
+    "mode": "n",
+    "reg": "foo",
+    "regtype": "v"
+   }
+  },
+  {
+   "name": "dot repeats a Select <CR>",
+   "provenance": "derived from Vim's normal.c normal_cmd() (Select mode takes NL and CAR as typed text: it fakes a c and puts the key back with ins_char_typebuf()) and ops.c op_change(), not recorded from headless Vim",
+   "lines": [
+    "foo bar",
+    "foo bar"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "ve<C-g><CR><Esc>j.",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "",
+     " bar",
+     "",
+     " bar"
+    ],
+    "cursor": [
+     3,
+     0
+    ],
+    "mode": "n",
+    "reg": "foo",
+    "regtype": "v"
+   }
+  },
+  {
+   "name": "linewise Select <CR> leaves two empty lines",
+   "provenance": "derived from Vim's normal.c normal_cmd() (Select mode takes NL and CAR as typed text: it fakes a c and puts the key back with ins_char_typebuf()) and ops.c op_change(), not recorded from headless Vim",
+   "lines": [
+    "foo bar",
+    "baz"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "V<C-g><CR>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "",
+     "",
+     "baz"
+    ],
+    "cursor": [
+     1,
+     0
+    ],
+    "mode": "n",
+    "reg": "foo bar\n",
+    "regtype": "V"
+   }
+  },
+  {
+   "name": "blockwise Select <CR> breaks the first line and copies nothing",
+   "provenance": "derived from Vim's normal.c normal_cmd() (Select mode takes NL and CAR as typed text: it fakes a c and puts the key back with ins_char_typebuf()) and ops.c op_change(), not recorded from headless Vim",
+   "lines": [
+    "ab",
+    "cd"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "<C-v>j<C-g><CR>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "",
+     "b",
+     "d"
+    ],
+    "cursor": [
+     1,
+     0
+    ],
+    "mode": "n",
+    "reg": "a\nc",
+    "regtype": "B"
+   }
   }
  ]
 }
