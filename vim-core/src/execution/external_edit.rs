@@ -13,8 +13,8 @@ use crate::VimString;
 pub enum ExternalEditKind {
     /// The host typed a key in Insert mode itself. The engine updates the
     /// Insert session, marks and the change list as if it had typed the key,
-    /// and records it for `.`; the host records the key in a macro. Report
-    /// these through `VimEngine::reconcile_typed_edit`, which takes the key.
+    /// and records it for `.` and in a macro being recorded. Report these
+    /// through `VimEngine::reconcile_typed_edit`, which takes the key.
     #[default]
     Typed,
     /// Host-level paste/IME commit.

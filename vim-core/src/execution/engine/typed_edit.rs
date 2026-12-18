@@ -1,6 +1,7 @@
 //! Edits the host typed itself in Insert mode, reconciled as if the engine
 //! had typed them.
 
+use super::recording::HostRecord;
 use super::{Response, VimEngine};
 use crate::document::Document;
 use crate::effects::Effect;
@@ -46,8 +47,10 @@ impl VimEngine {
     /// The host typed `key` itself (`NativeInsert`) and reports the edit it
     /// made with the caret it left. The engine does not run the key: it
     /// updates marks, the change list, the undo group and the Insert session
-    /// as if it had typed it, and `.` repeats it. The edit's kind is taken as
-    /// [`ExternalEditKind::Typed`].
+    /// as if it had typed it, and `.` repeats it. A macro being recorded
+    /// records `key`, or the edit when Insert mode does not act on `key`
+    /// (Ctrl+Backspace), made again where the replay's cursor is then. The
+    /// edit's kind is taken as [`ExternalEditKind::Typed`].
     ///
     /// Outside a single-cursor Insert session (Replace, Visual-block insert,
     /// several cursors) the edit is applied like any other external edit.
@@ -58,11 +61,18 @@ impl VimEngine {
         };
         debug!(target: "vim::engine::external", "typed edit for {key:?}");
         self.typeahead.insert_opened_by_replay = false;
+        let mut recorded = Response::consumed_empty();
         if !self.typed_edit_reaches_session() {
-            return self.apply_external_edit(edit);
+            let mut response = self.apply_external_edit(edit.clone());
+            self.record_host_key(key, &edit, HostRecord::Key, &mut recorded);
+            response.effects.extend(recorded.effects);
+            return response;
         }
+        self.record_host_key(key, &edit, HostRecord::Typed, &mut recorded);
         self.host_prefix_takes_edit(&edit, key);
-        self.apply_typed_edit(&edit, Some(key), true, true)
+        let mut response = self.apply_typed_edit(&edit, Some(key), true, true, None);
+        response.effects.extend(recorded.effects);
+        response
     }
 
     /// Reconcile an edit the host made for `key` typed over a selection.
@@ -76,9 +86,14 @@ impl VimEngine {
             ..edit
         };
         self.resolve_host_prefix_by_edit(edit.deleted, &edit.inserted);
+        let mut recorded = Response::consumed_empty();
         if !self.typed_edit_reaches_session() {
-            return self.apply_external_edit(edit);
+            let mut response = self.apply_external_edit(edit.clone());
+            self.record_host_key(key, &edit, HostRecord::Key, &mut recorded);
+            response.effects.extend(recorded.effects);
+            return response;
         }
+        self.record_host_key(key, &edit, HostRecord::Selected, &mut recorded);
         let caret = self.state.insert_state().and_then(session_caret);
         let start = edit.deleted.start().get();
         let selected = self.shadow.as_ref().map_or(0, |shadow| {
@@ -94,7 +109,9 @@ impl VimEngine {
             crate::state::SelectionEnd::Before(selected)
         };
         self.typeahead.stroke_note = Some(crate::state::InsertStroke::Selected { other_end, key });
-        self.apply_typed_edit(&edit, Some(key), true, true)
+        let mut response = self.apply_typed_edit(&edit, Some(key), true, true, None);
+        response.effects.extend(recorded.effects);
+        response
     }
 
     /// Whether a typed edit can be applied as engine typing: a single-cursor
@@ -112,19 +129,23 @@ impl VimEngine {
 
     /// Apply an edit at the caret as engine typing. `host_applied` when
     /// the host made it already: the engine does not emit it, and records it
-    /// when `record`.
+    /// when `record`. `doc` is the text the key ran on, when the engine
+    /// made the edit: in a shadow replay that is the fork's, not the copy
+    /// of the host's text, which the edit leaves alone there.
     pub(super) fn apply_typed_edit(
         &mut self,
         edit: &ExternalEdit,
         key: Option<KeyEvent>,
         host_applied: bool,
         record: bool,
+        doc: Option<&str>,
     ) -> Response {
         self.state.clear_transient();
-        let Some(shadow) = self.shadow.as_ref() else {
-            return Response::ignored();
+        let pre = match (doc, self.shadow.as_ref()) {
+            (Some(text), _) => text,
+            (None, Some(shadow)) => shadow.text(),
+            (None, None) => return Response::ignored(),
         };
-        let pre = shadow.text();
         let offset = edit.deleted.start().get().min(pre.len());
         let old_len = edit.deleted.len().min(pre.len() - offset);
         let inserted = edit.inserted.as_str();
@@ -259,6 +280,12 @@ impl VimEngine {
             }
         }
 
+        if self.fork_active {
+            return response;
+        }
+        if mutated {
+            self.shadow_generation = None;
+        }
         if let Some(shadow) = &mut self.shadow {
             match (old_len, inserted.is_empty()) {
                 (0, true) => {}

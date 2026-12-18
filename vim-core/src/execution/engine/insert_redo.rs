@@ -111,10 +111,13 @@ pub(crate) fn typed_key_stroke(
     let (stroke, at) = edit_stroke(pre, caret, offset, old_len, inserted, after);
     let typed_at_end = old_len == 0 && caret == Some(offset) && after == offset + inserted.len();
     let blank = |s: &str| !s.is_empty() && s.chars().all(|c| c == ' ' || c == '\t');
+    // Ctrl+Backspace and the like are no keys of Insert mode: their edit
+    // is what `.` and a macro make again.
+    let plain = key.modifiers() & !Modifiers::SHIFT == Modifiers::NONE;
     let engine_like = match key.key() {
-        _ if !at => false,
+        _ if !at || !plain => false,
         Key::Char(c) => {
-            typed_at_end && key.modifiers() & !Modifiers::SHIFT == Modifiers::NONE && {
+            typed_at_end && {
                 let mut buf = [0u8; 4];
                 inserted == c.encode_utf8(&mut buf)
             }
@@ -146,7 +149,7 @@ pub(crate) fn typed_key_stroke(
 /// The stroke for the edit `effects` make to `pre` at `caret`, when they
 /// make one edit there.
 fn effects_stroke(pre: &str, caret: usize, effects: &[Effect]) -> Option<InsertStroke> {
-    let post = crate::commands::insert::wrap::apply_text_effects(pre, effects)?;
+    let post = super::edited_text::EditedText::new(pre, effects, false)?;
     let caret_after = effects.iter().rev().find_map(|e| match e {
         Effect::SetCursor { offset } => Some(offset.get()),
         _ => None,
@@ -172,13 +175,13 @@ fn effects_stroke(pre: &str, caret: usize, effects: &[Effect]) -> Option<InsertS
     while !pre.is_char_boundary(pre.len() - s) || !post.is_char_boundary(post.len() - s) {
         s -= 1;
     }
-    let inserted = post.get(p..post.len() - s)?;
+    let inserted = post.slice(p, post.len() - s)?;
     let (stroke, at) = edit_stroke(
         pre,
         Some(caret),
         p,
         pre.len() - s - p,
-        inserted,
+        &inserted,
         caret_after,
     );
     at.then_some(stroke)
@@ -204,7 +207,37 @@ fn step_chars(text: &str, at: usize, n: u32, back: bool) -> usize {
     }
 }
 
+/// Byte offset `jump` characters after (before, when negative) `at` in
+/// `text`, on a character boundary.
+pub(super) fn jump_chars(text: &str, at: usize, jump: i64) -> usize {
+    let mut at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    let n = u32::try_from(jump.unsigned_abs()).unwrap_or(u32::MAX);
+    step_chars(text, at, n, jump < 0)
+}
+
 impl VimEngine {
+    /// Make a macro's edit outside Insert and Replace: the edit at `caret`
+    /// with the cursor left after it, as a text block was inserted.
+    pub(super) fn replay_macro_edit(
+        &mut self,
+        stroke: InsertStroke,
+        text: &str,
+        caret: usize,
+    ) -> Response {
+        match stroke {
+            InsertStroke::Edit {
+                back,
+                forward,
+                text: inserted,
+                cursor,
+            } => self.replay_edit(text, caret, back, forward, &inserted, cursor),
+            InsertStroke::Key(_) | InsertStroke::Selected { .. } => Response::consumed_empty(),
+        }
+    }
+
     /// Queue `strokes` at the front of the typeahead, `rounds` times, with
     /// `<CR>` before each round after the first for `o`/`O` (edit.c
     /// `start_redo_ins()`), then `<Esc>` when `esc`.
@@ -489,7 +522,7 @@ impl VimEngine {
             ExternalEditKind::Typed,
         );
         if self.typed_edit_reaches_session() {
-            return self.apply_typed_edit(&edit, None, false, false);
+            return self.apply_typed_edit(&edit, None, false, false, Some(text));
         }
         let range = edit.deleted;
         let mut response = Response::consumed_empty();
@@ -519,7 +552,9 @@ impl VimEngine {
             self.options.undo_auto_group_ms(),
             self.resolved_options.cursor_shape_overrides(),
         );
-        self.update_shadow_from_effects(&response.effects);
+        if !self.fork_active {
+            self.update_shadow_from_effects(&response.effects);
+        }
         response
     }
 }

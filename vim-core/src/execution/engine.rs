@@ -60,6 +60,7 @@ pub use key_interest::KeyInterestSet;
 pub use macro_replay::{parse_keys_from_string, MacroOutput};
 pub use public_api::HostMapping;
 mod drift;
+mod edited_text;
 pub(crate) mod fork;
 mod recording;
 mod shadow;
@@ -246,6 +247,19 @@ pub struct VimEngine {
     /// non-merging edit like HostDrift). The session layer must create an
     /// `UndoStore` entry for this node to keep the two systems in sync.
     last_force_committed_node: Option<crate::primitives::NodeId>,
+
+    /// While a macro is recorded: where its replay's cursor is, the cursor
+    /// after the last recorded input. A caret move nothing recorded leaves
+    /// it.
+    macro_anchor: Option<usize>,
+
+    /// Copies of the whole document text made so far.
+    whole_text_copies: u64,
+    /// A replayed key was processed since the session last asked.
+    replayed: bool,
+    /// What the last external edit that made an undo node of its own
+    /// replaced: its offset, the text it deleted and the length it put in.
+    external_edit_undo: Option<(usize, String, usize)>,
 
     // ── Native Insert ────────────────────────────────────────────────
     /// Whether the host handles printable chars and Enter natively in insert
@@ -654,11 +668,15 @@ impl VimEngine {
         // A `:normal` of a tagged line was routed by the call that ran it.
         self.run_tags.norm_line = crate::primitives::Tags::new();
         let is_typed_key = drained_flags.is_none_or(|f| f.contains(TypeaheadFlags::TYPED));
+        if !is_typed_key {
+            self.replayed = true;
+        }
         self.typeahead.key_flags = drained_flags.unwrap_or_else(TypeaheadFlags::user_typed);
         self.typeahead.stroke_note = None;
         self.typeahead.skip_stroke = false;
         self.typeahead.key_drained = drained_flags.is_some();
         let drained_stroke = self.typeahead.last_drained_stroke.take();
+        let drained_jump = std::mem::take(&mut self.typeahead.last_drained_jump);
 
         // A key for a mapping prefix the host typed: take the typed text back
         // before the key runs, or keep it.
@@ -674,16 +692,19 @@ impl VimEngine {
         // Capture document state for shadow execution BEFORE any processing.
         // Only taken on the outer (user) keystroke — fork_active is true
         // during the inner shadow/fork loop, so the guard skips this.
+        // The host's text does not change during the call: it is copied
+        // only when a shadow replay runs.
         let (shadow_text_snapshot, shadow_cursor, shadow_selection) =
             if self.shadow_enabled && !self.fork_active {
                 (
-                    Some(ctx.doc().text().to_owned()),
+                    Some(ctx.doc().text()),
                     ctx.cursor_offset_raw(),
                     ctx.selection(),
                 )
             } else {
                 (None, 0, None)
             };
+        let shadow_providers = *ctx.providers();
 
         // Snapshot recording state BEFORE this key is processed.
         let was_recording = self.recording.buffer.is_some();
@@ -692,11 +713,22 @@ impl VimEngine {
 
         // A stroke of an Insert record that is not a key.
         if let Some(stroke) = drained_stroke {
-            if !mode.is_insert() && !mode.is_replace() {
-                return Response::consumed_empty();
-            }
             let flags = self.typeahead.key_flags;
-            return self.replay_stroke(*stroke, flags, ctx.doc().text(), ctx.cursor_offset().get());
+            let text = ctx.doc().text();
+            let caret = insert_redo::jump_chars(text, ctx.cursor_offset().get(), drained_jump);
+            // A macro's text block is made in any mode; a stroke of the
+            // Insert record only in Insert or Replace.
+            let response = if mode.is_insert() || mode.is_replace() {
+                self.replay_stroke(*stroke, flags, text, caret)
+            } else if flags.contains(TypeaheadFlags::STUFFED) {
+                Response::consumed_empty()
+            } else {
+                self.replay_macro_edit(*stroke, text, caret)
+            };
+            if !self.fork_active {
+                self.follow_macro_anchor(&response.effects, None);
+            }
+            return response;
         }
 
         // ── sethandler delegation ─────────────────────────────────
@@ -1309,6 +1341,7 @@ impl VimEngine {
             shadow_text_snapshot,
             shadow_cursor,
             shadow_selection,
+            shadow_providers,
             &mut response,
         );
 
@@ -1319,6 +1352,7 @@ impl VimEngine {
         // here — the drift gate on the next call will catch any mismatch.
         if !self.fork_active {
             self.update_shadow_from_effects(&response.effects);
+            self.follow_macro_anchor(&response.effects, Some(pre_caret));
         }
 
         // ── Federation state event extraction ────────────────────
@@ -1345,9 +1379,10 @@ impl VimEngine {
     /// in-memory and merge the resulting effects into `response`.
     fn maybe_shadow_replay(
         &mut self,
-        text_snapshot: Option<String>,
+        text_snapshot: Option<&str>,
         cursor: usize,
         selection: Option<crate::primitives::SelectionRange>,
+        providers: crate::document::Providers<'_>,
         response: &mut Response,
     ) {
         if !self.shadow_enabled || self.fork_active || !self.has_pending_keys() {
@@ -1382,6 +1417,10 @@ impl VimEngine {
         if !response.host_requests.is_empty() {
             return;
         }
+        // The host types the key next: the text is not the snapshot's.
+        if response.host_type.is_some() {
+            return;
+        }
         let Some(initial_text) = text_snapshot else {
             return;
         };
@@ -1395,58 +1434,38 @@ impl VimEngine {
         );
 
         let node_before_shadow = self.state.undo_tree().current();
-        let result = self.execute_shadow_replay(initial_text, cursor, selection, None);
-        // Shadow execution produces two separate lists:
-        //   - other_effects: per-keystroke undo groups + UI/state effects
-        //   - text_effects: a single coalesced diff (0 or 1 entries)
-        //
-        // The per-keystroke undo groups in other_effects DON'T wrap the
-        // coalesced text effect — they wrapped the original per-keystroke
-        // edits that were consumed by the shadow document. To fix this,
-        // we strip undo group markers from other_effects and wrap the
-        // text effects in a single undo group with the correct node_id.
-        //
-        // During macro replay, the engine strips undo group effects
-        // (is_merging = true), so collecting node_id from effects yields
-        // None. Instead, read the engine's undo tree current() after the
-        // shadow replay — end_merge() already committed the merged node
-        // inside drain_next_key() during the shadow loop.
-        let mut last_node_id: Option<crate::primitives::NodeId> = None;
-        // First try effects (works for non-macro shadow replay).
-        for effect in &result.other_effects {
-            if let Effect::EndUndoGroup { node_id: Some(id) } = effect {
-                last_node_id = Some(*id);
+        self.whole_text_copies += 1;
+        let result =
+            self.execute_shadow_replay(initial_text.to_owned(), cursor, selection, None, providers);
+        // The fork's text comes back as one coalesced diff, so its undo
+        // markers cannot wrap the edits they wrapped there. The host gets
+        // one group around the diff instead, and is left with a group open
+        // exactly when the engine is (a fork that stops in Insert).
+        let mut markers = Vec::new();
+        let mut other = Vec::with_capacity(result.other_effects.len());
+        for effect in result.other_effects {
+            match effect {
+                Effect::BeginUndoGroup { .. } | Effect::EndUndoGroup { .. } => {
+                    markers.push(effect);
+                }
+                _ => other.push(effect),
             }
         }
-        // Fallback: if effects had no node_id (macro merge stripped them),
-        // use the undo tree's current node — but only if it actually advanced
-        // (indicating the merge committed a new node with edits).
-        if last_node_id.is_none() {
-            let node_after = self.state.undo_tree().current();
-            if node_after != node_before_shadow {
-                last_node_id = Some(node_after);
-            }
-        }
-        // Emit non-undo other_effects first (mode, registers, marks, etc.)
-        response
-            .effects
-            .extend(result.other_effects.into_iter().filter(|e| {
-                !matches!(
-                    e,
-                    Effect::BeginUndoGroup { .. } | Effect::EndUndoGroup { .. }
-                )
-            }));
-        // Wrap text effects in a single undo group
+        // During macro replay the merge strips the markers; the undo tree
+        // shows whether the replay committed a node then.
+        let node_after = self.state.undo_tree().current();
+        let fallback_node = (node_after != node_before_shadow).then_some(node_after);
+        response.effects.extend(other);
+        #[cfg_attr(
+            not(feature = "engine-tracing"),
+            allow(unused_variables, reason = "read by the trace")
+        )]
         let shadow_text_changed = !result.text_effects.is_empty();
-        if shadow_text_changed {
-            response.effects.push(Effect::BeginUndoGroup {
-                cursor_strategy: crate::primitives::UndoCursorStrategy::FirstEdit,
-            });
-            response.effects.extend(result.text_effects);
-            response.effects.push(Effect::EndUndoGroup {
-                node_id: last_node_id,
-            });
-        }
+        response.effects.extend(host_undo_groups(
+            &markers,
+            result.text_effects,
+            fallback_node,
+        ));
         if let Some(cursor) = result.final_cursor {
             response
                 .effects
@@ -1785,3 +1804,87 @@ impl VimEngine {
 #[cfg(test)]
 #[path = "engine_tests.rs"]
 mod tests;
+
+/// The undo markers and text a host gets for a shadow replay: `markers`
+/// are the fork's `BeginUndoGroup` and `EndUndoGroup` in order, `text` the
+/// coalesced diff. A group the host had open when the fork began is closed
+/// where the fork closed it, the diff is wrapped in one group under the
+/// last node the fork committed, and a group the fork left open is opened
+/// again, so the host's groups follow the engine's undo tree.
+fn host_undo_groups(
+    markers: &[Effect],
+    text: Vec<Effect>,
+    fallback_node: Option<crate::primitives::NodeId>,
+) -> Vec<Effect> {
+    let mut depth = 0usize;
+    let mut open_at_start = false;
+    let mut first_close: Option<Option<crate::primitives::NodeId>> = None;
+    let mut last_node = None;
+    let mut first_strategy = None;
+    let mut open_strategy = None;
+    for marker in markers {
+        match marker {
+            Effect::BeginUndoGroup { cursor_strategy } => {
+                first_strategy.get_or_insert(*cursor_strategy);
+                if depth == 0 {
+                    open_strategy = Some(*cursor_strategy);
+                }
+                depth += 1;
+            }
+            Effect::EndUndoGroup { node_id } => {
+                if depth == 0 {
+                    open_at_start = true;
+                } else {
+                    depth -= 1;
+                }
+                if depth == 0 {
+                    open_strategy = None;
+                }
+                first_close.get_or_insert(*node_id);
+                if node_id.is_some() {
+                    last_node = *node_id;
+                }
+            }
+            _ => {}
+        }
+    }
+    let open_at_end = depth > 0;
+    let closed = first_close.is_some();
+    let reopen = |out: &mut Vec<Effect>| {
+        if let Some(cursor_strategy) = open_strategy {
+            out.push(Effect::BeginUndoGroup { cursor_strategy });
+        }
+    };
+    let mut out = Vec::new();
+    if text.is_empty() {
+        if open_at_start {
+            if let Some(node_id) = first_close {
+                out.push(Effect::EndUndoGroup { node_id });
+            }
+        }
+        if open_at_end && (closed || !open_at_start) {
+            reopen(&mut out);
+        }
+        return out;
+    }
+    if !open_at_start {
+        out.push(Effect::BeginUndoGroup {
+            cursor_strategy: first_strategy
+                .unwrap_or(crate::primitives::UndoCursorStrategy::FirstEdit),
+        });
+    }
+    out.extend(text);
+    if closed {
+        out.push(Effect::EndUndoGroup {
+            node_id: last_node.or(fallback_node),
+        });
+        if open_at_end {
+            reopen(&mut out);
+        }
+    } else if !open_at_end && !open_at_start {
+        out.push(Effect::EndUndoGroup {
+            node_id: fallback_node,
+        });
+    }
+    out
+}

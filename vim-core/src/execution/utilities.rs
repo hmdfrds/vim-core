@@ -36,8 +36,8 @@ pub enum DrainResult {
 /// or mapping expansion. This function drains them one at a time, calling `process_entry`
 /// for each, until no more pending entries remain or `max_iterations` is reached.
 ///
-/// The callback receives a [`MacroOutput`] which is either a key (to feed through
-/// `process()`) or a text block (to apply directly at the cursor).
+/// The callback receives a [`MacroOutput`], a key to feed through
+/// `process()`.
 ///
 /// # Arguments
 /// * `engine` - The VimEngine instance
@@ -48,16 +48,9 @@ pub enum DrainResult {
 /// # Example
 /// ```ignore
 /// let result = drain_pending_keys(&mut engine, 1000, |output| {
-///     match output {
-///         MacroOutput::Key(key) => {
-///             let ctx = build_context(&document);
-///             engine.process(key, ctx)
-///         }
-///         MacroOutput::TextBlock { text, cursor_offset } => {
-///             // apply text block directly
-///             Response::default()
-///         }
-///     }
+///     let MacroOutput::Key(key) = output;
+///     let ctx = build_context(&document);
+///     engine.process(key, ctx)
 /// });
 /// ```
 pub fn drain_pending_keys<F>(

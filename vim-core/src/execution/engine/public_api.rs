@@ -1843,6 +1843,31 @@ impl VimEngine {
         &self.host_owned
     }
 
+    /// How many copies of the whole document text the engine has made, and
+    /// [`VimSession`](crate::execution::VimSession) and
+    /// [`HostSession`](crate::execution::HostSession) for it: a host reads
+    /// it to check that replays and drains copy no text per key.
+    ///
+    /// It counts every allocation that holds the whole text: the two of a
+    /// shadow replay (the text it runs on and the text it diffs against),
+    /// the text before an undo node the engine makes of its own (a host
+    /// edit outside the Insert session, a drift), the text after
+    /// `:normal`'s or a command line's first change, the copy a reload of
+    /// the engine's text makes after an undo, and those of rare paths: `.`
+    /// with several cursors (and its 'textwidth' breaks), 'textwidth'
+    /// breaking a line as the host types a key, `gb` and friends. It does not count the host's
+    /// own copies, such as `HostSession`'s undo snapshots.
+    #[inline]
+    #[must_use]
+    pub const fn whole_text_copies(&self) -> u64 {
+        self.whole_text_copies
+    }
+
+    /// Count a copy of the whole document text.
+    pub(crate) const fn count_text_copy(&mut self) {
+        self.whole_text_copies += 1;
+    }
+
     /// Enable or disable shadow execution for macro replays.
     ///
     /// When enabled, executing a macro (`@q`) processes all pending keys
@@ -1916,6 +1941,28 @@ impl VimEngine {
     #[inline]
     pub const fn take_last_force_committed_node(&mut self) -> Option<crate::primitives::NodeId> {
         self.last_force_committed_node.take()
+    }
+
+    /// Whether undo nodes of the engine's own wait to be taken.
+    pub(crate) const fn has_internal_undo_nodes(&self) -> bool {
+        self.last_external_edit_node.is_some() || self.last_force_committed_node.is_some()
+    }
+
+    /// The text before the last external edit that made an undo node of
+    /// its own, rebuilt from `after`, the text the edit left: a copy of the
+    /// whole text, made only for that node.
+    pub(crate) fn text_before_external_edit(&mut self, after: &str) -> Option<String> {
+        let (offset, deleted, inserted) = self.external_edit_undo.take()?;
+        let head = after.get(..offset)?;
+        let tail = after.get(offset + inserted..)?;
+        self.whole_text_copies += 1;
+        Some([head, deleted.as_str(), tail].concat())
+    }
+
+    /// Whether a key processed since the last call came from a replay: a
+    /// macro, a mapping's right-hand side, `.` or keys fed as not typed.
+    pub(crate) const fn take_replayed(&mut self) -> bool {
+        std::mem::replace(&mut self.replayed, false)
     }
 
     // ─── Native Insert API ────────────────────────────────────────────
@@ -2118,6 +2165,9 @@ impl VimEngine {
         self.state.undo_tree_mut().abandon_pending();
         self.fork_active = false;
         self.pending_host_type = None;
+        self.macro_anchor = None;
+        self.replayed = false;
+        self.external_edit_undo = None;
         self.shadow_generation = None;
         self.state.syntax_selection_mut().clear();
         self.state.set_sticky_column(None);
@@ -2671,6 +2721,10 @@ impl From<VimState> for VimEngine {
             shadow_generation: None,
             last_external_edit_node: None,
             last_force_committed_node: None,
+            macro_anchor: None,
+            whole_text_copies: 0,
+            replayed: false,
+            external_edit_undo: None,
             native_insert: false,
             host_typing: false,
             pending_host_type: None,

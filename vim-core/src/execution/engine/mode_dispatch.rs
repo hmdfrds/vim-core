@@ -2649,6 +2649,7 @@ impl VimEngine {
             // Handle multi-cursor commands from gb/gB/gs actions.
             // These bypass normal replication — they modify cursor state directly.
             if let Some((mc_cmd, count)) = mc_cmd_from_executor {
+                self.whole_text_copies += 1;
                 let doc_text_owned = exec_ctx.doc().text().to_owned();
                 // Capture visual selection before dropping exec_ctx: Visual gb
                 // uses the selected text as the match pattern.
@@ -2923,6 +2924,7 @@ impl VimEngine {
                     // overwrites what that cursor put there, as typing does.
                     // The edits of the later cursors start at or after this
                     // cursor, so its offsets are the same in both texts.
+                    self.whole_text_copies += 1;
                     let mut working = text.to_owned();
                     for head in heads {
                         let text = working.as_str();
@@ -2949,8 +2951,11 @@ impl VimEngine {
                             continue;
                         };
                         if repeat.format.is_active() {
+                            // `format_inserted_text` rebuilds the text twice.
+                            self.whole_text_copies += 2;
                             format_repeated_text(&mut positional, text, &repeat.format);
                         }
+                        self.whole_text_copies += 1;
                         let next = crate::commands::insert::wrap::apply_text_effects(
                             text,
                             positional.as_slice(),
@@ -3433,11 +3438,8 @@ fn cursor_line_after(
     if !changes_lines {
         return Some(crate::commands::helpers::line_of(text, before));
     }
-    let after = crate::commands::insert::wrap::apply_text_effects(text, effects)?;
-    Some(crate::commands::helpers::line_of(
-        &after,
-        cursor.min(after.len()),
-    ))
+    let after = super::edited_text::EditedText::new(text, effects, false)?;
+    Some(after.line_of(cursor.min(after.len())))
 }
 
 /// Leave the host cursor on the primary cursor's `end`: replicated effects
@@ -3594,35 +3596,17 @@ fn correct_sticky_column_for_mutations(
         return;
     };
 
-    // Reconstruct post-edit text by applying mutations in order.
-    let mut post_text = pre_edit_text.to_owned();
-    for effect in &response.effects {
-        match effect {
-            Effect::Insert { offset, text } => {
-                let pos = offset.get().min(post_text.len());
-                post_text.insert_str(pos, text);
-            }
-            Effect::Delete { range } => {
-                let start = range.start().get().min(post_text.len());
-                let end = range.end().get().min(post_text.len());
-                if start < end {
-                    post_text.drain(start..end);
-                }
-            }
-            Effect::Replace { range, text } => {
-                let start = range.start().get().min(post_text.len());
-                let end = range.end().get().min(post_text.len());
-                if start <= end {
-                    post_text.replace_range(start..end, text);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    // Recompute column using post-edit text and tab-aware curswant_of.
-    let clamped = cursor_offset.get().min(post_text.len());
-    let col = crate::commands::helpers::curswant_of(&post_text, clamped, tabstop);
+    // The cursor's line once the mutations are applied in order.
+    let Some(post) = super::edited_text::EditedText::new(pre_edit_text, &response.effects, true)
+    else {
+        return;
+    };
+    let clamped = cursor_offset.get().min(post.len());
+    let (line_start, line_end) = post.line_bounds(clamped);
+    let Some(line) = post.slice(line_start, line_end) else {
+        return;
+    };
+    let col = crate::commands::helpers::curswant_of(&line, clamped - line_start, tabstop);
     let vcol = crate::primitives::VirtualColumn::new(col);
 
     // Only patch if the value actually changed (avoid unnecessary state writes).

@@ -431,7 +431,6 @@ fn a_macro_records_the_keys() {
     let mut s = session("abc\nabc\n", JK);
     normal(&mut s, "qq");
     normal(&mut s, "A");
-    s.engine_mut().append_to_recording("j");
     type_keys(&mut s, "jk");
     normal(&mut s, "q");
     assert_eq!(s.get_register('q').map(|(t, _)| t).as_deref(), Some("Ajk"));

@@ -67,6 +67,8 @@ pub(super) struct TypeaheadCoordinator {
     pub(in crate::execution::engine) last_drained_tags: crate::primitives::Tags,
     /// The Insert record stroke the last drained key stands for.
     pub(in crate::execution::engine) last_drained_stroke: Option<Box<crate::state::InsertStroke>>,
+    /// Characters the cursor moves before the last drained macro edit.
+    pub(in crate::execution::engine) last_drained_jump: i64,
     /// The origin of the key being processed.
     pub(in crate::execution::engine) key_flags: super::typeahead::TypeaheadFlags,
     /// What the key being processed records instead of itself (an
@@ -96,6 +98,7 @@ impl TypeaheadCoordinator {
             last_drained_flags: TypeaheadFlags::empty(),
             last_drained_tags: crate::primitives::Tags::new(),
             last_drained_stroke: None,
+            last_drained_jump: 0,
             key_flags: TypeaheadFlags::empty(),
             stroke_note: None,
             skip_stroke: false,

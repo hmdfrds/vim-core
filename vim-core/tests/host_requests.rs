@@ -11,11 +11,7 @@ use vim_core::primitives::Mode;
 
 /// Feed `keys`, collecting what every call returned.
 fn type_keys(session: &mut HostSession, keys: &str) -> ProcessResult {
-    let mut all = ProcessResult {
-        consumed: true,
-        host_requests: Vec::new(),
-        deferred_actions: Vec::new(),
-    };
+    let mut all = ProcessResult::new(true);
     for key in parse_keys_from_string(keys) {
         let result = session.process_key(key);
         all.host_requests.extend(result.host_requests);

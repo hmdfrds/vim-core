@@ -346,60 +346,42 @@ pub fn run_vim_commands(
         while let Some(pending_output) = engine.drain_next_key() {
             use vim_core::execution::MacroOutput;
 
-            match pending_output {
-                MacroOutput::Key(pending_key) => {
-                    let mut pending_ctx =
-                        InputContext::new(&doc, doc.cursor_offset()).validate_clamped();
-                    if let Some(selection) = doc.selection() {
-                        pending_ctx = pending_ctx.with_selection(selection);
-                    }
-                    let pending_key_repr = key_to_string(&pending_key);
-                    let pending_response = engine.process(pending_key, pending_ctx);
+            let MacroOutput::Key(pending_key) = pending_output;
+            let mut pending_ctx = InputContext::new(&doc, doc.cursor_offset()).validate_clamped();
+            if let Some(selection) = doc.selection() {
+                pending_ctx = pending_ctx.with_selection(selection);
+            }
+            let pending_key_repr = key_to_string(&pending_key);
+            let pending_response = engine.process(pending_key, pending_ctx);
 
-                    #[cfg(feature = "engine-tracing")]
-                    for event in engine.drain_trace_events() {
-                        eprintln!("[trace] {:?}", event);
-                    }
+            #[cfg(feature = "engine-tracing")]
+            for event in engine.drain_trace_events() {
+                eprintln!("[trace] {:?}", event);
+            }
 
-                    // Snapshot effects for invariant checking
-                    let pending_effects: Vec<Effect> = pending_response.effects().to_vec();
+            // Snapshot effects for invariant checking
+            let pending_effects: Vec<Effect> = pending_response.effects().to_vec();
 
-                    // Vim aborts macro replay on error (e.g., motion past EOF)
-                    let has_error = !pending_response.consumed()
-                        || pending_effects
-                            .iter()
-                            .any(|e| matches!(e, Effect::ShowError { .. }));
+            // Vim aborts macro replay on error (e.g., motion past EOF)
+            let has_error = !pending_response.consumed()
+                || pending_effects
+                    .iter()
+                    .any(|e| matches!(e, Effect::ShowError { .. }));
 
-                    apply_response(
-                        &mut engine,
-                        &mut doc,
-                        pending_response,
-                        &mut recording_register,
-                        &mut macro_buffer,
-                    );
+            apply_response(
+                &mut engine,
+                &mut doc,
+                pending_response,
+                &mut recording_register,
+                &mut macro_buffer,
+            );
 
-                    // Per-key invariant checks for pending/macro keys
-                    super::invariants::check_per_key(
-                        &engine,
-                        &doc,
-                        &pending_effects,
-                        &pending_key_repr,
-                    );
+            // Per-key invariant checks for pending/macro keys
+            super::invariants::check_per_key(&engine, &doc, &pending_effects, &pending_key_repr);
 
-                    if has_error {
-                        engine.abort_replay();
-                        break;
-                    }
-                }
-                MacroOutput::TextBlock {
-                    text,
-                    cursor_offset,
-                } => {
-                    // Apply text block directly at current cursor position.
-                    let insert_pos = doc.cursor_offset();
-                    doc.apply_insert(insert_pos, &text);
-                    doc.set_cursor_offset(insert_pos + cursor_offset);
-                }
+            if has_error {
+                engine.abort_replay();
+                break;
             }
         }
         if is_macro_replay {

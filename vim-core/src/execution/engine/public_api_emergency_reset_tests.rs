@@ -656,7 +656,8 @@ fn engine_usable_after_emergency_reset() {
     let mut saw_set_cursor = false;
     while engine.has_pending_keys() {
         if let Some(output) = engine.drain_next_key() {
-            if let super::super::MacroOutput::Key(key) = output {
+            {
+                let super::super::MacroOutput::Key(key) = output;
                 let ctx = make_ctx();
                 let r = engine.process(key, ctx);
                 if r.effects()
@@ -854,6 +855,9 @@ fn emergency_reset_field_inventory() {
         ref run_tags,
         ref fork_active,
         ref pending_host_type,
+        ref macro_anchor,
+        ref replayed,
+        ref external_edit_undo,
 
         // === PRESERVED fields (intentionally not cleared) ===
         ref keymap,
@@ -874,6 +878,7 @@ fn emergency_reset_field_inventory() {
         ref shadow_enabled,
         ref shadow,
         ref shadow_generation,
+        ref whole_text_copies,
         ref native_insert,
         ref host_typing,
         ref engine_held_prefixes,
@@ -1066,6 +1071,9 @@ fn emergency_reset_field_inventory() {
     let _ = engine_providers; // Registered providers (motions, syntax, etc.).
     let _ = handler_map; // Per-key handler delegation (:sethandler).
     let _ = keystroke_seq; // Monotonic counter — harmless if stale.
+    assert!(macro_anchor.is_none(), "macro_anchor must be cleared");
+    assert!(!replayed && external_edit_undo.is_none());
+    let _ = whole_text_copies; // A running count (preserved).
     let _ = shadow_enabled; // User toggle for shadow execution.
     let _ = shadow; // Self-healing shadow document (preserved across reset).
     let _ = shadow_generation; // Last-seen generation counter (preserved across reset).

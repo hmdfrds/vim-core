@@ -27,10 +27,9 @@ impl VimEngine {
             .shadow
             .as_ref()
             .expect("reconcile_drift requires shadow")
-            .text()
-            .to_owned();
+            .text();
 
-        let Some(effect) = compute_diff(&shadow_text, host_text) else {
+        let Some(effect) = compute_diff(shadow_text, host_text) else {
             return; // Texts are identical (defensive; caller already checked)
         };
 
@@ -68,6 +67,9 @@ impl VimEngine {
         let Some(shadow) = &mut self.shadow else {
             return;
         };
+        if effects.iter().any(Effect::is_text_mutation) {
+            self.shadow_generation = None;
+        }
         for effect in effects {
             match effect {
                 Effect::Insert { offset, text } => {

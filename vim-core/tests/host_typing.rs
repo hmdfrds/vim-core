@@ -730,10 +730,6 @@ fn type_live(s: &mut VimSession<Editor>, keys: &str) {
     for key in parse_keys_from_string(keys) {
         let edit = s.host_mut().type_one(key);
         let _ = s.reconcile_typed_edit(edit, key);
-        if let Key::Char(c) = key.key() {
-            s.engine_mut()
-                .append_to_recording(c.encode_utf8(&mut [0; 4]));
-        }
     }
 }
 

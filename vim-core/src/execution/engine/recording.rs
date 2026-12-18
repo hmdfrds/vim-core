@@ -6,6 +6,7 @@
 
 use std::fmt::Write;
 
+use crate::document::Document;
 use crate::effects::Effect;
 use crate::keymap::{Key, KeyEvent, Modifiers};
 use crate::primitives::{MotionType, RegisterName};
@@ -13,6 +14,10 @@ use crate::primitives::{MotionType, RegisterName};
 /// Safety cap: maximum recorded keystrokes before auto-stop.
 /// Prevents unbounded memory growth from pathological macros.
 const MAX_RECORDING_LENGTH: usize = 100_000;
+
+const CTRL_V: char = '\x16';
+const CTRL_V_NOTATION: &str = "<C-v>";
+const LT_NOTATION: &str = "<lt>";
 
 /// Append a key to the recording buffer.
 ///
@@ -35,7 +40,12 @@ pub(super) fn record_key(buf: &mut String, key: KeyEvent) -> bool {
             // Guard: only ASCII alphabetic chars map to control bytes.
             if c.is_ascii_alphabetic() {
                 let ctrl_byte = c.to_ascii_lowercase() as u8 - b'a' + 1;
-                buf.push(ctrl_byte as char);
+                // Two raw Ctrl-V bytes in a row start a text block.
+                if ctrl_byte == CTRL_V as u8 && buf.ends_with(CTRL_V) {
+                    buf.push_str(CTRL_V_NOTATION);
+                } else {
+                    buf.push(ctrl_byte as char);
+                }
                 return true;
             }
         }
@@ -43,6 +53,9 @@ pub(super) fn record_key(buf: &mut String, key: KeyEvent) -> bool {
         buf.push_str(&key.to_vim_notation());
     } else if key.modifiers().is_empty() {
         match key.key() {
+            // Escaped until the recording stops, which keeps it only where
+            // the text after it would read as a key name.
+            Key::Char('<') => buf.push_str(LT_NOTATION),
             Key::Char(c) => buf.push(c),
             Key::Escape => buf.push('\x1b'),
             Key::Enter => buf.push('\r'),
@@ -73,11 +86,47 @@ pub(super) fn flush_recording(
     while keys_text.ends_with('\x0f') {
         keys_text.pop();
     }
+    unescape_lt(&mut keys_text);
     Some(Effect::set_register(
         register,
         keys_text,
         MotionType::CharWise,
     ))
+}
+
+/// Turn each `<lt>` a typed `<` was recorded as back into `<`, unless the
+/// text after it would read as a key name: the register holds what was
+/// typed, and replays it so.
+fn unescape_lt(buf: &mut String) {
+    let mut escapes = Vec::new();
+    let mut pos = 0;
+    while pos < buf.len() {
+        if let Some((_, end)) = super::macro_replay::parse_text_block(buf.as_bytes(), pos) {
+            pos = end;
+            continue;
+        }
+        let Some(rest) = buf.get(pos..) else {
+            break;
+        };
+        if rest.starts_with(LT_NOTATION) {
+            escapes.push(pos);
+            pos += LT_NOTATION.len();
+            continue;
+        }
+        pos += super::macro_replay::notation_len(rest)
+            .or_else(|| rest.chars().next().map(char::len_utf8))
+            .unwrap_or(1);
+    }
+    for at in escapes.into_iter().rev() {
+        let after = &buf[at + LT_NOTATION.len()..];
+        let names_key = after.find('>').is_some_and(|end| {
+            let name = format!("<{}", &after[..=end]);
+            crate::keymap::KeyEvent::from_vim_notation(&name).is_some()
+        });
+        if !names_key {
+            buf.replace_range(at..at + LT_NOTATION.len(), "<");
+        }
+    }
 }
 
 /// Append a text block encoding to the recording buffer.
@@ -91,6 +140,66 @@ pub(super) fn append_text_block(buf: &mut String, text: &str, cursor_offset: usi
     buf.push('\x16');
     // `fmt::Write` for `String` is infallible — discard the always-Ok result.
     let _ = write!(buf, "{}:{}:{}", text.len(), cursor_offset, text);
+}
+
+/// Append an edit entry: `\x16\x16e<jump>:<back>:<forward>:<cursor>:<len>:<text>`,
+/// all counts in characters except `len`, the bytes of `text`.
+pub(super) fn append_edit(buf: &mut String, edit: &super::macro_replay::MacroEdit) {
+    buf.push(CTRL_V);
+    buf.push(CTRL_V);
+    let _ = write!(
+        buf,
+        "e{}:{}:{}:{}:{}:{}",
+        edit.jump,
+        edit.back,
+        edit.forward,
+        edit.cursor,
+        edit.text.len(),
+        edit.text
+    );
+}
+
+/// The edit entry for an edit of `pre` that replaced `start..end` with
+/// `inserted`, leaving the caret at `caret_after`, relative to `anchor`:
+/// where a replay's cursor is when it reaches the entry. An edit around
+/// the anchor deletes around it; one away from it deletes before its end.
+pub(super) fn macro_edit(
+    pre: &str,
+    anchor: usize,
+    start: usize,
+    end: usize,
+    inserted: &str,
+    caret_after: usize,
+) -> super::macro_replay::MacroEdit {
+    let chars = |a: usize, b: usize| pre.get(a.min(b)..b.max(a)).map_or(0, |s| s.chars().count());
+    let end = end.min(pre.len()).max(start);
+    let at = if start <= anchor && anchor <= end && pre.is_char_boundary(anchor) {
+        anchor
+    } else {
+        end
+    };
+    let jump = i64::try_from(chars(anchor.min(pre.len()), at)).unwrap_or(i64::MAX);
+    let rel = caret_after.saturating_sub(start).min(inserted.len());
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    super::macro_replay::MacroEdit {
+        jump: if at < anchor { -jump } else { jump },
+        back: count(chars(start, at)),
+        forward: count(chars(at, end)),
+        cursor: count(inserted.get(..rel).map_or(0, |s| s.chars().count())),
+        text: inserted.into(),
+    }
+}
+
+/// How [`record_host_key`](super::VimEngine::record_host_key) records a key
+/// the host typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HostRecord {
+    /// The key, its edit made outside an Insert session.
+    Key,
+    /// The key, or its edit for a key Insert mode does not act on.
+    Typed,
+    /// The edit, which replaced a selection.
+    Selected,
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -135,6 +244,87 @@ impl super::VimEngine {
         }
     }
 
+    /// Record a key the host typed live, with the edit it made: the key,
+    /// which a replay types again (through the host when it types
+    /// replays), when Insert mode acts on it; else the edit, relative to
+    /// the macro anchor (Ctrl+Backspace, say). No-op unless recording.
+    pub(super) fn record_host_key(
+        &mut self,
+        key: KeyEvent,
+        edit: &crate::execution::ExternalEdit,
+        how: HostRecord,
+        response: &mut super::Response,
+    ) {
+        if self.recording.buffer.is_none() || self.fork_active {
+            return;
+        }
+        let entry = self.shadow.as_ref().and_then(|shadow| {
+            let pre = shadow.text();
+            let start = edit.deleted.start().get().min(pre.len());
+            let end = edit.deleted.end().get().min(pre.len());
+            let anchor = self
+                .macro_anchor
+                .or_else(|| {
+                    self.state
+                        .insert_state()
+                        .and_then(super::typed_edit::session_caret)
+                })
+                .unwrap_or(end);
+            match how {
+                HostRecord::Typed if super::key_claim::insert_acts(&key) => return None,
+                HostRecord::Key => return None,
+                HostRecord::Typed | HostRecord::Selected => {}
+            }
+            Some(macro_edit(
+                pre,
+                anchor,
+                start,
+                end,
+                &edit.inserted,
+                edit.caret_after.get(),
+            ))
+        });
+        match entry {
+            Some(entry) => self.append_edit_to_recording(&entry),
+            None => self.record_key(key, response),
+        }
+        self.macro_anchor = Some(edit.caret_after.get());
+    }
+
+    /// Keep the macro anchor at the cursor `effects` leave, or at
+    /// `fallback` when a recording has none yet. Drops it when no macro is
+    /// recorded.
+    pub(super) fn follow_macro_anchor(&mut self, effects: &[Effect], fallback: Option<usize>) {
+        if self.recording.buffer.is_none() {
+            self.macro_anchor = None;
+            return;
+        }
+        let moved = effects.iter().rev().find_map(|e| match e {
+            Effect::SetCursor { offset } => Some(offset.get()),
+            _ => None,
+        });
+        if let Some(at) = moved.or(self.macro_anchor).or(fallback) {
+            self.macro_anchor = Some(at);
+        }
+    }
+
+    /// Move the macro anchor with an edit nothing recorded, which replaced
+    /// `old_len` bytes at `offset` with `new_len`.
+    pub(super) const fn shift_macro_anchor(
+        &mut self,
+        offset: usize,
+        old_len: usize,
+        new_len: usize,
+    ) {
+        if let Some(anchor) = self.macro_anchor.as_mut() {
+            if *anchor >= offset + old_len {
+                *anchor = *anchor - old_len + new_len;
+            } else if *anchor > offset {
+                *anchor = offset;
+            }
+        }
+    }
+
     /// Flush the recording buffer to the target register.
     pub(super) fn flush_recording(&mut self, response: &mut super::Response) {
         // Vim getchar.c `get_recorded()` drops the keys recorded last, the
@@ -160,6 +350,9 @@ impl super::VimEngine {
     ///
     /// Used by the shell to record host-side text mutations (e.g. completion
     /// confirmation) that bypass the engine's normal key processing pipeline.
+    /// Keys reported through
+    /// [`reconcile_typed_edit`](super::VimEngine::reconcile_typed_edit) are
+    /// recorded already. A typed `<` should be passed as `<lt>`.
     /// Only printable characters should be passed — control sequences are not
     /// escaped. No-op if not currently recording.
     pub fn append_to_recording(&mut self, text: &str) {
@@ -187,6 +380,16 @@ impl super::VimEngine {
                 return;
             }
             append_text_block(buf, text, cursor_offset);
+        }
+    }
+
+    /// Append an edit entry to the macro recording buffer. No-op if not
+    /// currently recording.
+    pub(super) fn append_edit_to_recording(&mut self, edit: &super::macro_replay::MacroEdit) {
+        if let Some((_reg, ref mut buf)) = self.recording.buffer {
+            if buf.len() + edit.text.len() + 64 <= MAX_RECORDING_LENGTH {
+                append_edit(buf, edit);
+            }
         }
     }
 

@@ -89,7 +89,9 @@ pub trait VimHost: Document {
     /// The effects have already been filtered by the capability set.
     /// The host should apply them in order. Text mutations (Insert,
     /// Delete, Replace) must be applied to the document. Cursor/mode/undo
-    /// effects update host UI state.
+    /// effects update host UI state. Undo groups can nest; a host commits its
+    /// undo step at the outermost `EndUndoGroup` (see
+    /// [`Effect::BeginUndoGroup`]).
     ///
     /// The host MUST update its cursor offset, document, and any other
     /// relevant state before the next `process()` call.
@@ -315,8 +317,11 @@ pub enum WindowNavAction {
 ///
 /// Contains the consumed flag, any host requests requiring async completion,
 /// and deferred actions for the host to handle (e.g., window navigation).
+/// A host builds one with [`ProcessResult::new`] and the `with_` setters:
+/// fields may be added.
 #[derive(Debug)]
 #[must_use]
+#[non_exhaustive]
 pub struct ProcessResult {
     /// Whether the key was consumed by the engine.
     pub consumed: bool,
@@ -329,6 +334,41 @@ pub struct ProcessResult {
     /// `apply_effects()`. The host handles them using its own window
     /// management system.
     pub deferred_actions: Vec<DeferredAction>,
+    /// Whether the call ran keys it did not get from the host: a macro, a
+    /// mapping's right-hand side, `.` or keys fed without the typed flag.
+    /// A host that follows the engine's typing (a completion popup) skips
+    /// such a pass.
+    pub replayed: bool,
+}
+
+impl ProcessResult {
+    /// A result with no requests, no deferred actions and nothing replayed.
+    pub const fn new(consumed: bool) -> Self {
+        Self {
+            consumed,
+            host_requests: Vec::new(),
+            deferred_actions: Vec::new(),
+            replayed: false,
+        }
+    }
+
+    /// With these host requests.
+    pub fn with_host_requests(mut self, host_requests: Vec<HostRequest>) -> Self {
+        self.host_requests = host_requests;
+        self
+    }
+
+    /// With these deferred actions.
+    pub fn with_deferred_actions(mut self, deferred_actions: Vec<DeferredAction>) -> Self {
+        self.deferred_actions = deferred_actions;
+        self
+    }
+
+    /// With `replayed` set as given.
+    pub const fn with_replayed(mut self, replayed: bool) -> Self {
+        self.replayed = replayed;
+        self
+    }
 }
 
 /// Safety limit for mapping/macro drain. Aborts runaway mappings.
@@ -452,14 +492,15 @@ impl<H: VimHost> VimSession<H> {
     /// Returns a [`ProcessResult`] with the consumed flag and any async
     /// host requests the caller must complete via `complete_request()`.
     pub fn process_key(&mut self, key: KeyEvent) -> ProcessResult {
-        let pre_text = self.host.text().to_owned();
+        let _ = self.engine.take_replayed();
         let ctx = Self::build_context(&self.host, &self.safety);
         let response = self.engine.process(key, ctx);
         let consumed = response.consumed();
 
+        let pre_text = self.text_before_internal_nodes();
         self.deliver_effects(response.effects());
         self.sync_shadow_after_undo_redo(response.effects());
-        self.sync_internal_undo_nodes(&pre_text);
+        self.sync_internal_undo_nodes(pre_text.as_deref());
 
         let mut host_requests = Vec::new();
         self.handle_sync_requests(response.host_requests(), &mut host_requests, 0);
@@ -473,6 +514,7 @@ impl<H: VimHost> VimSession<H> {
             consumed,
             host_requests,
             deferred_actions: std::mem::take(&mut self.pending_deferred),
+            replayed: self.engine.take_replayed(),
         }
     }
 
@@ -497,34 +539,19 @@ impl<H: VimHost> VimSession<H> {
             return false;
         };
 
-        match output {
-            MacroOutput::Key(key) => {
-                let pre_text = self.host.text().to_owned();
-                let ctx = Self::build_context(&self.host, &self.safety);
-                let response = self.engine.process(key, ctx);
+        let MacroOutput::Key(key) = output;
+        let ctx = Self::build_context(&self.host, &self.safety);
+        let response = self.engine.process(key, ctx);
 
-                self.deliver_effects(response.effects());
-                self.sync_shadow_after_undo_redo(response.effects());
-                self.sync_internal_undo_nodes(&pre_text);
-                // Async requests are intentionally discarded in single-step
-                // drain mode (see method doc comment).
-                let mut discarded = Vec::new();
-                self.handle_sync_requests(response.host_requests(), &mut discarded, 0);
-                self.type_by_host(response.host_type_request(), &mut discarded);
-            }
-            MacroOutput::TextBlock {
-                text,
-                cursor_offset,
-            } => {
-                // Text blocks are direct insertions from macro replay.
-                // Build Insert + SetCursor effects and deliver them.
-                let cursor = self.host.cursor_offset();
-                let insert_effect = Effect::insert(Offset::new(cursor), &text);
-                let cursor_effect =
-                    Effect::set_cursor(Offset::new(cursor.saturating_add(cursor_offset)));
-                self.host.apply_effects(&[insert_effect, cursor_effect]);
-            }
-        }
+        let pre_text = self.text_before_internal_nodes();
+        self.deliver_effects(response.effects());
+        self.sync_shadow_after_undo_redo(response.effects());
+        self.sync_internal_undo_nodes(pre_text.as_deref());
+        // Async requests are intentionally discarded in single-step
+        // drain mode (see method doc comment).
+        let mut discarded = Vec::new();
+        self.handle_sync_requests(response.host_requests(), &mut discarded, 0);
+        self.type_by_host(response.host_type_request(), &mut discarded);
 
         true
     }
@@ -534,6 +561,14 @@ impl<H: VimHost> VimSession<H> {
     #[must_use]
     pub fn has_pending_keys(&self) -> bool {
         self.engine.has_pending_keys()
+    }
+
+    /// How many copies of the whole document text the engine and the
+    /// session have made, as [`VimEngine::whole_text_copies`] counts them.
+    #[inline]
+    #[must_use]
+    pub const fn whole_text_copies(&self) -> u64 {
+        self.engine.whole_text_copies()
     }
 
     /// Complete an asynchronous host request.
@@ -558,6 +593,7 @@ impl<H: VimHost> VimSession<H> {
             consumed,
             host_requests,
             deferred_actions: std::mem::take(&mut self.pending_deferred),
+            replayed: self.engine.take_replayed(),
         }
     }
 
@@ -600,6 +636,7 @@ impl<H: VimHost> VimSession<H> {
             consumed: pending.is_some(),
             host_requests,
             deferred_actions: std::mem::take(&mut self.pending_deferred),
+            replayed: self.engine.take_replayed(),
         })
     }
 
@@ -768,15 +805,16 @@ impl<H: VimHost> VimSession<H> {
         edit: crate::execution::ExternalEdit,
         typed_key: Option<KeyEvent>,
     ) -> ProcessResult {
-        let pre_text = self.host.text().to_owned();
+        let _ = self.engine.take_replayed();
         let response = match typed_key {
             Some(key) => self.engine.reconcile_typed_edit(edit, key),
             None => self.engine.apply_external_edit(edit),
         };
         let consumed = response.consumed();
+        let pre_text = self.text_before_internal_nodes();
         self.deliver_effects(response.effects());
         self.sync_shadow_after_undo_redo(response.effects());
-        self.sync_internal_undo_nodes(&pre_text);
+        self.sync_internal_undo_nodes(pre_text.as_deref());
 
         let mut host_requests = Vec::new();
         self.handle_sync_requests(response.host_requests(), &mut host_requests, 0);
@@ -788,6 +826,7 @@ impl<H: VimHost> VimSession<H> {
             consumed,
             host_requests,
             deferred_actions: std::mem::take(&mut self.pending_deferred),
+            replayed: self.engine.take_replayed(),
         }
     }
 
@@ -836,6 +875,7 @@ impl<H: VimHost> VimSession<H> {
             consumed,
             host_requests,
             deferred_actions: std::mem::take(&mut self.pending_deferred),
+            replayed: self.engine.take_replayed(),
         }
     }
 
@@ -862,6 +902,7 @@ impl<H: VimHost> VimSession<H> {
             consumed,
             host_requests,
             deferred_actions: std::mem::take(&mut self.pending_deferred),
+            replayed: self.engine.take_replayed(),
         }
     }
 
@@ -895,6 +936,7 @@ impl<H: VimHost> VimSession<H> {
             consumed,
             host_requests,
             deferred_actions: std::mem::take(&mut self.pending_deferred),
+            replayed: self.engine.take_replayed(),
         }
     }
 
@@ -1025,9 +1067,6 @@ impl<H: VimHost> VimSession<H> {
         let Some(request) = request.cloned() else {
             return;
         };
-        // The text before the host typed: an external-edit node the answer
-        // makes starts from it.
-        let pre_text = self.host.text().to_owned();
         let outcome = self.host.type_key(&request);
         if outcome == HostTypeOutcome::Unsupported && !self.unsupported_logged {
             self.unsupported_logged = true;
@@ -1038,8 +1077,15 @@ impl<H: VimHost> VimSession<H> {
             );
         }
         let response = self.engine.complete_host_typing(outcome);
+        // The text before the host typed: an external-edit node the answer
+        // makes starts from it.
+        let pre_text = if self.engine.has_internal_undo_nodes() {
+            self.engine.text_before_external_edit(self.host.text())
+        } else {
+            None
+        };
         self.deliver_effects(response.effects());
-        self.sync_internal_undo_nodes(&pre_text);
+        self.sync_internal_undo_nodes(pre_text.as_deref());
         self.handle_sync_requests(response.host_requests(), host_requests, 0);
     }
 
@@ -1147,44 +1193,30 @@ impl<H: VimHost> VimSession<H> {
                 break;
             }
 
-            match output {
-                MacroOutput::Key(key) => {
-                    let pre_text = self.host.text().to_owned();
-                    let ctx = Self::build_context(&self.host, &self.safety);
-                    let response = self.engine.process(key, ctx);
-                    let consumed = response.consumed();
+            let MacroOutput::Key(key) = output;
+            let ctx = Self::build_context(&self.host, &self.safety);
+            let response = self.engine.process(key, ctx);
+            let consumed = response.consumed();
 
-                    let has_error = response
-                        .effects()
-                        .iter()
-                        .any(|e| matches!(e, Effect::ShowError { .. }));
+            let has_error = response
+                .effects()
+                .iter()
+                .any(|e| matches!(e, Effect::ShowError { .. }));
 
-                    self.deliver_effects(response.effects());
-                    self.sync_shadow_after_undo_redo(response.effects());
-                    self.sync_internal_undo_nodes(&pre_text);
-                    self.handle_sync_requests(response.host_requests(), &mut host_requests, 0);
-                    self.type_by_host(response.host_type_request(), &mut host_requests);
+            let pre_text = self.text_before_internal_nodes();
+            self.deliver_effects(response.effects());
+            self.sync_shadow_after_undo_redo(response.effects());
+            self.sync_internal_undo_nodes(pre_text.as_deref());
+            self.handle_sync_requests(response.host_requests(), &mut host_requests, 0);
+            self.type_by_host(response.host_type_request(), &mut host_requests);
 
-                    // Typed keys held behind a file request survive the
-                    // flush and run next (getchar.c `flush_buffers()` with
-                    // FLUSH_MINIMAL keeps typed keys).
-                    if !consumed || has_error {
-                        self.engine.abort_replay();
-                        if !self.engine.holds_typed_keys() {
-                            break;
-                        }
-                    }
-                }
-                MacroOutput::TextBlock {
-                    text,
-                    cursor_offset,
-                } => {
-                    let cursor = self.host.cursor_offset();
-                    let effects = [
-                        Effect::insert(Offset::new(cursor), &text),
-                        Effect::set_cursor(Offset::new(cursor.saturating_add(cursor_offset))),
-                    ];
-                    self.host.apply_effects(&effects);
+            // Typed keys held behind a file request survive the
+            // flush and run next (getchar.c `flush_buffers()` with
+            // FLUSH_MINIMAL keeps typed keys).
+            if !consumed || has_error {
+                self.engine.abort_replay();
+                if !self.engine.holds_typed_keys() {
+                    break;
                 }
             }
         }
@@ -1222,9 +1254,21 @@ impl<H: VimHost> VimSession<H> {
             .iter()
             .any(|e| matches!(e, Effect::Undo { .. } | Effect::Redo { .. }))
         {
+            self.engine.count_text_copy();
             let host_text = self.host.text().to_owned();
             self.engine.set_shadow_text(host_text);
         }
+    }
+
+    /// The host's text before the engine's last call, copied only when that
+    /// call made undo nodes of its own. The engine does not change the
+    /// host's text, so call it before delivering the call's effects.
+    fn text_before_internal_nodes(&mut self) -> Option<String> {
+        if !self.engine.has_internal_undo_nodes() {
+            return None;
+        }
+        self.engine.count_text_copy();
+        Some(self.host.text().to_owned())
     }
 
     /// Record any undo nodes the engine created internally during the last
@@ -1242,13 +1286,21 @@ impl<H: VimHost> VimSession<H> {
     ///
     /// If a force-commit occurred during INSERT mode, a synthetic
     /// `BeginUndoGroup` re-opens the pending group for continuation typing.
-    fn sync_internal_undo_nodes(&mut self, pre_text: &str) {
+    fn sync_internal_undo_nodes(&mut self, pre_text: Option<&str>) {
         let fc_node = self.engine.take_last_force_committed_node();
         let ext_node = self.engine.take_last_external_edit_node();
 
         if fc_node.is_none() && ext_node.is_none() {
             return;
         }
+        let copied;
+        let pre_text = if let Some(text) = pre_text {
+            text
+        } else {
+            self.engine.count_text_copy();
+            copied = self.host.text().to_owned();
+            &copied
+        };
 
         // Step 1: commit the force-committed INSERT pending group.
         if let Some(fc_id) = fc_node {

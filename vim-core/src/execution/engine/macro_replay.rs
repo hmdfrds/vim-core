@@ -38,38 +38,61 @@ impl From<crate::state::MacroRecursionError> for VimError {
 /// A single entry in a macro register's parsed content.
 ///
 /// Macro registers store a mix of keystrokes and text blocks. Keystrokes
-/// go through full dispatch (including auto-pairs), while text blocks are
-/// replayed via direct insertion, bypassing per-character insert dispatch.
+/// go through full dispatch (including auto-pairs); text blocks are made
+/// as the edit they record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::execution::engine) enum MacroEntry {
     /// A keystroke that goes through full dispatch (including auto-pairs).
     Key(KeyEvent),
-    /// Text inserted as a block (completion, paste, IME). Replayed via
-    /// direct `Effect::Insert`, bypassing per-character insert dispatch.
+    /// Text inserted as a block (completion, paste, IME).
     TextBlock {
         text: String,
         /// Cursor byte offset relative to the start of the inserted text.
         /// E.g., 1 for `"()"` means cursor lands between the parens.
         cursor_offset: usize,
     },
+    /// An edit the host made, relative to where the replay's cursor is.
+    Edit(MacroEdit),
 }
 
-/// Output from draining the macro replay / typeahead system.
-///
-/// Returned by the engine's drain API to tell the shell whether to feed
-/// the next item through `process()` (a key) or apply it as a direct
-/// text insertion (a text block).
+/// An edit a macro makes again: the cursor moves `jump` characters, then
+/// `back` characters before it and `forward` after it are replaced by
+/// `text`, with the cursor left `cursor` characters into `text`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::execution::engine) struct MacroEdit {
+    pub jump: i64,
+    pub back: u32,
+    pub forward: u32,
+    pub text: crate::VimString,
+    pub cursor: u32,
+}
+
+impl MacroEdit {
+    /// The edit a text block makes: `text` inserted, the cursor
+    /// `cursor_offset` bytes into it.
+    fn from_text_block(text: &str, cursor_offset: usize) -> Self {
+        let mut at = cursor_offset.min(text.len());
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        Self {
+            jump: 0,
+            back: 0,
+            forward: 0,
+            text: text.into(),
+            cursor: u32::try_from(text[..at].chars().count()).unwrap_or(u32::MAX),
+        }
+    }
+}
+
+/// Output from draining the macro replay / typeahead system: a key to
+/// feed through `process()`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MacroOutput {
-    /// A keystroke for the engine to process normally.
+    /// A keystroke for the engine to process normally. A text block of a
+    /// macro comes as [`Key::Insert`](crate::keymap::Key::Insert), which
+    /// `process()` makes as the recorded edit.
     Key(KeyEvent),
-    /// A text block to insert directly at the cursor, bypassing insert dispatch.
-    TextBlock {
-        /// The text content to insert.
-        text: String,
-        /// Cursor byte offset relative to start of inserted text.
-        cursor_offset: usize,
-    },
 }
 
 /// A single macro replay frame on the stack.
@@ -193,7 +216,8 @@ fn resolve_and_parse_macro(
 /// 1. **Raw characters** — printable chars, control codes, escape, etc.
 /// 2. **Vim key notation** — `<C-w>`, `<CR>`, `<Esc>`, `<Up>`, etc.
 /// 3. **Text block encoding** — `\x16\x16<len>:<offset>:<text>` for block
-///    insertions (completion, paste, IME).
+///    insertions (completion, paste, IME), and the edit entries of
+///    [`parse_text_block`].
 ///
 /// Register text may contain a mix of all three when populated via
 /// recording (`q{reg}`), `:let @a = "..."`, or host-injected text blocks.
@@ -204,52 +228,9 @@ pub(in crate::execution::engine) fn parse_macro_entries(text: &str) -> Vec<Macro
     let mut pos = 0;
 
     while pos < bytes.len() {
-        // Check for text block marker: \x16\x16
-        let is_marker =
-            bytes.get(pos).copied() == Some(0x16) && bytes.get(pos + 1).copied() == Some(0x16);
-        if is_marker {
-            pos += 2; // skip past the double Ctrl-V marker
-
-            // Read decimal digits for text_len until ':'
-            let (text_len, new_pos) = parse_decimal(bytes, pos);
-            pos = new_pos;
-
-            // Expect ':' separator
-            if bytes.get(pos).copied() == Some(b':') {
-                pos += 1;
-            } else {
-                // Malformed — treat the marker bytes as individual Ctrl-V keys
-                // and rewind. We already consumed the marker, so emit two Ctrl-V keys.
-                entries.push(MacroEntry::Key(KeyEvent::ctrl('v')));
-                entries.push(MacroEntry::Key(KeyEvent::ctrl('v')));
-                continue;
-            }
-
-            // Read decimal digits for cursor_offset until ':'
-            let (cursor_offset, new_pos) = parse_decimal(bytes, pos);
-            pos = new_pos;
-
-            // Expect ':' separator
-            if bytes.get(pos).copied() == Some(b':') {
-                pos += 1;
-            } else {
-                // Malformed — emit Ctrl-V keys and the digits we consumed
-                entries.push(MacroEntry::Key(KeyEvent::ctrl('v')));
-                entries.push(MacroEntry::Key(KeyEvent::ctrl('v')));
-                continue;
-            }
-
-            // Read exactly text_len bytes
-            let end = (pos + text_len).min(bytes.len());
-            let block_text = bytes
-                .get(pos..end)
-                .map_or_else(String::new, |b| String::from_utf8_lossy(b).into_owned());
+        if let Some((entry, end)) = parse_text_block(bytes, pos) {
+            entries.push(entry);
             pos = end;
-
-            entries.push(MacroEntry::TextBlock {
-                text: block_text,
-                cursor_offset,
-            });
             continue;
         }
 
@@ -262,18 +243,12 @@ pub(in crate::execution::engine) fn parse_macro_entries(text: &str) -> Vec<Macro
             break;
         };
 
-        // Check for Vim notation: <...>
-        if c == '<' {
-            if let Some(end) = remaining.find('>') {
-                if let Some(notation) = remaining.get(..=end) {
-                    if let Some(key) = KeyEvent::from_vim_notation(notation) {
-                        entries.push(MacroEntry::Key(key));
-                        pos += notation.len();
-                        continue;
-                    }
-                }
+        if let Some(len) = notation_len(remaining) {
+            if let Some(key) = remaining.get(..len).and_then(KeyEvent::from_vim_notation) {
+                entries.push(MacroEntry::Key(key));
+                pos += len;
+                continue;
             }
-            // Not valid notation — treat '<' as literal char below
         }
 
         // Raw character mapping
@@ -298,20 +273,89 @@ pub(in crate::execution::engine) fn parse_macro_entries(text: &str) -> Vec<Macro
     entries
 }
 
-/// Parse decimal digits from `bytes` starting at `pos`.
+/// The length of the key name `text` starts with: `<`, up to the first `>`,
+/// naming a key.
+pub(in crate::execution::engine) fn notation_len(text: &str) -> Option<usize> {
+    if !text.starts_with('<') {
+        return None;
+    }
+    let end = text.find('>')?;
+    KeyEvent::from_vim_notation(text.get(..=end)?).map(|_| end + 1)
+}
+
+/// The text block that starts at `pos`, and where it ends.
 ///
-/// Returns `(value, new_pos)` where `new_pos` is the position after the
-/// last digit. If no digits are found, returns `(0, pos)`.
-fn parse_decimal(bytes: &[u8], mut pos: usize) -> (usize, usize) {
+/// Two Ctrl-V bytes start one: `<len>:<offset>:<text>` inserts `text` and
+/// moves the cursor `offset` bytes into it; `e<jump>:<back>:<forward>:<cursor>:<len>:<text>`
+/// moves the cursor `jump` characters, deletes `back` characters before
+/// it and `forward` after it, inserts `text` and leaves the cursor
+/// `cursor` characters into it. `len` counts the bytes of `text`. A third
+/// Ctrl-V byte makes the first one a key.
+pub(in crate::execution::engine) fn parse_text_block(
+    bytes: &[u8],
+    pos: usize,
+) -> Option<(MacroEntry, usize)> {
+    if bytes.get(pos..pos + 2)? != [0x16, 0x16] {
+        return None;
+    }
+    let mut at = pos + 2;
+    let field = |at: &mut usize| -> Option<usize> {
+        let (value, end) = parse_decimal(bytes, *at)?;
+        (bytes.get(end) == Some(&b':')).then_some(())?;
+        *at = end + 1;
+        Some(value)
+    };
+    let take_text = |at: usize, len: usize| -> Option<(String, usize)> {
+        let end = at.checked_add(len)?.min(bytes.len());
+        let text = String::from_utf8_lossy(bytes.get(at..end)?).into_owned();
+        Some((text, end))
+    };
+    if bytes.get(at) == Some(&b'e') {
+        at += 1;
+        let negative = bytes.get(at) == Some(&b'-');
+        if negative {
+            at += 1;
+        }
+        let jump = i64::try_from(field(&mut at)?).ok()?;
+        let back = u32::try_from(field(&mut at)?).ok()?;
+        let forward = u32::try_from(field(&mut at)?).ok()?;
+        let cursor = u32::try_from(field(&mut at)?).ok()?;
+        let len = field(&mut at)?;
+        let (text, end) = take_text(at, len)?;
+        let edit = MacroEdit {
+            jump: if negative { -jump } else { jump },
+            back,
+            forward,
+            text: text.as_str().into(),
+            cursor,
+        };
+        return Some((MacroEntry::Edit(edit), end));
+    }
+    let len = field(&mut at)?;
+    let cursor_offset = field(&mut at)?;
+    let (text, end) = take_text(at, len)?;
+    Some((
+        MacroEntry::TextBlock {
+            text,
+            cursor_offset,
+        },
+        end,
+    ))
+}
+
+/// Parse decimal digits from `bytes` starting at `pos`: the value and the
+/// position after the last digit, `None` without a digit.
+fn parse_decimal(bytes: &[u8], mut pos: usize) -> Option<(usize, usize)> {
+    let start = pos;
     let mut value: usize = 0;
     while let Some(&b) = bytes.get(pos) {
         if !b.is_ascii_digit() {
             break;
         }
-        value = value.saturating_mul(10) + (b - b'0') as usize;
+        value = value.saturating_mul(10).saturating_add((b - b'0') as usize);
         pos += 1;
     }
-    (value, pos)
+    (pos > start).then_some((value, pos))
 }
 
 /// Parse raw register text into a sequence of `KeyEvent`s.
@@ -331,7 +375,7 @@ pub fn parse_keys_from_string(text: &str) -> Vec<KeyEvent> {
         .into_iter()
         .filter_map(|entry| match entry {
             MacroEntry::Key(key) => Some(key),
-            MacroEntry::TextBlock { .. } => None,
+            MacroEntry::TextBlock { .. } | MacroEntry::Edit(_) => None,
         })
         .collect()
 }
@@ -358,21 +402,29 @@ impl super::VimEngine {
             // Return next entry from current frame
             if let Some(entry) = frame.entries.get(frame.cursor) {
                 frame.cursor += 1;
-                match entry {
+                self.typeahead.last_drained_tags = frame.tags.clone();
+                let edit = match entry {
                     MacroEntry::Key(key) => {
-                        self.typeahead.last_drained_tags = frame.tags.clone();
                         return Some(MacroOutput::Key(*key));
                     }
                     MacroEntry::TextBlock {
                         text,
                         cursor_offset,
-                    } => {
-                        return Some(MacroOutput::TextBlock {
-                            text: text.clone(),
-                            cursor_offset: *cursor_offset,
-                        });
-                    }
-                }
+                    } => MacroEdit::from_text_block(text, *cursor_offset),
+                    MacroEntry::Edit(edit) => edit.clone(),
+                };
+                self.typeahead.last_drained_jump = edit.jump;
+                self.typeahead.last_drained_stroke =
+                    Some(Box::new(crate::state::InsertStroke::Edit {
+                        back: edit.back,
+                        forward: edit.forward,
+                        text: edit.text,
+                        cursor: edit.cursor,
+                    }));
+                return Some(MacroOutput::Key(KeyEvent::new(
+                    crate::keymap::Key::Insert,
+                    crate::keymap::Modifiers::NONE,
+                )));
             }
 
             // Current pass exhausted — check for more repeats
@@ -689,29 +741,6 @@ mod tests {
         assert_eq!(a, b);
     }
 
-    #[test]
-    fn macro_output_text_block_equality() {
-        let a = MacroOutput::TextBlock {
-            text: "()".to_string(),
-            cursor_offset: 1,
-        };
-        let b = MacroOutput::TextBlock {
-            text: "()".to_string(),
-            cursor_offset: 1,
-        };
-        assert_eq!(a, b);
-    }
-
-    #[test]
-    fn macro_output_key_vs_text_block_not_equal() {
-        let key = MacroOutput::Key(KeyEvent::char('('));
-        let block = MacroOutput::TextBlock {
-            text: "(".to_string(),
-            cursor_offset: 0,
-        };
-        assert_ne!(key, block);
-    }
-
     // ─── Text block recording round-trip tests ────────────────────────────
 
     #[test]
@@ -800,52 +829,65 @@ mod tests {
 
     // ─── pump_macro_key returns MacroOutput tests ─────────────────────────
 
-    #[test]
-    fn pump_returns_text_block() {
-        let mut engine = super::super::VimEngine::new();
+    fn insert_key() -> MacroOutput {
+        MacroOutput::Key(KeyEvent::new(
+            crate::keymap::Key::Insert,
+            crate::keymap::Modifiers::NONE,
+        ))
+    }
 
-        // Prime the macro state
+    fn edit_stroke(text: &str, cursor: u32) -> crate::state::InsertStroke {
+        crate::state::InsertStroke::Edit {
+            back: 0,
+            forward: 0,
+            text: text.into(),
+            cursor,
+        }
+    }
+
+    fn engine_with_frame(
+        register: char,
+        entries: Vec<MacroEntry>,
+        repeats: u32,
+    ) -> super::super::VimEngine {
+        let mut engine = super::super::VimEngine::new();
         engine
             .state
             .macros_mut()
-            .begin_replay(crate::primitives::RegisterName::new('a').unwrap())
+            .begin_replay(crate::primitives::RegisterName::new(register).unwrap())
             .expect("begin_replay should succeed");
-
         engine.typeahead.macro_stack.push(MacroFrame {
-            entries: vec![MacroEntry::TextBlock {
+            entries,
+            cursor: 0,
+            remaining_repeats: NonZeroU32::new(repeats).unwrap(),
+            tags: crate::primitives::Tags::new(),
+        });
+        engine
+    }
+
+    #[test]
+    fn pump_gives_a_text_block_as_an_edit() {
+        let mut engine = engine_with_frame(
+            'a',
+            vec![MacroEntry::TextBlock {
                 text: "()".to_string(),
                 cursor_offset: 1,
             }],
-            cursor: 0,
-            remaining_repeats: NonZeroU32::MIN,
-            tags: crate::primitives::Tags::new(),
-        });
-
-        let output = engine.pump_macro_key();
-        assert_eq!(
-            output,
-            Some(MacroOutput::TextBlock {
-                text: "()".to_string(),
-                cursor_offset: 1,
-            })
+            1,
         );
-
-        // Stack should be exhausted
+        assert_eq!(engine.pump_macro_key(), Some(insert_key()));
+        assert_eq!(
+            engine.typeahead.last_drained_stroke,
+            Some(Box::new(edit_stroke("()", 1)))
+        );
         assert_eq!(engine.pump_macro_key(), None);
     }
 
     #[test]
-    fn pump_returns_mixed_key_and_text_block() {
-        let mut engine = super::super::VimEngine::new();
-
-        engine
-            .state
-            .macros_mut()
-            .begin_replay(crate::primitives::RegisterName::new('b').unwrap())
-            .expect("begin_replay should succeed");
-
-        engine.typeahead.macro_stack.push(MacroFrame {
-            entries: vec![
+    fn pump_gives_keys_and_text_blocks_in_order() {
+        let mut engine = engine_with_frame(
+            'b',
+            vec![
                 MacroEntry::Key(KeyEvent::char('i')),
                 MacroEntry::TextBlock {
                     text: "hello".to_string(),
@@ -853,21 +895,16 @@ mod tests {
                 },
                 MacroEntry::Key(KeyEvent::escape()),
             ],
-            cursor: 0,
-            remaining_repeats: NonZeroU32::MIN,
-            tags: crate::primitives::Tags::new(),
-        });
-
+            1,
+        );
         assert_eq!(
             engine.pump_macro_key(),
             Some(MacroOutput::Key(KeyEvent::char('i')))
         );
+        assert_eq!(engine.pump_macro_key(), Some(insert_key()));
         assert_eq!(
-            engine.pump_macro_key(),
-            Some(MacroOutput::TextBlock {
-                text: "hello".to_string(),
-                cursor_offset: 5,
-            })
+            engine.typeahead.last_drained_stroke,
+            Some(Box::new(edit_stroke("hello", 5)))
         );
         assert_eq!(
             engine.pump_macro_key(),
@@ -878,35 +915,124 @@ mod tests {
 
     #[test]
     fn pump_text_block_with_repeats() {
-        let mut engine = super::super::VimEngine::new();
-
-        engine
-            .state
-            .macros_mut()
-            .begin_replay(crate::primitives::RegisterName::new('c').unwrap())
-            .expect("begin_replay should succeed");
-
-        engine.typeahead.macro_stack.push(MacroFrame {
-            entries: vec![MacroEntry::TextBlock {
+        let mut engine = engine_with_frame(
+            'c',
+            vec![MacroEntry::TextBlock {
                 text: "x".to_string(),
                 cursor_offset: 1,
             }],
-            cursor: 0,
-            remaining_repeats: NonZeroU32::new(3).unwrap(),
-            tags: crate::primitives::Tags::new(),
-        });
-
-        // Should return the text block 3 times
+            3,
+        );
         for _ in 0..3 {
+            assert_eq!(engine.pump_macro_key(), Some(insert_key()));
             assert_eq!(
-                engine.pump_macro_key(),
-                Some(MacroOutput::TextBlock {
-                    text: "x".to_string(),
-                    cursor_offset: 1,
-                })
+                engine.typeahead.last_drained_stroke.take(),
+                Some(Box::new(edit_stroke("x", 1)))
             );
         }
         assert_eq!(engine.pump_macro_key(), None);
+    }
+
+    #[test]
+    fn pump_gives_an_edit_with_its_jump() {
+        let mut engine =
+            engine_with_frame('d', parse_macro_entries("\x16\x16e-2:3:1:1:2:\u{e9}b"), 1);
+        assert_eq!(engine.pump_macro_key(), Some(insert_key()));
+        assert_eq!(engine.typeahead.last_drained_jump, -2);
+        assert_eq!(
+            engine.typeahead.last_drained_stroke,
+            Some(Box::new(crate::state::InsertStroke::Edit {
+                back: 3,
+                forward: 1,
+                text: "\u{e9}".into(),
+                cursor: 1,
+            }))
+        );
+        assert_eq!(
+            engine.pump_macro_key(),
+            Some(MacroOutput::Key(KeyEvent::char('b')))
+        );
+    }
+
+    // ─── Escapes ─────────────────────────────────────────────────────────
+
+    #[test]
+    fn edit_entries_round_trip() {
+        use super::super::recording::append_edit;
+        let edit = MacroEdit {
+            jump: -4,
+            back: 3,
+            forward: 0,
+            text: "a:b\u{16}\u{16}".into(),
+            cursor: 2,
+        };
+        let mut buf = String::from("x");
+        append_edit(&mut buf, &edit);
+        buf.push('y');
+        assert_eq!(
+            parse_macro_entries(&buf),
+            [
+                MacroEntry::Key(KeyEvent::char('x')),
+                MacroEntry::Edit(edit),
+                MacroEntry::Key(KeyEvent::char('y')),
+            ]
+        );
+    }
+
+    /// A Ctrl-V key before a text block stays a key.
+    #[test]
+    fn a_third_ctrl_v_is_a_key() {
+        let entries = parse_macro_entries("\x16\x16\x162:1:()");
+        assert_eq!(
+            entries,
+            [
+                MacroEntry::Key(KeyEvent::ctrl('v')),
+                MacroEntry::TextBlock {
+                    text: "()".into(),
+                    cursor_offset: 1
+                },
+            ]
+        );
+    }
+
+    /// Two Ctrl-V keys are recorded so that they replay as keys, not as a
+    /// text block.
+    #[test]
+    fn two_ctrl_v_keys_record_as_keys() {
+        use super::super::recording::record_key;
+        let mut buf = String::new();
+        for key in [
+            KeyEvent::char('i'),
+            KeyEvent::ctrl('v'),
+            KeyEvent::ctrl('v'),
+            KeyEvent::char('1'),
+            KeyEvent::char(':'),
+        ] {
+            assert!(record_key(&mut buf, key));
+        }
+        assert_eq!(buf, "i\x16<C-v>1:");
+        assert_eq!(
+            parse_keys_from_string(&buf),
+            [
+                KeyEvent::char('i'),
+                KeyEvent::ctrl('v'),
+                KeyEvent::ctrl('v'),
+                KeyEvent::char('1'),
+                KeyEvent::char(':'),
+            ]
+        );
+    }
+
+    #[test]
+    fn key_names_used_by_the_escapes_parse() {
+        assert_eq!(
+            KeyEvent::from_vim_notation("<lt>"),
+            Some(KeyEvent::char('<'))
+        );
+        assert_eq!(
+            KeyEvent::from_vim_notation("<C-v>"),
+            Some(KeyEvent::ctrl('v'))
+        );
     }
 
     // ─── @. (LAST_INSERT register as macro) tests ────────────────────────

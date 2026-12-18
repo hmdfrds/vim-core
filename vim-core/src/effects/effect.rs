@@ -919,13 +919,20 @@ pub enum Effect {
     /// The `cursor_strategy` controls where the cursor lands after undo:
     /// `FirstEdit` uses the first text-edit offset, `EntryPosition` uses
     /// the pre-command cursor position (for `o`/`O`, `p`/`P`).
+    ///
+    /// Groups can nest: a shadow replay can emit a group inside one that is
+    /// open. A host keeps one undo step for the outermost group: it takes
+    /// its text before at the outermost `BeginUndoGroup` and ignores the
+    /// inner ones.
     BeginUndoGroup {
         /// Strategy for cursor placement after undoing this group.
         cursor_strategy: UndoCursorStrategy,
     },
     /// End an undo group.
     ///
-    /// Closes the group started by `BeginUndoGroup`.
+    /// Closes the group started by the matching `BeginUndoGroup`. A host
+    /// counts the open groups and commits its undo step at the outermost
+    /// `EndUndoGroup`; an inner one closes an inner group only.
     EndUndoGroup {
         /// Engine-assigned NodeId for this undo group.
         /// `Some(id)` = node created, host stores ops under this id.

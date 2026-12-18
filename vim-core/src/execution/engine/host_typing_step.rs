@@ -58,9 +58,14 @@ impl VimEngine {
     /// `:sethandler <key> i:vim`. An abbreviation or `'textwidth'` break
     /// the key would cause is decided by the caller.
     pub(super) fn host_types_in_replay(&self, key: KeyEvent) -> bool {
+        !self.fork_active && self.host_would_type(key)
+    }
+
+    /// [`host_types_in_replay`](Self::host_types_in_replay) outside a
+    /// shadow replay.
+    fn host_would_type(&self, key: KeyEvent) -> bool {
         self.host_typing
             && self.native_insert
-            && !self.fork_active
             && self.state.mode() == Mode::Insert
             && host_typing_class(&key)
             && MappingMode::from_mode(Mode::Insert)
@@ -79,6 +84,9 @@ impl VimEngine {
         ctx: &InputContext<'_, D, Validated>,
     ) -> Option<Response> {
         let flags = self.typeahead.key_flags;
+        if self.fork_active {
+            return self.leave_fork_for_host(command, key, flags);
+        }
         if flags.contains(TypeaheadFlags::ENGINE_TYPES) || !self.host_types_in_replay(key) {
             return None;
         }
@@ -117,6 +125,32 @@ impl VimEngine {
         });
         let mut response = Response::consumed_empty();
         response.host_type = Some(request);
+        Some(response)
+    }
+
+    /// A shadow replay reaching a key the host would type: the fork has no
+    /// host to ask, so the key goes back to the typeahead and the response
+    /// names it, which ends the shadow replay; the host's drain asks for
+    /// it next.
+    fn leave_fork_for_host(
+        &mut self,
+        command: &Command,
+        key: KeyEvent,
+        flags: TypeaheadFlags,
+    ) -> Option<Response> {
+        let own_meaning =
+            matches!(Parser::insert_key(&key), GrammarResult::Execute(ref c) if c == command);
+        if flags.contains(TypeaheadFlags::ENGINE_TYPES)
+            || !self.typeahead.key_drained
+            || !own_meaning
+            || !self.host_would_type(key)
+            || !self.typed_edit_reaches_session()
+        {
+            return None;
+        }
+        self.put_back(key, flags);
+        let mut response = Response::consumed_empty();
+        response.host_type = Some(HostTypeRequest::Key(canonical(key)));
         Some(response)
     }
 
@@ -187,7 +221,7 @@ impl VimEngine {
                             Some(InsertStroke::Selected { other_end, key });
                     }
                 }
-                self.apply_typed_edit(&edit, Some(key), true, record)
+                self.apply_typed_edit(&edit, Some(key), true, record, None)
             }
             HostTypeOutcome::Unsupported => {
                 let flags = (pending.flags - TypeaheadFlags::TYPED - TypeaheadFlags::REMAPPABLE)
@@ -292,7 +326,7 @@ impl VimEngine {
             Offset::new(word_start + replacement.len()),
             ExternalEditKind::Typed,
         );
-        let response = self.apply_typed_edit(&edit, None, false, false);
+        let response = self.apply_typed_edit(&edit, None, false, false, Some(text));
         self.typeahead.stroke_note = Some(InsertStroke::Edit {
             back,
             forward: 0,
@@ -346,20 +380,22 @@ impl VimEngine {
         ) {
             return None;
         }
-        let post = crate::commands::insert::wrap::apply_text_effects(text, effects.as_slice())?;
+        let post = super::edited_text::EditedText::new(text, effects.as_slice(), false)?;
         let caret = effects.as_slice().iter().rev().find_map(|e| match e {
             Effect::SetCursor { offset } => Some(offset.get()),
             _ => None,
         })?;
         let char_start = caret.checked_sub(typed.len())?;
-        if post.get(char_start..caret) != Some(typed) {
+        if post.slice(char_start, caret).as_deref() != Some(typed) {
             return None;
         }
-        let mut target = String::with_capacity(post.len());
-        target.push_str(post.get(..char_start)?);
-        target.push_str(post.get(caret..)?);
+        // The text the break leaves, without the character: one copy.
+        self.whole_text_copies += 1;
+        let mut target = String::with_capacity(post.len() - typed.len());
+        post.push_slice(&mut target, 0, char_start)?;
+        post.push_slice(&mut target, caret, post.len())?;
         let edit = text_diff(text, &target, char_start)?;
-        let response = self.apply_typed_edit(&edit, None, false, false);
+        let response = self.apply_typed_edit(&edit, None, false, false, Some(text));
         if let (Some(start), Some(is)) = (start, self.state.insert_state_mut()) {
             is.set_insert_start(start);
         }
