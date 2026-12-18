@@ -1,5 +1,192 @@
 # Changelog
 
+## v0.11.0-rc.2
+
+The second release candidate. This section lists what has landed since
+v0.11.0-rc.1: Insert mode recorded as keys, host typing for replays,
+Insert state per cursor, mapping lookups by Vim's state, and macros that
+record what the host typed.
+
+### Breaking Changes
+
+- `ExternalEditKind::Insert` and `ExternalEditKind::Replace` are removed.
+  Report a key the host typed in Insert or Replace mode as
+  `ExternalEditKind::Typed` (now the default kind) through
+  `reconcile_typed_edit`, which also takes the key. With serde the old
+  names no longer deserialize.
+- `ExternalEditKind::recorded_for_repeat()`,
+  `commands::insert::compute_repeat_text` (also at
+  `commands::insert::exit::compute_repeat_text`) and `inject_repeat_text`
+  are removed. `.` and counts replay the Insert record (see Behaviour
+  Changes); there is no repeat text to compute or inject.
+- `VimEngine::source_config_text`, deprecated since v0.10.0, is removed.
+  Use `source_script`.
+- `MacroOutput::TextBlock` is removed: a text block in a register replays
+  through the engine as an edit, so `MacroOutput` has only `Key`.
+- `ProcessResult` is `#[non_exhaustive]` and gains `replayed: bool`. Build
+  it with `ProcessResult::new(consumed)` and `with_host_requests`,
+  `with_deferred_actions` and `with_replayed`.
+- `Providers` is `#[non_exhaustive]` and gains `home`. Build it with
+  `Providers::new()` and the `with_*` methods.
+- `:sethandler x:` covers Visual mode only, where it also covered Select.
+  `s:` is new for Select mode and `v:` covers both.
+- A host must no longer append keys it typed to a recording with
+  `append_to_recording`: the engine records them when the host reports
+  them with `reconcile_typed_edit`, so a host that still appends records
+  each key twice.
+- Undo groups can nest: a shadow replay can emit a `BeginUndoGroup`
+  inside an open one. A host keeps one undo step for the outermost group,
+  taking its text before at the outermost `BeginUndoGroup` and committing
+  at the outermost `EndUndoGroup`, and ignores the inner ones.
+- Insert internals: `CursorInsertStart`, `InsertState::set_cursor_starts`
+  and `InsertState::set_primary_head` are removed and
+  `InsertState::cursor_start` is crate-private.
+  `replace_backspace_join_line` takes a third argument, the blanks to put
+  back; `ReplaceRestoreAction` is no longer `Copy` and its `JoinLine`
+  variant gains `blanks`. `InsertContext` gains `smarttab` (with
+  `with_smarttab`) and `InsertExitParams` gains `did_ai`, so code that
+  builds either sets them. `OptionId` gains `SmartTab`, so an exhaustive
+  match on it needs an arm.
+
+### Behaviour Changes
+
+- `.`, a count at Esc, `<C-a>`, `<C-@>` and `<C-r>.` type the keys of
+  the Insert session again, as Vim replays its redo buffer (`getchar.c`
+  `start_redo()`, `edit.c` `ins_esc()`). The repeat was rebuilt from the
+  net text, so Backspace, `<C-w>` and autoindented line breaks now repeat
+  as typed, and `.` repeats an auto-paired closer, a completion or a
+  snippet the host typed.
+- With `inoremap jk <Esc>` a host that types Insert keys types `j` at
+  once. When `k` follows, the `j` is taken back inside the Insert's undo
+  step and the mapping runs, leaving no trace in `.`, `u`, registers or
+  marks. `KeyClaim::Prefix` is now given only when a longer mapping can
+  follow. `set_engine_held_prefixes(true)` keeps the engine holding the
+  prefix instead.
+- A macro records a mapping's whole left-hand side (`qqAjkq` stored
+  `Ak`), and after a key is flushed from a partial match the keys after
+  it are looked up again, as Vim's `handle_mapping()`.
+- A caret the host moves (`apply_host_cursor`) acts as the engine's own
+  move in every mode: Normal keeps the cursor on a character and cancels
+  a pending operator, Visual and Select extend from the anchor, and in
+  Insert and Replace it acts as an arrow key, so `.` repeats only what is
+  typed after it.
+- Each cursor keeps its own Insert state (the insert start, the
+  autoindent flag and the Replace stack). With a cursor on "abc" and one
+  on "xyz", `Rq<BS>` leaves both lines as they were, where it left "qyz".
+- `'smarttab'` is supported and on by default, as in Neovim:
+  `:set nosmarttab` makes a Backspace in the indent delete one character.
+- Esc takes an autoindent away when nothing but Backspaces followed it,
+  after any line break; a second Enter clears a line holding only its
+  indent. An indent from an `IndentProvider` counts as an autoindent.
+- Enter copies the indent with tabs unless `'expandtab'`; without
+  `'autoindent'` it keeps the blanks after the cursor, and inside the
+  indent it gives the new line only the blanks before the cursor.
+- `cc`, `S` and `cip` delete the indent without `'autoindent'`; with it
+  the indent stays and Esc with nothing typed removes it.
+- In Replace mode Backspace puts back the blanks a line break took and
+  deletes the spaces an `'expandtab'` Tab added. `.` of `R` overwrites one
+  character per typed character and, with several cursors, returns to
+  Normal mode. Esc moves the primary cursor back with the others.
+- `{` and `}` fail when the count runs past the buffer edge, so an
+  operator with them does nothing.
+- `<C-t>` and `<C-d>` stay in the Insert's undo step, as Vim's
+  `ins_shift()`: text typed after them is no longer a second undo step.
+- A key is looked up in the mapping table of the state Vim reads it in
+  (Vim's `get_real_state()`), for mappings, the timeout, `:sethandler`,
+  the key claims and `would_handle_key()`:
+  - After an operator a key uses the Operator-pending mappings, with a
+    count between: with `onoremap <C-j> l`, `d<C-j>` deletes one
+    character.
+  - A key a command reads as its argument is not mapped: the key after
+    `g`, `z`, `[`, `]`, `"`, `m`, `'`, `` ` ``, `q`, `@` and `<C-w>`, the
+    object after an operator's `i` or `a`, the register after Insert or
+    command-line `<C-r>` (also `<C-r><C-r>` and `<C-r><C-o>`), and the
+    keys of Insert `<C-v>`, `<C-k>`, `<C-g>` and `<C-x>`.
+  - `:xmap` runs in Visual mode, `:smap` in Select mode and `:vmap` in
+    both; they never ran.
+  - A `0` inside a count is never mapped, in Visual as in Normal.
+  - `<C-r>=` uses the command-line mappings for its expression.
+  - After a mapping timeout only the first waiting key runs unmapped and
+    the rest are looked up again.
+  - The key hints after a prefix list the mappings of the table the
+    prefix was looked up in.
+- A stopping `q` that broke a pending mapping prefix stays out of the
+  register.
+- A text block in a register replays as an edit through the engine, in
+  Normal mode too, as one undo step that `.` repeats. A malformed edit
+  entry replays each byte as a key, as Vim's `put_in_typebuf()`.
+- A shadow replay asks the host's providers nothing about text it
+  changed, stops at the first key the host would type and leaves the rest
+  to the host. When it stops in Insert mode, the undo groups match the
+  engine's undo tree: `nnoremap Q jAx<Esc>`, `Q`, `u` undoes the change.
+- The engine compares the texts after an edit of its own, so a host undo
+  right after it is seen.
+- The copies of the whole text made on each Insert key, the cursor-column
+  correction, the drift check and `HostSession` undo are gone.
+
+### New
+
+- `ExternalEditKind::Typed` and `reconcile_typed_edit` (on `VimEngine`,
+  `VimSession` and `HostSession` as `reconcile_typed_edit_host`): the host
+  reports an edit it typed with the key that caused it. Marks, the change
+  list, curswant, the undo group, `.` and a macro being recorded follow
+  it as for engine typing. `reconcile_selected_edit` does the same for a
+  key typed over a selection.
+- `apply_host_cursor` (on `VimEngine` and `VimSession`, and
+  `apply_host_cursor_host`) with `HostCursorCause` (`Key`, `Mouse`,
+  `Other`): follow a caret the host moved.
+- `InsertStroke` and `InsertRecord`: what each Insert key did, the record
+  `.` replays. `VimState::last_insert_strokes()` and
+  `dot_insert_strokes()` read it.
+- Host typing for replays. With `HostCapability::HostTyping` (it implies
+  `NativeInsert` and is not in `HostCapabilitySet::FULL`), a replayed key
+  whose live route is the host's ends with a `HostTypeRequest`
+  (`Response::host_type_request()`). `VimSession` hands it to the new
+  `VimHost::type_key`; a host that drives the engine directly answers it
+  with `VimEngine::complete_host_typing`. `HostTypeOutcome::Typed(edit)`
+  reconciles the edit, `Unsupported` (the default of `type_key`) lets the
+  engine type the key, and `Rejected` stops the replay with "Replay
+  stopped: the host did not type {key}". Replace mode, several cursors,
+  Visual-block insert and paste stay typed by the engine.
+  `VimEngine::host_typing()` and `set_host_typing()` read and set it.
+- Host rules for keys the engine still types in a replay:
+  `IndentProvider::split_line` (the text Enter inserts) and
+  `indent_for_line_above` (the indent of the line `O` opens), both `None`
+  by default, and `HomeProvider` for a smart Home, set with
+  `Providers::with_home`. `RuleText` carries the text a rule reads.
+- `note_host_prefix`, `resolve_host_prefix`, `commit_host_prefix`,
+  `has_host_prefix`, `engine_held_prefixes()` and
+  `set_engine_held_prefixes()`, on `VimEngine`, for mapping prefixes the
+  host types at once.
+- `VimEngine::handler_for_key(key)`: the `:sethandler` handler `process`
+  applies to a key now, or `None`, for a host that routes keys before it
+  calls `process`.
+- `whole_text_copies()`, on `VimEngine` and `VimSession`: how many copies
+  of the whole text the engine has made.
+- `ProcessResult::replayed`: the keys of the call were replayed from a
+  register or `.`.
+- `VimOptions::smarttab()` and `set_smarttab()`, `OptionId::SmartTab`,
+  `ReplacedChar::BlankAfterLineBreak`, `InsertState::did_ai()` and
+  `set_did_ai()`.
+
+### Bug Fixes
+
+- `RUSTDOCFLAGS="-D warnings" cargo doc` passes: two redundant link
+  targets in the `effects::middleware` docs are gone.
+
+### Tests
+
+- Property tests of host typing against engine typing, host-typed Insert
+  sessions, carets and mapping prefixes, the Insert record's replay with
+  Vim's repeat cases, per-cursor Insert and Replace repeats, replays the
+  host types (`tests/host_typing.rs`), mapping lookups by state
+  (`tests/mapping_lookup_state.rs`), macros of host-typed keys
+  (`tests/macro_host_keys.rs`) and the whole-text copies against a
+  counting allocator (`tests/text_copies.rs`). 6,353 fidelity cases pass.
+  25 known failures now pass: the three auto-pair dot-repeat cases,
+  21 multi-cursor change cases and `norm_change_word`. 53 known failures
+  remain, all as recorded.
+
 ## v0.11.0-rc.1
 
 A release candidate. v0.11.0 adds more before it ships; this section
