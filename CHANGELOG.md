@@ -1,5 +1,123 @@
 # Changelog
 
+## v0.11.0-rc.3
+
+The third release candidate. This section lists what has landed since
+v0.11.0-rc.2: replays that give what typing the keys live gives with a
+host that closes pairs, `<C-@>` claimed in Insert, Select mode typing a
+key once, and Insert `<C-o>` returning to Insert as Vim's does. The
+public API only gains two methods; the breaking changes are in
+behaviour.
+
+### Breaking Changes
+
+- With `HostCapability::HostTyping`, `.` and each round of a count ask
+  the host again for every key it typed, as a macro does. In rc.2 they
+  made the host's recorded edit again without asking. Typing a key again
+  does not always make the same edit (Enter's indent depends on the line),
+  so a host that types replays now gets a `HostTypeRequest` for each such
+  key in `.` and in every round of a count. A key is recorded as the key
+  only when the host's edit is what typing it makes: a character alone,
+  after blanks that dedent, or before the closer the engine's auto-pairs
+  add; `<BS>` deleting back from the caret; `<Tab>` as blanks. Any other
+  edit, such as a completion the host accepts on `<Tab>`, `<CR>` or a
+  commit character, still replays as that edit, as in rc.2.
+- `Parser::restore_previous_command()` restores the command saved at
+  `<C-o>` only when no command was set since `save_previous_command()`.
+  It always restored it, which dropped a change made from `<C-o>` from
+  `.`.
+- `HandlerMap::get` folds Shift for a Ctrl key that is not an ASCII
+  letter: a handler set for `<C-@>` also covers Ctrl+Shift+@, unless the
+  shifted key has a handler of its own. ASCII letters are not folded
+  (`<C-S-p>` stays its own key). The key claims, `would_handle_key()`,
+  the key interest set and `handler_for_key()` follow it.
+- A host that calls `VimEngine::process` directly: a printable key in
+  Select mode now changes the selection and goes back into the
+  typeahead, typed only when the host drains it with `drain_next_key`,
+  as for mappings, `.`, counts and macros. One `process` call used to
+  delete the selection and type the key. `VimSession` drains, so a host
+  that uses it sees no change.
+
+### Behaviour Changes
+
+- A counted insert types each round where the caret is, inside a pair
+  the host closed, as Vim retypes its redo buffer (`edit.c` `ins_esc()`,
+  `getchar.c` `start_redo_ins()`): `2A(x<Esc>` with a host that closes
+  pairs gives `a(x(x))`, where it gave `a(x)(x)`.
+- A typed key that only moved the host's caret (stepping over a closer)
+  is recorded as that step, so a count, `.` and `<C-a>` repeat it and
+  `".` holds the closer. A host-typed key is recorded as the key when the
+  engine's own typing, auto-pairs included, makes the same edit.
+- A replay the host rejects stops at that key: a counted replay no longer
+  starts its next round.
+- `<C-@>` is a Vim Insert key under native Insert and is now claimed,
+  with Shift as for `<C-^>`. `:sethandler <C-@> i:host` still gives it to
+  the host. Ctrl+Space is `<C-@>` only when the host sends it as `<C-@>`:
+  `Char(' ')` with Ctrl is a key of its own, which the host keeps.
+- Select mode, as `normal.c` `normal_cmd()`: a typed key fakes a `c` on
+  the selection and goes back at the front of the typeahead, remappable,
+  so Insert mode types it once (`ve<C-g>x` on `foo bar` gave `xx bar`).
+  Insert mappings apply to it, a macro records it once and a host that
+  types replays is asked for it. The operator Select mode runs (`c` for a
+  typed key, `x` for `<BS>`) is recorded for `.`. `<CR>`, `<S-CR>`,
+  `<C-j>` and `<C-m>` replace the selection with a line break, where they
+  stayed in Select mode.
+- A block insert after a line break, as `ops.c`: `op_insert()` copies
+  nothing once the cursor left the block's first line, and `op_change()`
+  copies what that line grew by, from the block column. Neither moves the
+  cursor. `<C-v>jc<CR><Esc>` on `ab` and `cd` gives `""`, `b`, `d` (it
+  gave four lines).
+- An edit by another plugin inside an Insert moves the Insert's caret to
+  the host's caret, so the record `.` types goes on: after `axy`, an edit
+  at the caret, `w<Esc>`, `.` types `xyw` (it typed `w`).
+- Insert `<C-o>`, as `normal.c` `normal_cmd()` and `edit.c` `edit()`:
+  - An Ex command line returns to Insert as soon as it ran, also for a
+    write the host answers later and for a mapping ending in `<CR>`. It
+    stayed in Normal mode until the next Normal command.
+  - A cancelled command line or search (`<Esc>`, `<C-c>`, `<BS>` on an
+    empty line) returns to Insert.
+  - `:normal` from `<C-o>` runs its keys in Normal mode and restarts the
+    Insert once they ran (`ex_docmd.c` `save_current_state()`).
+  - `<Esc>` or `<C-c>` ending a `<C-o>` command keeps the Insert as the
+    change `.` repeats: `ifoo<C-o><Esc>j0.` types `foo`.
+  - A change made from `<C-o>` stays the change `.` repeats:
+    `ifoo<C-o>x<Esc>j0.` deletes a character (it typed `foo`).
+  - Past the end of a line, not in its first column, `<C-o>` puts the
+    cursor on the last character with curswant past it (`ins_esc()`), so
+    `ifoo<C-o>x` deletes the last `o`. When the Insert restarts, the
+    cursor goes back past the end only on the last character of the line
+    `<C-o>` left from past its end, or when curswant is beyond it
+    (`<C-o>$`).
+
+### New
+
+- `InsertState::ctrl_o_eol_line()` and `set_ctrl_o_eol_line()`: the line
+  `<C-o>` left from past its end, if it did.
+
+### Bug Fixes
+
+- With a host that types, an abbreviation the engine expands, a
+  `'textwidth'` break it makes and an edit a replayed Insert stroke makes
+  reach the engine's copy of the text once. They were applied twice, so
+  the next key found drift, logged a warning and recorded an undo step
+  that changed nothing.
+
+### Known Differences from Vim
+
+- `<Esc>` typed as the `<C-o>` command itself leaves Insert, as before.
+  Vim 9.1's `nv_esc()` (`normal.c`) restarts the Insert after it; only
+  `<C-c>` leaves.
+
+### Tests
+
+- New suites cover replays with a host that closes pairs (a property test
+  that a count, a macro and its `.` give what live typing gives), Select
+  mode typing with the engine and with a host typing, `<C-@>` claims, a
+  line break in a block insert, `<C-o>` with Ex commands, `:normal`,
+  cancelled command lines and the cursor at the end of a line, and 14 Vim
+  gate cases for Select mode. 6,353 fidelity cases pass; 53 known
+  failures remain, all as recorded.
+
 ## v0.11.0-rc.2
 
 The second release candidate. This section lists what has landed since
