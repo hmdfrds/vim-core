@@ -12,7 +12,7 @@ use crate::commands::insert::wrap;
 use crate::grammar::{Command, GrammarResult, InputState, InsertKind, Parser};
 use crate::keymap::{
     is_ctrl_backslash, is_escape_class, is_vim_insert_key, Handler, Key, KeyClaim, KeyClass,
-    KeyEvent, KeyHold, MappingMode,
+    KeyEvent, KeyHold,
 };
 use crate::mode::{command_line_step, CommandLineAction, CommandLineStep};
 use crate::primitives::{AbbrevMode, Mode};
@@ -122,12 +122,10 @@ impl VimEngine {
 
     fn claim(&self, key: KeyEvent, doc: Option<(&str, usize)>) -> KeyClaim {
         let mode = self.state.mode();
-        if let Some(mm) = MappingMode::from_mode(mode) {
-            match self.handler_map.explicit(key, mm) {
-                Some(Handler::Host) => return KeyClaim::Host,
-                Some(Handler::Vim) => return KeyClaim::Engine,
-                None => {}
-            }
+        match self.next_key_handler(key) {
+            Some(Handler::Host) => return KeyClaim::Host,
+            Some(Handler::Vim) => return KeyClaim::Engine,
+            None => {}
         }
         if matches!(key.key(), Key::PasteStart | Key::PasteEnd) {
             return KeyClaim::Engine;
@@ -679,8 +677,10 @@ mod tests {
         let _ = engine.source_config_str("sethandler <Tab> i:vim\nsethandler <C-w> i:host\n");
         assert_eq!(engine.claim_key(KeyEvent::tab()), KeyClaim::Engine);
         assert_eq!(engine.claim_key(KeyEvent::ctrl('w')), KeyClaim::Host);
+        // edit.c ins_reg(): the register name is read without mapping, so
+        // without :sethandler too.
         feed(&mut engine, "<C-r>");
-        assert_eq!(engine.claim_key(KeyEvent::ctrl('w')), KeyClaim::Host);
+        assert_eq!(engine.claim_key(KeyEvent::ctrl('w')), KeyClaim::Engine);
     }
 
     // ── 'langremap' ─────────────────────────────────────────────────────

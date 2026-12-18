@@ -7,10 +7,10 @@
 //!
 //! # Built-in middleware
 //!
-//! - [`LoggingMiddleware`] — captures `Debug` representations for diagnostics
-//! - [`DeduplicateMiddleware`] — wraps [`Effects::optimize_vec`] as middleware
-//! - [`ComposeMiddleware`] — fuses adjacent compatible effects via [`compose_effects`](crate::effects::compose::compose_effects)
-//! - [`SimplifyMiddleware`] — removes non-adjacent redundancies via [`simplify_effects`](crate::effects::compose::simplify_effects)
+//! - [`LoggingMiddleware`]: captures `Debug` representations for diagnostics
+//! - [`DeduplicateMiddleware`]: wraps [`Effects::optimize_vec`] as middleware
+//! - [`ComposeMiddleware`]: fuses adjacent compatible effects via [`compose_effects`]
+//! - [`SimplifyMiddleware`]: removes non-adjacent redundancies via [`simplify_effects`]
 //!
 //! # Example
 //!

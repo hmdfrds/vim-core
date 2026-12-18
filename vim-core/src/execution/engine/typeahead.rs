@@ -580,7 +580,7 @@ impl TypeaheadBuffer {
         keymap: &Keymap,
         mode: Mode,
     ) -> bool {
-        let Some(mm) = MappingMode::from_mode(mode) else {
+        let Some(mm) = MappingMode::lookup_for(mode) else {
             return false;
         };
         if self.host_typed != self.pending.len() || self.pending.is_full() {
@@ -698,7 +698,7 @@ impl TypeaheadBuffer {
         mode: Mode,
     ) -> ResolveResult {
         // Step 1: Modes without user mappings bypass expansion entirely.
-        let Some(mm) = MappingMode::from_mode(mode) else {
+        let Some(mm) = MappingMode::lookup_for(mode) else {
             self.resolved_tags = tags;
             return ResolveResult::Dispatch(key, flags);
         };
@@ -772,8 +772,8 @@ impl TypeaheadBuffer {
     /// Force-resolve any pending prefix (called on mapping timeout).
     ///
     /// If there's an exact match at the current pending prefix, expand it.
-    /// Otherwise, flush all buffered keys as NOREMAP literals into the buffer
-    /// front and return the first one for dispatch.
+    /// Otherwise, return the first buffered key for dispatch as a literal
+    /// and put the rest back at the buffer front to be looked up again.
     ///
     /// Returns `None` if the pending buffer is empty (no timeout to resolve).
     pub(in crate::execution::engine) fn force_resolve(
@@ -785,7 +785,7 @@ impl TypeaheadBuffer {
             return None;
         }
 
-        let Some(mm) = MappingMode::from_mode(mode) else {
+        let Some(mm) = MappingMode::lookup_for(mode) else {
             // Shouldn't happen — pending should be empty in non-mapped modes.
             // Flush defensively.
             return Some(self.force_flush_all_pending());
@@ -1042,14 +1042,9 @@ impl TypeaheadBuffer {
 
     /// Flush all pending keys for force_resolve: first dispatched, rest queued.
     ///
-    /// Used by `force_resolve()` when no exact match exists. Unlike
-    /// `flush_pending_as_literals` (which uses REMAPPABLE for remaining
-    /// keys), force-flushed keys ALL use NOREMAP. Rationale: timeout
-    /// expiry means the user stopped typing, so the accumulated keys
-    /// represent a single "abandoned gesture" — re-entering mapping
-    /// resolution would be surprising. In practice this rarely matters
-    /// since `force_resolve` is typically called with a single pending
-    /// key (the prefix that timed out).
+    /// Vim getchar.c `handle_mapping()` ignores a partial match once the
+    /// wait timed out and takes only the first key unmapped; the rest is
+    /// looked up again, as in `flush_pending_as_literals`.
     fn force_flush_all_pending(&mut self) -> ResolveResult {
         debug_assert!(!self.pending.is_empty());
         self.drop_host_typed();
@@ -1059,14 +1054,13 @@ impl TypeaheadBuffer {
             return ResolveResult::Consumed;
         };
 
-        // Remaining keys go to buffer front as NOREMAP.
         let tags = self.take_literal_tags();
         if self.pending.len() > 1 {
             let remaining: Vec<TypeaheadEntry> = self
                 .pending
                 .iter()
                 .skip(1)
-                .map(|k| TypeaheadEntry::tagged(*k, TypeaheadFlags::NOREMAP, tags.clone()))
+                .map(|k| TypeaheadEntry::tagged(*k, TypeaheadFlags::REMAPPABLE, tags.clone()))
                 .collect();
             self.inject_front(remaining);
         }
@@ -2262,17 +2256,17 @@ mod tests {
         assert_pending(&r2);
         assert_eq!(buf.pending_len(), 2);
 
-        // Force resolve → no exact match for 'jk' → flush both as NOREMAP.
+        // Force resolve: no exact match for 'jk', 'j' goes as a literal.
         let r3 = buf.force_resolve(&km, Mode::Normal);
         let r3 = r3.expect("force_resolve should return Some");
         assert_dispatch(&r3, KeyEvent::char('j'), TypeaheadFlags::NOREMAP);
         assert!(!buf.has_pending());
 
-        // 'k' should be in buffer as NOREMAP.
+        // 'k' is looked up again (getchar.c handle_mapping()).
         assert_eq!(buf.len(), 1);
         let k_entry = buf.pop_front().unwrap();
         assert_eq!(k_entry.key, KeyEvent::char('k'));
-        assert_eq!(k_entry.flags, TypeaheadFlags::NOREMAP);
+        assert_eq!(k_entry.flags, TypeaheadFlags::REMAPPABLE);
     }
 
     // ─── resolve_key: jj mapping (same-key multi-key mapping) ───────────

@@ -2500,9 +2500,13 @@ fn parse_sethandler_modes(mode_chars: &str) -> Result<SmallVec<[MappingMode; 4]>
                     }
                 }
                 'x' => {
-                    // 'x' is Visual-only (same MappingMode in our system)
-                    if !modes.contains(&MappingMode::Visual) {
-                        modes.push(MappingMode::Visual);
+                    if !modes.contains(&MappingMode::VisualOnly) {
+                        modes.push(MappingMode::VisualOnly);
+                    }
+                }
+                's' => {
+                    if !modes.contains(&MappingMode::SelectOnly) {
+                        modes.push(MappingMode::SelectOnly);
                     }
                 }
                 'o' => {
@@ -2518,7 +2522,7 @@ fn parse_sethandler_modes(mode_chars: &str) -> Result<SmallVec<[MappingMode; 4]>
                 }
                 _ => {
                     return Err(VimError::InvalidArgument(VimString::from(format!(
-                        "Unknown mode character: '{ch}' (expected n, i, v, x, o, or a)"
+                        "Unknown mode character: '{ch}' (expected n, i, v, x, s, o, or a)"
                     ))));
                 }
             }
@@ -2750,18 +2754,20 @@ mod tests {
     }
 
     #[test]
-    fn parse_modes_visual_x_maps_to_visual() {
+    fn parse_modes_x_and_s_are_visual_only_and_select_only() {
         let modes = parse_sethandler_modes("x").unwrap();
-        assert_eq!(modes.len(), 1);
-        assert_eq!(modes[0], MappingMode::Visual);
+        assert_eq!(modes.as_slice(), [MappingMode::VisualOnly]);
+        let modes = parse_sethandler_modes("s").unwrap();
+        assert_eq!(modes.as_slice(), [MappingMode::SelectOnly]);
     }
 
     #[test]
-    fn parse_modes_deduplicates_v_and_x() {
-        let modes = parse_sethandler_modes("v-x").unwrap();
-        // v and x both map to Visual, so should only appear once
-        assert_eq!(modes.len(), 1);
-        assert_eq!(modes[0], MappingMode::Visual);
+    fn parse_modes_deduplicates() {
+        let modes = parse_sethandler_modes("v-x-x").unwrap();
+        assert_eq!(
+            modes.as_slice(),
+            [MappingMode::Visual, MappingMode::VisualOnly]
+        );
     }
 
     #[test]

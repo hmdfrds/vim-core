@@ -104,6 +104,7 @@ impl super::VimEngine {
     /// register (preserving recorded content), recording state is cleaned up,
     /// and effects are emitted to the response so the host can update UI.
     pub(super) fn record_key(&mut self, key: KeyEvent, response: &mut super::Response) {
+        self.recording.pending_tail = None;
         if let Some((_reg, ref mut buf)) = self.recording.buffer {
             if !record_key(buf, key) {
                 // Safety cap reached — flush to register (preserving content),
@@ -124,8 +125,31 @@ impl super::VimEngine {
         }
     }
 
+    /// [`record_key`](Self::record_key) for a typed key that has not run
+    /// yet: it waits in a mapping prefix or in typeahead.
+    pub(super) fn record_pending_key(&mut self, key: KeyEvent, response: &mut super::Response) {
+        let len = self.recording.buffer.as_ref().map(|(_, buf)| buf.len());
+        self.record_key(key, response);
+        if self.recording.buffer.is_some() {
+            self.recording.pending_tail = len;
+        }
+    }
+
     /// Flush the recording buffer to the target register.
     pub(super) fn flush_recording(&mut self, response: &mut super::Response) {
+        // Vim getchar.c `get_recorded()` drops the keys recorded last, the
+        // ones that stopped the recording: a typed key that stops it is
+        // never recorded here, but one that waited in a prefix was.
+        let tail = self.recording.pending_tail.take();
+        let typed = self
+            .typeahead
+            .key_flags
+            .contains(super::typeahead::TypeaheadFlags::TYPED);
+        if let (Some(len), false, Some((_, buf))) = (tail, typed, self.recording.buffer.as_mut()) {
+            if buf.is_char_boundary(len) {
+                buf.truncate(len);
+            }
+        }
         if let Some(eff) = flush_recording(&mut self.recording.buffer) {
             self.apply_effect(&eff);
             response.effects.push(eff);

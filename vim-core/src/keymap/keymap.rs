@@ -216,6 +216,27 @@ impl MappingMode {
         }
     }
 
+    /// The mapping table a key typed in `mode` is looked up in: as
+    /// [`from_mode`](Self::from_mode), but [`VisualOnly`](Self::VisualOnly)
+    /// in Visual and [`SelectOnly`](Self::SelectOnly) in Select mode, which
+    /// [`Keymap::lookup`] reads together with the `:vmap` table.
+    #[must_use]
+    pub(crate) const fn lookup_for(mode: Mode) -> Option<Self> {
+        match mode {
+            Mode::Visual(_) => Some(Self::VisualOnly),
+            Mode::Select(_) => Some(Self::SelectOnly),
+            _ => Self::from_mode(mode),
+        }
+    }
+
+    /// The `:vmap` table, for the `:xmap` and `:smap` modes it covers too.
+    pub(crate) const fn shared_visual(self) -> Option<Self> {
+        match self {
+            Self::VisualOnly | Self::SelectOnly => Some(Self::Visual),
+            _ => None,
+        }
+    }
+
     /// Return all `MappingMode`s that should be consulted for a given [`Mode`].
     ///
     /// For Visual modes, this returns both `Visual` (`:vmap`) and `VisualOnly`
@@ -622,6 +643,10 @@ impl Keymap {
     /// entry is returned.
     ///
     /// Used by the which-key infobox to show available next keys after a prefix.
+    ///
+    /// For [`VisualOnly`](MappingMode::VisualOnly) and
+    /// [`SelectOnly`](MappingMode::SelectOnly) the `:vmap` mappings of each
+    /// layer count too, as in [`lookup`](Self::lookup).
     #[must_use]
     pub fn list_continuations(
         &self,
@@ -633,16 +658,26 @@ impl Keymap {
         let mut results = Vec::new();
         let depth = prefix.len();
 
-        // Collect tries in priority order: buffer-local > filetype > global.
-        let buf_trie = self.buf_table(mm);
-        let ft_trie = self
+        // Collect tries in priority order: buffer-local > filetype > global,
+        // in each layer the mode's own table before the `:vmap` one.
+        let ft_maps = self
             .active_filetype
             .as_deref()
-            .and_then(|ft| self.filetype_maps.get(ft))
-            .map(|ft_maps| &ft_maps[mm]);
-        let global_trie = self.user_table(mm);
+            .and_then(|ft| self.filetype_maps.get(ft));
+        let shared = mm.shared_visual();
+        let tries = [self.buf_table(mm), shared.and_then(|v| self.buf_table(v))]
+            .into_iter()
+            .chain([
+                ft_maps.map(|maps| &maps[mm]),
+                shared.and_then(|v| ft_maps.map(|maps| &maps[v])),
+            ])
+            .chain([
+                Some(self.user_table(mm)),
+                shared.map(|v| self.user_table(v)),
+            ])
+            .flatten();
 
-        for trie in buf_trie.into_iter().chain(ft_trie).chain(Some(global_trie)) {
+        for trie in tries {
             for (lhs, entry) in trie.entries() {
                 if lhs.len() == depth + 1 && lhs.get(..depth) == Some(prefix) {
                     if let Some(&continuation_key) = lhs.get(depth) {
@@ -659,17 +694,32 @@ impl Keymap {
 
     /// Multi-key prefix lookup for the MappingExpander.
     /// Merges buffer-local, filetype-specific, and global results.
+    ///
+    /// For [`VisualOnly`](MappingMode::VisualOnly) and
+    /// [`SelectOnly`](MappingMode::SelectOnly) the `:vmap` mappings count
+    /// too, as Vim's `:vmap` is both the `:xmap` and the `:smap` mode (map.c).
     #[must_use]
     pub fn lookup(&self, mm: MappingMode, prefix: &[KeyEvent]) -> TrieLookup<'_> {
-        let buf_result = self
-            .buf_table(mm)
-            .map_or(TrieLookup::NoMatch, |t| t.lookup(prefix));
-        let ft_result = self
+        let shared = mm.shared_visual();
+        let buf_result = layer_lookup(
+            self.buf_table(mm),
+            shared.and_then(|v| self.buf_table(v)),
+            prefix,
+        );
+        let ft_maps = self
             .active_filetype
             .as_deref()
-            .and_then(|ft| self.filetype_maps.get(ft))
-            .map_or(TrieLookup::NoMatch, |ft_maps| ft_maps[mm].lookup(prefix));
-        let global_result = self.user_table(mm).lookup(prefix);
+            .and_then(|ft| self.filetype_maps.get(ft));
+        let ft_result = layer_lookup(
+            ft_maps.map(|maps| &maps[mm]),
+            shared.and_then(|v| ft_maps.map(|maps| &maps[v])),
+            prefix,
+        );
+        let global_result = layer_lookup(
+            Some(self.user_table(mm)),
+            shared.map(|v| self.user_table(v)),
+            prefix,
+        );
         // Merge: buf > filetype > global
         let buf_ft = merge_lookups(buf_result, ft_result);
         merge_lookups(buf_ft, global_result)
@@ -1450,6 +1500,39 @@ const fn merge_lookups<'a>(buf: TrieLookup<'a>, global: TrieLookup<'a>) -> TrieL
 
         // Buffer layer has nothing for this prefix — delegate entirely to global.
         (TrieLookup::NoMatch, g) => g,
+    }
+}
+
+/// One layer's lookup in `own`, merged with the `:vmap` table `shared`.
+fn layer_lookup<'a>(
+    own: Option<&'a MappingTrie>,
+    shared: Option<&'a MappingTrie>,
+    prefix: &[KeyEvent],
+) -> TrieLookup<'a> {
+    let own = own.map_or(TrieLookup::NoMatch, |t| t.lookup(prefix));
+    match shared {
+        Some(t) => merge_disjoint(own, t.lookup(prefix)),
+        None => own,
+    }
+}
+
+/// Two lookups in tables that never hold the same left-hand side, the
+/// `:vmap` table and the `:xmap` or `:smap` one.
+const fn merge_disjoint<'a>(a: TrieLookup<'a>, b: TrieLookup<'a>) -> TrieLookup<'a> {
+    match (a, b) {
+        (TrieLookup::NoMatch, other) | (other, TrieLookup::NoMatch) => other,
+        (TrieLookup::ExactOnly(e), TrieLookup::ExactOnly(_)) => TrieLookup::ExactOnly(e),
+        (TrieLookup::ExactOnly(e), TrieLookup::Prefix { .. })
+        | (TrieLookup::Prefix { .. }, TrieLookup::ExactOnly(e)) => {
+            TrieLookup::Prefix { exact: Some(e) }
+        }
+        (TrieLookup::Prefix { exact: Some(e) }, TrieLookup::Prefix { .. })
+        | (TrieLookup::Prefix { exact: None }, TrieLookup::Prefix { exact: Some(e) }) => {
+            TrieLookup::Prefix { exact: Some(e) }
+        }
+        (TrieLookup::Prefix { exact: None }, TrieLookup::Prefix { exact: None }) => {
+            TrieLookup::Prefix { exact: None }
+        }
     }
 }
 

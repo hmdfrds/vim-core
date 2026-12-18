@@ -101,6 +101,10 @@ pub struct CommandLineState {
     prompt: CommandLinePrompt,
     /// Whether we are awaiting a register name character (Ctrl-R sub-state).
     awaiting_register: bool,
+    /// The register name follows `<C-r><C-r>` or `<C-r><C-o>`: it is the
+    /// next key, whatever it is.
+    #[cfg_attr(feature = "serde", serde(default))]
+    register_literally: bool,
     /// Active tab-completion state (None = not completing).
     completion: Option<CompletionState>,
     /// Direction for a pending host-side completion request.
@@ -131,6 +135,7 @@ impl CommandLineState {
         self.tags = Tags::new();
         self.prompt = prompt;
         self.awaiting_register = false;
+        self.register_literally = false;
     }
 
     /// The tags of the line.
@@ -208,6 +213,18 @@ impl CommandLineState {
         self.awaiting_register = awaiting;
     }
 
+    /// Take the mark that the register name follows `<C-r><C-r>` or
+    /// `<C-r><C-o>`.
+    pub(crate) const fn take_register_literally(&mut self) -> bool {
+        std::mem::replace(&mut self.register_literally, false)
+    }
+
+    /// Wait for the register name of `<C-r><C-r>` or `<C-r><C-o>`.
+    pub(crate) const fn await_register_literally(&mut self) {
+        self.awaiting_register = true;
+        self.register_literally = true;
+    }
+
     /// Store the direction and replace range for a pending host-side completion.
     ///
     /// Called when `handle_tab_completion()` emits `RequestCmdlineCompletion`.
@@ -241,6 +258,7 @@ impl CommandLineState {
         self.history_index = None;
         self.saved_input.clear();
         self.awaiting_register = false;
+        self.register_literally = false;
         self.completion = None;
         self.pending_completion_direction = None;
         self.pending_completion_replace_range = None;

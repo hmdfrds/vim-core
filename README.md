@@ -77,8 +77,7 @@ println!("{} errors", sourced.outcome.errors);
 
 The config runs the way Vim sources a file: every command of a `|` line,
 continuation lines, `:if` blocks, `:let`, nested `:source` and Vim's error
-flow, with each error placed by file and line. `source_config_text` still
-works but is deprecated, and goes in v0.11.0.
+flow, with each error placed by file and line.
 
 `TrustAll` runs every command. A host that loads configs it does not fully
 trust implements `ConfigHost::judge` instead. It sees each command once,

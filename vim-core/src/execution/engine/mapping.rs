@@ -84,29 +84,37 @@ impl VimEngine {
     /// Whether the given key could start a mapping in the current mode.
     ///
     /// Returns `true` if the keymap has any mapping (exact or prefix) whose
-    /// LHS begins with `key` in the current mode. Used by the shell's
+    /// LHS begins with `key` in the mode the key is looked up in: after an
+    /// operator the Operator-pending mappings, and none for a key a command
+    /// reads as its argument (after `f`, `g`, `"` and the like). Used by the shell's
     /// passthrough system: mappings take priority over passthrough, so if
     /// a key could trigger a mapping, it must not be passed through to Godot.
     #[must_use]
     pub fn could_start_mapping(&self, key: KeyEvent) -> bool {
-        let mode = self.state.mode();
-        MappingMode::from_mode(mode)
+        self.next_key_mapping_mode(key)
             .is_some_and(|mm| !matches!(self.keymap.lookup(mm, &[key]), TrieLookup::NoMatch))
     }
 
     /// Force-resolve any pending mapping prefix (called when timeoutlen expires).
     ///
-    /// If the current prefix has an exact match, expands it. Otherwise, flushes
-    /// the buffered keys as NOREMAP literals into the typeahead buffer.
+    /// If the current prefix has an exact match, expands it. Otherwise the
+    /// first buffered key runs unmapped and the rest are looked up again, as
+    /// Vim's getchar.c `handle_mapping()` does after a timeout.
     ///
     /// The resolved first key is injected into the typeahead buffer (not returned
     /// to the caller) so the shell can drain all resolved keys uniformly via
-    /// [`Self::drain_next_key()`]. The NOREMAP flag on flushed keys prevents them from
-    /// being recaptured by the same mapping prefix that caused the timeout.
+    /// [`Self::drain_next_key()`]. The first key is NOREMAP, so the prefix
+    /// that timed out does not capture it again.
     pub fn resolve_timeout(&mut self) {
         use crate::execution::engine::typeahead::{ResolveResult, TypeaheadEntry};
         self.settle_host_prefix_for_timeout();
-        let mode = self.state.mode();
+        let mode = self
+            .typeahead
+            .buffer
+            .pending_keys()
+            .first()
+            .and_then(|&k| self.next_key_lookup(k))
+            .unwrap_or_else(|| self.state.mode());
         debug!(target: "vim::engine::mapping", "mapping lookup resolved (mode={mode:?})");
         match self.typeahead.buffer.force_resolve(&self.keymap, mode) {
             Some(ResolveResult::Dispatch(key, flags) | ResolveResult::Mapped(key, flags)) => {

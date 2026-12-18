@@ -46,12 +46,20 @@ impl VimEngine {
         doc_text: &str,
         cursor_offset: usize,
     ) -> Response {
-        use crate::keymap::{Key, Modifiers};
+        use crate::keymap::{Key, KeyEvent, Modifiers};
 
         self.state.command_line_mut().set_awaiting_register(false);
+        let literally = self.state.command_line_mut().take_register_literally();
+
+        // ex_getln.c `cmdline_paste()` caller: after `<C-r><C-o>` or
+        // `<C-r><C-r>` the register name is the next key.
+        if !literally && (key == KeyEvent::ctrl('r') || key == KeyEvent::ctrl('o')) {
+            self.state.command_line_mut().await_register_literally();
+            return self.register_noop_response();
+        }
 
         // Escape or Ctrl-C cancels the register sub-state (no insertion)
-        if key.key == Key::Escape || key == crate::keymap::KeyEvent::ctrl('c') {
+        if key.key == Key::Escape || key == KeyEvent::ctrl('c') {
             return self.register_noop_response();
         }
 

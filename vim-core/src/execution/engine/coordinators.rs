@@ -116,10 +116,22 @@ impl TypeaheadCoordinator {
 pub(super) struct RecordingState {
     /// In-progress macro recording `(register, keystrokes)`.
     pub(in crate::execution::engine) buffer: Option<(RegisterName, String)>,
+    /// The buffer's length before the last key, when that key was recorded
+    /// as it waited in a mapping prefix and has not run yet.
+    pub(in crate::execution::engine) pending_tail: Option<usize>,
 }
 
 impl RecordingState {
     pub(super) const fn new() -> Self {
-        Self { buffer: None }
+        Self {
+            buffer: None,
+            pending_tail: None,
+        }
+    }
+
+    /// Drop the recording without storing it.
+    pub(super) fn discard(&mut self) {
+        self.buffer = None;
+        self.pending_tail = None;
     }
 }

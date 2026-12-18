@@ -164,6 +164,9 @@ struct Line {
     after_ctrl_backslash: bool,
     /// The key before was `<C-r>`: this key names a register.
     awaiting_register: bool,
+    /// The keys before were `<C-r><C-r>` or `<C-r><C-o>`: this key names
+    /// a register, whatever it is.
+    register_literally: bool,
 }
 
 impl Line {
@@ -172,6 +175,7 @@ impl Line {
             state,
             after_ctrl_backslash: false,
             awaiting_register: false,
+            register_literally: false,
         }
     }
 
@@ -190,6 +194,7 @@ impl PartialEq for Line {
             && self.state.cursor() == other.state.cursor()
             && self.after_ctrl_backslash == other.after_ctrl_backslash
             && self.awaiting_register == other.awaiting_register
+            && self.register_literally == other.register_literally
     }
 }
 
@@ -383,6 +388,11 @@ impl<'e> Analysis<'e> {
     /// engine's `execute_command_line_result()` take it.
     fn line_key(&mut self, mut line: Box<Line>, key: KeyEvent, out: &mut Vec<Branch>) {
         if std::mem::take(&mut line.awaiting_register) {
+            let literally = std::mem::take(&mut line.register_literally);
+            if !literally && (key == KeyEvent::ctrl('r') || key == KeyEvent::ctrl('o')) {
+                line.awaiting_register = true;
+                line.register_literally = true;
+            }
             return out.push(Branch::new(Phase::Line(line)));
         }
         let after = std::mem::take(&mut line.after_ctrl_backslash);
