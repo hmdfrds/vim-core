@@ -151,19 +151,18 @@ impl VimEngine {
         let inserted = edit.inserted.as_str();
         let caret_after = edit.caret_after;
         let selected = self.typeahead.stroke_note.take();
+        let retype = if key.is_some_and(|k| self.host_would_type(k)) {
+            super::insert_redo::Retype::Host
+        } else {
+            super::insert_redo::Retype::Engine(self.options.auto_pairs())
+        };
         let stroke = (host_applied && record).then(|| {
             if let Some(stroke) = selected {
                 return (stroke, true);
             }
             let caret = self.state.insert_state().and_then(session_caret);
             match key {
-                Some(key) => super::insert_redo::typed_key_stroke(
-                    key,
-                    pre,
-                    caret,
-                    edit,
-                    self.options.auto_pairs(),
-                ),
+                Some(key) => super::insert_redo::typed_key_stroke(key, pre, caret, edit, retype),
                 None => super::insert_redo::edit_stroke(
                     pre,
                     caret,

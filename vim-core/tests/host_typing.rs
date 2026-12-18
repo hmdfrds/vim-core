@@ -534,8 +534,8 @@ fn an_abbreviation_trigger_is_typed_after_the_expansion() {
     assert_eq!(requested(&s), ["("]);
     feed(&mut s, "j0.");
     assert_eq!(text(&s), " the(x)\n the(x)\n");
-    // The host's `()` is recorded as the edit it made.
-    assert_eq!(requested(&s), ["(", "<Space>", "t", "e", "h", "x"]);
+    // The host is asked for the `(` again, as for every key it types.
+    assert_eq!(requested(&s), ["(", "<Space>", "t", "e", "h", "(", "x"]);
 }
 
 /// A character past `'textwidth'`: the engine breaks the line, then the
@@ -824,21 +824,41 @@ fn a_rejected_mapping_ends_in_the_mode_it_started_in() {
     assert_eq!(s.engine().mode(), Mode::Insert);
 }
 
-/// `.` repeats the host's `()` as the recorded change without asking; a
-/// macro of the same keys asks again.
+/// `.` and a macro both ask the host to type the `(` it answered with `()`
+/// again, as Vim types the redo buffer again with its own rules.
 #[test]
-fn dot_repeats_the_host_edit_and_a_macro_asks_again() {
-    let mut s = editor("x\nx\nx\n", 0);
+fn dot_and_a_macro_ask_the_host_again() {
+    let mut s = editor("x\nx\n# x\n", 0);
     feed(&mut s, "qqa");
     type_live(&mut s, "(");
     feed(&mut s, "<Esc>j0q");
-    assert_eq!(text(&s), "x()\nx\nx\n");
+    assert_eq!(text(&s), "x()\nx\n# x\n");
+    assert_eq!(
+        s.engine().state().last_insert_strokes(),
+        [InsertStroke::Key(KeyEvent::char('('))]
+    );
     feed(&mut s, ".");
-    assert_eq!(text(&s), "x()\nx()\nx\n");
-    assert!(requested(&s).is_empty());
-    feed(&mut s, "j0@q");
-    assert_eq!(text(&s), "x()\nx()\nx()\n");
+    assert_eq!(text(&s), "x()\nx()\n# x\n");
     assert_eq!(requested(&s), ["("]);
+    // In a comment the host closes nothing, and `.` follows it.
+    feed(&mut s, "j$.");
+    assert_eq!(text(&s), "x()\nx()\n# x(\n");
+    assert_eq!(requested(&s), ["(", "("]);
+    feed(&mut s, "k0@q");
+    assert_eq!(text(&s), "x()\nx()()\n# x(\n");
+    assert_eq!(requested(&s), ["(", "(", "("]);
+}
+
+/// A count asks the host for each key of each round, so a quote typed
+/// where the host closed one steps over it, as typing it again does.
+#[test]
+fn a_count_asks_the_host_for_a_closed_quote() {
+    let mut s = editor("a\n", 0);
+    feed(&mut s, "2A");
+    type_live(&mut s, "\"x");
+    feed(&mut s, "<Esc>");
+    assert_eq!(text(&s), "a\"x\"x\n");
+    assert_eq!(requested(&s), ["\"", "x"]);
 }
 
 /// An engine used without a session: the host applies the effects and

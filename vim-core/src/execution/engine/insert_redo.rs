@@ -123,15 +123,24 @@ fn caret_step(
     })
 }
 
-/// The stroke for `key` the host typed: the key, when its edit is the one
-/// the engine's own typing of it makes (with `pairs`, its auto-pairs), else
-/// the edit.
+/// How a replay types a key the host typed live.
+#[derive(Clone, Copy)]
+pub(crate) enum Retype<'a> {
+    /// The host is asked to type it again.
+    Host,
+    /// The engine types it, with these auto-pairs.
+    Engine(Option<&'a AutoPairs>),
+}
+
+/// The stroke for `key` the host typed: the key, when a replay typing it
+/// again makes this edit (the host types it, or the engine's own typing of
+/// it makes the edit), else the edit.
 pub(crate) fn typed_key_stroke(
     key: KeyEvent,
     pre: &str,
     caret: Option<usize>,
     edit: &ExternalEdit,
-    pairs: Option<&AutoPairs>,
+    retype: Retype<'_>,
 ) -> (InsertStroke, bool) {
     let offset = edit.deleted.start().get().min(pre.len());
     let old_len = edit.deleted.len().min(pre.len() - offset);
@@ -148,6 +157,11 @@ pub(crate) fn typed_key_stroke(
     let plain = key.modifiers() & !Modifiers::SHIFT == Modifiers::NONE;
     let paired = |result: Option<crate::commands::CommandResult>| {
         result.map(|r| r.effects.as_slice() == edit_effects(offset, old_len, inserted, after))
+    };
+    let pairs = match retype {
+        Retype::Host if at && plain => return (InsertStroke::Key(key), true),
+        Retype::Host => None,
+        Retype::Engine(pairs) => pairs,
     };
     let engine_like = match key.key() {
         _ if !at || !plain => false,

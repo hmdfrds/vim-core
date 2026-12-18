@@ -63,7 +63,7 @@ impl VimEngine {
 
     /// [`host_types_in_replay`](Self::host_types_in_replay) outside a
     /// shadow replay.
-    fn host_would_type(&self, key: KeyEvent) -> bool {
+    pub(super) fn host_would_type(&self, key: KeyEvent) -> bool {
         self.host_typing
             && self.native_insert
             && self.state.mode() == Mode::Insert
