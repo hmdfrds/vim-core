@@ -252,6 +252,13 @@ pub struct VimEngine {
     /// it.
     macro_anchor: Option<usize>,
 
+    /// Copies of the whole document text made so far.
+    whole_text_copies: u64,
+    /// A replayed key was processed since the session last asked.
+    replayed: bool,
+    /// The text before a host-typed edit that made an undo node of its own.
+    text_before_host_edit: Option<String>,
+
     // ── Native Insert ────────────────────────────────────────────────
     /// Whether the host handles printable chars and Enter natively in insert
     /// mode. When `false` (default), the engine processes all insert-mode
@@ -659,6 +666,9 @@ impl VimEngine {
         // A `:normal` of a tagged line was routed by the call that ran it.
         self.run_tags.norm_line = crate::primitives::Tags::new();
         let is_typed_key = drained_flags.is_none_or(|f| f.contains(TypeaheadFlags::TYPED));
+        if !is_typed_key {
+            self.replayed = true;
+        }
         self.typeahead.key_flags = drained_flags.unwrap_or_else(TypeaheadFlags::user_typed);
         self.typeahead.stroke_note = None;
         self.typeahead.skip_stroke = false;
@@ -680,10 +690,12 @@ impl VimEngine {
         // Capture document state for shadow execution BEFORE any processing.
         // Only taken on the outer (user) keystroke — fork_active is true
         // during the inner shadow/fork loop, so the guard skips this.
+        // The host's text does not change during the call: it is copied
+        // only when a shadow replay runs.
         let (shadow_text_snapshot, shadow_cursor, shadow_selection) =
             if self.shadow_enabled && !self.fork_active {
                 (
-                    Some(ctx.doc().text().to_owned()),
+                    Some(ctx.doc().text()),
                     ctx.cursor_offset_raw(),
                     ctx.selection(),
                 )
@@ -1365,7 +1377,7 @@ impl VimEngine {
     /// in-memory and merge the resulting effects into `response`.
     fn maybe_shadow_replay(
         &mut self,
-        text_snapshot: Option<String>,
+        text_snapshot: Option<&str>,
         cursor: usize,
         selection: Option<crate::primitives::SelectionRange>,
         providers: crate::document::Providers<'_>,
@@ -1420,7 +1432,9 @@ impl VimEngine {
         );
 
         let node_before_shadow = self.state.undo_tree().current();
-        let result = self.execute_shadow_replay(initial_text, cursor, selection, None, providers);
+        self.whole_text_copies += 1;
+        let result =
+            self.execute_shadow_replay(initial_text.to_owned(), cursor, selection, None, providers);
         // Shadow execution produces two separate lists:
         //   - other_effects: per-keystroke undo groups + UI/state effects
         //   - text_effects: a single coalesced diff (0 or 1 entries)

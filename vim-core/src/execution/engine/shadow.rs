@@ -292,6 +292,7 @@ impl super::VimEngine {
         };
 
         let mut shadow_doc = OwnedDocument::new(initial_text);
+        fork.engine_mut().count_text_copy();
         let original_text = shadow_doc.text().to_owned();
         let mut ctx = ShadowContext::new(cursor);
         if let Some(sel) = selection {

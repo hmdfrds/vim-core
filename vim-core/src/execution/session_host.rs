@@ -1549,6 +1549,7 @@ impl VimSession<SessionHost> {
             consumed,
             host_requests,
             deferred_actions: std::mem::take(&mut self.pending_deferred),
+            replayed: self.engine_mut().take_replayed(),
         }
     }
 

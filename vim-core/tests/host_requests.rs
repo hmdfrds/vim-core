@@ -15,6 +15,7 @@ fn type_keys(session: &mut HostSession, keys: &str) -> ProcessResult {
         consumed: true,
         host_requests: Vec::new(),
         deferred_actions: Vec::new(),
+        replayed: false,
     };
     for key in parse_keys_from_string(keys) {
         let result = session.process_key(key);

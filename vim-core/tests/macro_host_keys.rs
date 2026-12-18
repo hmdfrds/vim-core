@@ -2,7 +2,7 @@
 //! Insert mode acts on is recorded as the key, the edit of any other key as
 //! an edit made again where the replay's cursor is. Also the escapes that keep
 //! typed text from replaying as a key name, the undo step of a replayed
-//! text block, and the shadow replay with host rules.
+//! text block, the shadow replay with host rules, and what a replay costs.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -500,4 +500,32 @@ fn a_shadow_replay_reads_host_rules_on_the_host_text() {
             "shadow {on}: {seen:?}"
         );
     }
+}
+
+/// `replayed` tells a pass that ran a mapping's keys from one that ran
+/// only the key the host gave.
+#[test]
+fn a_result_says_whether_keys_were_replayed() {
+    let mut s = session("\n", 0, HostCapabilitySet::CORE);
+    config(&mut s, "inoremap <F2> ab\n");
+    assert!(!s.process_key(KeyEvent::char('i')).replayed);
+    assert!(!s.process_key(KeyEvent::char('x')).replayed);
+    assert!(
+        s.process_key(KeyEvent::new(Key::F(2), Modifiers::NONE))
+            .replayed
+    );
+    assert_eq!(text(&s), "xab\n");
+}
+
+/// A mapping of 200 keys drains with no copy of the whole text.
+#[test]
+fn a_long_mapping_drains_without_copying_the_text() {
+    let mut s = session("x\n", 0, HostCapabilitySet::CORE);
+    let rhs = "a".repeat(200);
+    config(&mut s, &format!("inoremap <F2> {rhs}\n"));
+    feed(&mut s, "i");
+    let before = s.whole_text_copies();
+    let _ = s.process_key(KeyEvent::new(Key::F(2), Modifiers::NONE));
+    assert_eq!(text(&s), format!("{rhs}x\n"));
+    assert_eq!(s.whole_text_copies() - before, 0);
 }

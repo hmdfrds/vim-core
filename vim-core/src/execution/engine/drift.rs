@@ -23,6 +23,7 @@ impl VimEngine {
         host_cursor: Offset,
     ) {
         warn!(target: "vim::engine::drift", "drift detected — reconciling (host_len={}, cursor={})", host_text.len(), host_cursor);
+        self.whole_text_copies += 1;
         let shadow_text = self
             .shadow
             .as_ref()

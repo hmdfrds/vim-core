@@ -1843,6 +1843,20 @@ impl VimEngine {
         &self.host_owned
     }
 
+    /// How many copies of the whole document text the engine has made, and
+    /// [`VimSession`](crate::execution::VimSession) for it: a host reads it
+    /// to check that replays and drains copy no text per key.
+    #[inline]
+    #[must_use]
+    pub const fn whole_text_copies(&self) -> u64 {
+        self.whole_text_copies
+    }
+
+    /// Count a copy of the whole document text.
+    pub(crate) const fn count_text_copy(&mut self) {
+        self.whole_text_copies += 1;
+    }
+
     /// Enable or disable shadow execution for macro replays.
     ///
     /// When enabled, executing a macro (`@q`) processes all pending keys
@@ -1916,6 +1930,22 @@ impl VimEngine {
     #[inline]
     pub const fn take_last_force_committed_node(&mut self) -> Option<crate::primitives::NodeId> {
         self.last_force_committed_node.take()
+    }
+
+    /// Whether undo nodes of the engine's own wait to be taken.
+    pub(crate) const fn has_internal_undo_nodes(&self) -> bool {
+        self.last_external_edit_node.is_some() || self.last_force_committed_node.is_some()
+    }
+
+    /// The text before a host-typed edit that made an undo node of its own.
+    pub(crate) const fn take_text_before_host_edit(&mut self) -> Option<String> {
+        self.text_before_host_edit.take()
+    }
+
+    /// Whether a key processed since the last call came from a replay: a
+    /// macro, a mapping's right-hand side, `.` or keys fed as not typed.
+    pub(crate) const fn take_replayed(&mut self) -> bool {
+        std::mem::replace(&mut self.replayed, false)
     }
 
     // ─── Native Insert API ────────────────────────────────────────────
@@ -2119,6 +2149,8 @@ impl VimEngine {
         self.fork_active = false;
         self.pending_host_type = None;
         self.macro_anchor = None;
+        self.replayed = false;
+        self.text_before_host_edit = None;
         self.shadow_generation = None;
         self.state.syntax_selection_mut().clear();
         self.state.set_sticky_column(None);
@@ -2673,6 +2705,9 @@ impl From<VimState> for VimEngine {
             last_external_edit_node: None,
             last_force_committed_node: None,
             macro_anchor: None,
+            whole_text_copies: 0,
+            replayed: false,
+            text_before_host_edit: None,
             native_insert: false,
             host_typing: false,
             pending_host_type: None,

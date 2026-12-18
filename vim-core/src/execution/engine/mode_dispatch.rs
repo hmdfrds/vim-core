@@ -2649,6 +2649,7 @@ impl VimEngine {
             // Handle multi-cursor commands from gb/gB/gs actions.
             // These bypass normal replication — they modify cursor state directly.
             if let Some((mc_cmd, count)) = mc_cmd_from_executor {
+                self.whole_text_copies += 1;
                 let doc_text_owned = exec_ctx.doc().text().to_owned();
                 // Capture visual selection before dropping exec_ctx: Visual gb
                 // uses the selected text as the match pattern.

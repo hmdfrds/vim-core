@@ -212,7 +212,13 @@ impl VimEngine {
                     ..edit
                 };
                 if !self.typed_edit_reaches_session() {
-                    return self.apply_external_edit(edit);
+                    let before = self.shadow.as_ref().map(|s| s.text().to_owned());
+                    self.whole_text_copies += u64::from(before.is_some());
+                    let response = self.apply_external_edit(edit);
+                    if self.has_internal_undo_nodes() {
+                        self.text_before_host_edit = before;
+                    }
+                    return response;
                 }
                 let key = pending.request.key();
                 if let HostTypeRequest::Selected { other_end, key } = pending.request {
