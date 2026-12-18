@@ -233,7 +233,8 @@ fn held_cases_still_differ() {
     }
 }
 
-/// Only the four block shift cases are not recordings, and they say so.
+/// Only the four block shift cases and the Select mode cases are
+/// not recordings, and they say so.
 #[test]
 fn derived_cases_name_their_source() {
     let fixture: Fixture =
@@ -243,11 +244,15 @@ fn derived_cases_name_their_source() {
         .iter()
         .filter(|case| case.provenance.is_some())
         .collect();
-    assert_eq!(derived.len(), 4);
+    assert_eq!(derived.len(), 8);
     for case in derived {
         let provenance = case.provenance.as_deref().unwrap_or("");
-        assert!(case.name.starts_with("block "), "{}", case.name);
-        assert!(provenance.contains("test_visual.vim"), "{provenance}");
-        assert!(provenance.contains("op_shift()"), "{provenance}");
+        if case.name.starts_with("block ") {
+            assert!(provenance.contains("test_visual.vim"), "{provenance}");
+            assert!(provenance.contains("op_shift()"), "{provenance}");
+        } else {
+            assert!(case.keys.contains("<C-g>"), "{}", case.name);
+            assert!(provenance.contains("normal_cmd()"), "{provenance}");
+        }
     }
 }

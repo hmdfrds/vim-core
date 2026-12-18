@@ -7671,6 +7671,141 @@
     "reg": "",
     "regtype": ""
    }
+  },
+  {
+   "name": "Select <BS> deletes the selection",
+   "provenance": "derived from Vim's normal.c normal_cmd() and nv_ctrlh() (<BS> in Select mode is x on the selection) and ops.c op_delete(), not recorded from headless Vim",
+   "lines": [
+    "foo bar",
+    "foo bar"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "ve<C-g><BS>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     " bar",
+     "foo bar"
+    ],
+    "cursor": [
+     0,
+     0
+    ],
+    "mode": "n",
+    "reg": "foo",
+    "regtype": "v"
+   }
+  },
+  {
+   "name": "dot repeats a Select <BS>",
+   "provenance": "derived from Vim's normal.c normal_cmd() and nv_ctrlh() (<BS> in Select mode is x on the selection) and ops.c op_delete(), not recorded from headless Vim",
+   "lines": [
+    "foo bar",
+    "foo bar"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "ve<C-g><BS>j0.",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     " bar",
+     " bar"
+    ],
+    "cursor": [
+     1,
+     0
+    ],
+    "mode": "n",
+    "reg": "foo",
+    "regtype": "v"
+   }
+  },
+  {
+   "name": "linewise Select <BS> deletes the line",
+   "provenance": "derived from Vim's normal.c normal_cmd() and nv_ctrlh() (<BS> in Select mode is x on the selection) and ops.c op_delete(), not recorded from headless Vim",
+   "lines": [
+    "foo bar",
+    "baz"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "V<C-g><BS>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "baz"
+    ],
+    "cursor": [
+     0,
+     0
+    ],
+    "mode": "n",
+    "reg": "foo bar\n",
+    "regtype": "V"
+   }
+  },
+  {
+   "name": "blockwise Select <BS> deletes the block",
+   "provenance": "derived from Vim's normal.c normal_cmd() and nv_ctrlh() (<BS> in Select mode is x on the selection) and ops.c op_delete(), not recorded from headless Vim",
+   "lines": [
+    "ab",
+    "cd"
+   ],
+   "cursor": [
+    0,
+    0
+   ],
+   "keys": "<C-v>j<C-g><BS>",
+   "opts": {
+    "tw": 0,
+    "fo": "tcq",
+    "ai": false,
+    "et": false,
+    "ts": 8,
+    "sw": 4
+   },
+   "expected": {
+    "lines": [
+     "b",
+     "d"
+    ],
+    "cursor": [
+     0,
+     0
+    ],
+    "mode": "n",
+    "reg": "a\nc",
+    "regtype": "B"
+   }
   }
  ]
 }

@@ -34,6 +34,9 @@ impl VimEngine {
 
         // Reset parser for operator-selection (same as process_pipeline_result does)
         self.parser.reset();
+        // The parser never saw the operator Select mode fakes, so it is
+        // recorded for `.` here, as Vim's redo buffer gets the `c` or `x`.
+        self.parser.record_for_repeat(command.clone());
 
         match self.execute_effect_plan(command, false, ctx) {
             Ok(response) => response,
