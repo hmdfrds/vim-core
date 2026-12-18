@@ -317,6 +317,66 @@ impl VimEngine {
         }
     }
 
+    /// After a command line opened from Insert `<C-o>` ran: Vim's
+    /// `normal_cmd()` ends once `nv_colon()` is done and restarts the
+    /// Insert (`restart_edit`), with the cursor where the command left it,
+    /// `cursor` when it moved nothing.
+    pub(super) fn return_after_command_line(
+        &mut self,
+        response: &mut Response,
+        text: &str,
+        cursor: usize,
+    ) {
+        if self.state.mode() != Mode::Normal || self.state.return_to().target_mode().is_none() {
+            return;
+        }
+        // A `:normal` runs after this response: Insert restarts after it.
+        let normal = |e: &Effect| matches!(e, Effect::NormCommand { .. });
+        let normal_request = |r: &crate::execution::HostRequest| {
+            r.kind() == crate::execution::HostRequestKind::ExecuteNorm
+        };
+        if response.effects.iter().any(normal) || response.host_requests.iter().any(normal_request)
+        {
+            return;
+        }
+        if Self::last_cursor_in_effects(&response.effects).is_none() {
+            response.effects.push(Effect::SetCursor {
+                offset: crate::primitives::Offset::new(cursor),
+            });
+        }
+        self.maybe_return_to_mode(response, Some(text));
+    }
+
+    /// Before a `:normal`: its keys run in Normal mode without restarting a
+    /// `<C-o>` Insert (ex_docmd.c `save_current_state()`). Give the result
+    /// back to [`Self::restart_after_normal`].
+    pub(crate) const fn hold_return_for_normal(&mut self) -> crate::primitives::ReturnTo {
+        self.state.take_return_to()
+    }
+
+    /// After a `:normal`: the `<C-o>` return goes back
+    /// (`restore_current_state()`) and Insert restarts as after the command
+    /// line, with `text` and `cursor` the host's now.
+    pub(crate) fn restart_after_normal(
+        &mut self,
+        held: crate::primitives::ReturnTo,
+        text: &str,
+        cursor: usize,
+    ) -> Response {
+        let mut response = Response::consumed_empty();
+        if held.is_none() {
+            return response;
+        }
+        self.state.set_return_to(held);
+        if self.state.mode() == Mode::Normal {
+            response.effects.push(Effect::SetCursor {
+                offset: crate::primitives::Offset::new(cursor),
+            });
+            self.maybe_return_to_mode(&mut response, Some(text));
+        }
+        response
+    }
+
     fn maybe_return_to_mode(&mut self, response: &mut Response, text: Option<&str>) {
         // Vim normal.c normal_end(): Insert restarts only once Visual has
         // ended, so `<C-o>v` stays in Visual until an operator or `<Esc>`.

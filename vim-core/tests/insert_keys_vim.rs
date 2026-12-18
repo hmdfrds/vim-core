@@ -123,3 +123,52 @@ fn a_line_break_in_a_block_insert() {
         assert_eq!(session.cursor_offset(), cursor, "{keys}");
     }
 }
+
+fn mode_after(text: &str, config: &str, keys: &str) -> (HostSession, vim_core::primitives::Mode) {
+    let mut session = HostSession::new(text);
+    if !config.is_empty() {
+        let _ = session.source_config(config);
+    }
+    feed(&mut session, keys);
+    let mode = session.engine().mode();
+    (session, mode)
+}
+
+/// An Ex command run from Insert `<C-o>` returns to Insert right after it:
+/// normal.c `normal_cmd()` ends with `edit(restart_edit)` once the command
+/// line (`nv_colon()`) is done, as after any other command.
+#[test]
+fn ctrl_o_ex_command_returns_to_insert() {
+    use vim_core::primitives::Mode;
+    for (config, keys, want) in [
+        ("", "ifoo<C-o>:echo 1<CR>", "foo\n"),
+        ("", "ifoo<C-o>:s/f/g/<CR>", "goo\n"),
+        ("inoremap <F2> <C-o>:echo 1<CR>", "ifoo<F2>", "foo\n"),
+    ] {
+        let (session, mode) = mode_after("\n", config, keys);
+        assert_eq!(mode, Mode::Insert, "{keys}");
+        assert_eq!(session.text(), want, "{keys}");
+    }
+    let (session, _) = mode_after("\n", "", "ifoo<C-o>:echo 1<CR>x");
+    assert_eq!(session.text(), "foox\n");
+}
+
+/// `:normal` from Insert `<C-o>` runs its keys in Normal mode without
+/// restarting Insert after each (ex_docmd.c `save_current_state()` clears
+/// `restart_edit`, `restore_current_state()` puts it back), and Insert
+/// restarts after the command line as after any other.
+#[test]
+fn ctrl_o_normal_returns_to_insert() {
+    use vim_core::primitives::Mode;
+    for (text, keys, want) in [
+        ("abc\n", "i<C-o>:normal x<CR>Z", "Zbc\n"),
+        ("ab\ncd\n", "i<C-o>:normal dd<CR>Z", "Zcd\n"),
+        ("ab cd\n", "i<C-o>:normal! dw<CR>Z", "Zcd\n"),
+        ("abc\n", "i<C-o>:normal! l<CR>Z", "aZbc\n"),
+        ("abcd\n", "i<C-o>:normal xx<CR>Z", "Zcd\n"),
+    ] {
+        let (session, mode) = mode_after(text, "", keys);
+        assert_eq!(mode, Mode::Insert, "{keys}");
+        assert_eq!(session.text(), want, "{keys}");
+    }
+}

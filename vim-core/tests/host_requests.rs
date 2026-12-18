@@ -337,3 +337,29 @@ fn callbacks_answer_every_write_of_a_mapping() {
         assert_eq!(session.pending_request_count(), 0, "{n}");
     }
 }
+
+/// A write run from Insert `<C-o>` returns to Insert when it runs, not when
+/// its answer comes (normal.c `normal_cmd()` restarts the Insert after the
+/// command line); the keys typed meanwhile wait and are typed there.
+#[test]
+fn a_ctrl_o_write_returns_to_insert() {
+    let mut session = HostSession::new("\n");
+    let id = deferred_write(&mut session, "ifoo<C-o>:w<CR>");
+    assert_eq!(session.mode(), vim_core::primitives::Mode::Insert);
+    let _ = type_keys(&mut session, "x");
+    assert_eq!(session.text(), "foo\n");
+    let _ = session.complete_request(&HostResult::Success { id, message: None });
+    assert_eq!(session.text(), "foox\n");
+    assert_eq!(session.mode(), vim_core::primitives::Mode::Insert);
+}
+
+/// After a write from `<C-o>` and `<Esc>`, `.` types the Insert: the write
+/// changed nothing, so the Insert stays the last change.
+#[test]
+fn dot_after_a_ctrl_o_write_types_the_insert() {
+    let mut session = HostSession::new("\nabc\n");
+    let id = deferred_write(&mut session, "ifoo<C-o>:w<CR>");
+    let _ = session.complete_request(&HostResult::Success { id, message: None });
+    let _ = type_keys(&mut session, "<Esc>j0.");
+    assert_eq!(session.text(), "foo\nfooabc\n");
+}
