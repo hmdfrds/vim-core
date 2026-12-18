@@ -44,13 +44,14 @@ impl IndentProvider for Indent {
 }
 
 /// A plain editor that types a key as its character, and keeps the text
-/// before each undo node.
+/// before and after each undo node.
 struct Pad {
     text: String,
     cursor: usize,
     caps: HostCapabilitySet,
     typed: Vec<KeyEvent>,
     undo_before: HashMap<NodeId, String>,
+    undo_after: HashMap<NodeId, String>,
     open_group: Option<String>,
     /// The document version, moved by every text change, when the host
     /// reports one.
@@ -166,6 +167,7 @@ impl VimHost for Pad {
                 Effect::EndUndoGroup { node_id } => {
                     if let (Some(id), Some(before)) = (node_id, self.open_group.take()) {
                         self.undo_before.entry(*id).or_insert(before);
+                        self.undo_after.insert(*id, self.text.clone());
                     }
                     self.open_group = None;
                 }
@@ -173,6 +175,15 @@ impl VimHost for Pad {
                     for step in steps {
                         if let Some(before) = self.undo_before.get(&step.node_id) {
                             self.text.clone_from(before);
+                            self.changed();
+                        }
+                    }
+                }
+                Effect::Redo { steps, .. } => {
+                    for step in steps {
+                        if let Some(after) = self.undo_after.get(&step.node_id) {
+                            self.text.clone_from(after);
+                            self.changed();
                         }
                     }
                 }
@@ -209,6 +220,7 @@ fn session(text: &str, cursor: usize, caps: HostCapabilitySet) -> VimSession<Pad
         caps,
         typed: Vec::new(),
         undo_before: HashMap::new(),
+        undo_after: HashMap::new(),
         open_group: None,
         version: None,
         indent: None,
@@ -528,4 +540,55 @@ fn a_long_mapping_drains_without_copying_the_text() {
     let _ = s.process_key(KeyEvent::new(Key::F(2), Modifiers::NONE));
     assert_eq!(text(&s), format!("{rhs}x\n"));
     assert_eq!(s.whole_text_copies() - before, 0);
+}
+
+/// A mapping's shadow replay that stops where the host types a key, in
+/// Insert or in Normal, before or after an edit, leaves the host's undo
+/// groups as the engine's: `u`, `<C-r>` and `.` after it give the text
+/// they give without shadow replay, and `u` takes the mapping back.
+#[test]
+fn a_shadow_replay_that_stops_keeps_the_undo_groups() {
+    let typing = HostCapabilitySet::CORE.with(HostCapability::HostTyping);
+    let cases = [
+        // Stops in Insert before any edit.
+        ("nnoremap Q jAx<Esc>", "Q", typing, false),
+        ("nnoremap Q jA(<Esc>", "Q", typing, false),
+        ("nnoremap Q jIx<Esc>", "Q", typing, false),
+        // Stops in Insert with its group open after an edit.
+        ("nnoremap Q jox<Esc>", "Q", typing, false),
+        // Stops in Insert after an edit in a group of its own.
+        ("nnoremap Q xjAy<Esc>", "Q", typing, false),
+        // Stops in Normal after an edit, and in Insert after `o`.
+        ("nnoremap Q xjx", "Q", HostCapabilitySet::CORE, true),
+        ("nnoremap Q jox<Esc>", "Q", HostCapabilitySet::CORE, true),
+        // Starts in Insert, in the group the typed `a` opened.
+        ("inoremap Q <Left>x<Esc>", "iaQ", typing, false),
+        ("inoremap Q <Esc>jAx<Esc>", "iaQ", typing, false),
+    ];
+    for (map, start, caps, indent) in cases {
+        let mut texts = Vec::new();
+        for on in [false, true] {
+            let mut s = shadowed("foo\nbar baz\nqux\n", 0, caps, on);
+            if indent {
+                s.host_mut().indent = Some(Indent::default());
+            }
+            config(&mut s, &format!("{map}\n"));
+            let mut seen = Vec::new();
+            for keys in [start, "u", "<C-r>", "u", "gg.", "u"] {
+                feed(&mut s, keys);
+                seen.push(text(&s).to_owned());
+                assert_eq!(
+                    s.engine().shadow_text(),
+                    Some(text(&s)),
+                    "{map} shadow {on} after {keys}"
+                );
+            }
+            if start == "Q" && !map.contains("Q x") {
+                assert_eq!(seen[1], "foo\nbar baz\nqux\n", "{map} shadow {on}");
+            }
+            assert_eq!(seen[2], seen[0], "{map} shadow {on}");
+            texts.push(seen);
+        }
+        assert_eq!(texts[0], texts[1], "{map}");
+    }
 }

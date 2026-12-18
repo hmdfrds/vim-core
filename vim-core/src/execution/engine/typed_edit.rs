@@ -70,7 +70,7 @@ impl VimEngine {
         }
         self.record_host_key(key, &edit, HostRecord::Typed, &mut recorded);
         self.host_prefix_takes_edit(&edit, key);
-        let mut response = self.apply_typed_edit(&edit, Some(key), true, true);
+        let mut response = self.apply_typed_edit(&edit, Some(key), true, true, None);
         response.effects.extend(recorded.effects);
         response
     }
@@ -109,7 +109,7 @@ impl VimEngine {
             crate::state::SelectionEnd::Before(selected)
         };
         self.typeahead.stroke_note = Some(crate::state::InsertStroke::Selected { other_end, key });
-        let mut response = self.apply_typed_edit(&edit, Some(key), true, true);
+        let mut response = self.apply_typed_edit(&edit, Some(key), true, true, None);
         response.effects.extend(recorded.effects);
         response
     }
@@ -129,19 +129,23 @@ impl VimEngine {
 
     /// Apply an edit at the caret as engine typing. `host_applied` when
     /// the host made it already: the engine does not emit it, and records it
-    /// when `record`.
+    /// when `record`. `doc` is the text the key ran on, when the engine
+    /// made the edit: in a shadow replay that is the fork's, not the copy
+    /// of the host's text, which the edit leaves alone there.
     pub(super) fn apply_typed_edit(
         &mut self,
         edit: &ExternalEdit,
         key: Option<KeyEvent>,
         host_applied: bool,
         record: bool,
+        doc: Option<&str>,
     ) -> Response {
         self.state.clear_transient();
-        let Some(shadow) = self.shadow.as_ref() else {
-            return Response::ignored();
+        let pre = match (doc, self.shadow.as_ref()) {
+            (Some(text), _) => text,
+            (None, Some(shadow)) => shadow.text(),
+            (None, None) => return Response::ignored(),
         };
-        let pre = shadow.text();
         let offset = edit.deleted.start().get().min(pre.len());
         let old_len = edit.deleted.len().min(pre.len() - offset);
         let inserted = edit.inserted.as_str();
@@ -276,6 +280,9 @@ impl VimEngine {
             }
         }
 
+        if self.fork_active {
+            return response;
+        }
         if mutated {
             self.shadow_generation = None;
         }

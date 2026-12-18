@@ -227,7 +227,7 @@ impl VimEngine {
                             Some(InsertStroke::Selected { other_end, key });
                     }
                 }
-                self.apply_typed_edit(&edit, Some(key), true, record)
+                self.apply_typed_edit(&edit, Some(key), true, record, None)
             }
             HostTypeOutcome::Unsupported => {
                 let flags = (pending.flags - TypeaheadFlags::TYPED - TypeaheadFlags::REMAPPABLE)
@@ -332,7 +332,7 @@ impl VimEngine {
             Offset::new(word_start + replacement.len()),
             ExternalEditKind::Typed,
         );
-        let response = self.apply_typed_edit(&edit, None, false, false);
+        let response = self.apply_typed_edit(&edit, None, false, false, Some(text));
         self.typeahead.stroke_note = Some(InsertStroke::Edit {
             back,
             forward: 0,
@@ -399,7 +399,7 @@ impl VimEngine {
         target.push_str(post.get(..char_start)?);
         target.push_str(post.get(caret..)?);
         let edit = text_diff(text, &target, char_start)?;
-        let response = self.apply_typed_edit(&edit, None, false, false);
+        let response = self.apply_typed_edit(&edit, None, false, false, Some(text));
         if let (Some(start), Some(is)) = (start, self.state.insert_state_mut()) {
             is.set_insert_start(start);
         }

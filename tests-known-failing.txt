@@ -22,7 +22,6 @@ fidelity_tests::fidelity::large_paragraph_backward
 fidelity_tests::fidelity::large_paragraph_forward
 fidelity_tests::fidelity::large_percent_motion
 fidelity_tests::fidelity::large_search_backward_wrap
-fidelity_tests::fidelity::norm_change_word
 fidelity_tests::fidelity::paragraph_back_forward
 fidelity_tests::fidelity::paragraph_multiple
 fidelity_tests::fidelity::rs_dev_undo_deleted_line

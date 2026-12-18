@@ -522,7 +522,7 @@ impl VimEngine {
             ExternalEditKind::Typed,
         );
         if self.typed_edit_reaches_session() {
-            return self.apply_typed_edit(&edit, None, false, false);
+            return self.apply_typed_edit(&edit, None, false, false, Some(text));
         }
         let range = edit.deleted;
         let mut response = Response::consumed_empty();
@@ -552,7 +552,9 @@ impl VimEngine {
             self.options.undo_auto_group_ms(),
             self.resolved_options.cursor_shape_overrides(),
         );
-        self.update_shadow_from_effects(&response.effects);
+        if !self.fork_active {
+            self.update_shadow_from_effects(&response.effects);
+        }
         response
     }
 }

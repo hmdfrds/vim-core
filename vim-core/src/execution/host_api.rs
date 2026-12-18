@@ -89,7 +89,9 @@ pub trait VimHost: Document {
     /// The effects have already been filtered by the capability set.
     /// The host should apply them in order. Text mutations (Insert,
     /// Delete, Replace) must be applied to the document. Cursor/mode/undo
-    /// effects update host UI state.
+    /// effects update host UI state. Undo groups can nest; a host commits its
+    /// undo step at the outermost `EndUndoGroup` (see
+    /// [`Effect::BeginUndoGroup`]).
     ///
     /// The host MUST update its cursor offset, document, and any other
     /// relevant state before the next `process()` call.
