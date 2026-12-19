@@ -746,6 +746,30 @@ fn a_completion_accepted_by_a_key_replays_as_its_text() {
     }
 }
 
+/// A completion that replaced the word's rest after the caret (`fo|x`
+/// accepted as `foobar`) deletes that rest again only up to the line's
+/// end: `.`, `<C-a>` and a macro on a blank line or at the end of a line
+/// keep the line break.
+#[test]
+fn a_merged_accept_replays_within_the_line() {
+    for (replay, from, want) in [
+        ("j.", "x\n\nab\n", "foobar\nfoobar\nab\n"),
+        ("jA<C-a><Esc>", "x\nzz\nab\n", "foobar\nzzfoobar\nab\n"),
+        ("j.", "x\nzz\nab\n", "foobar\nzfoobar\nab\n"),
+        ("j@q", "x\n\nab\n", "foobar\nfoobar\nab\n"),
+    ] {
+        let mut s = editor(from, 0);
+        let record = replay.contains('@');
+        feed(&mut s, if record { "qqi" } else { "i" });
+        type_live(&mut s, "fo");
+        let edit = s.host_mut().replace(0, 3, "foobar", 6);
+        let _ = s.reconcile_typed_edit(edit, KeyEvent::new(Key::Tab, Modifiers::NONE));
+        feed(&mut s, if record { "<Esc>q" } else { "<Esc>" });
+        feed(&mut s, replay);
+        assert_eq!(text(&s), want, "{replay} on {from:?}");
+    }
+}
+
 /// A count stops at the first key the host rejects: no round after it asks
 /// again, and the Insert ends with what was typed.
 #[test]

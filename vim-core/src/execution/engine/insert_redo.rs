@@ -358,6 +358,15 @@ pub(super) fn jump_chars(text: &str, at: usize, jump: i64) -> usize {
     step_chars(text, at, n, jump < 0)
 }
 
+/// `forward` characters after `caret`, stopped at the line's end: a typed
+/// key's edit after the caret (a completion that replaced the rest of a
+/// word) takes no line break where nothing follows the caret.
+fn forward_in_line(text: &str, caret: usize, forward: u32) -> u32 {
+    let rest = text.get(caret..).unwrap_or_default();
+    let line = rest.find('\n').map_or(rest, |eol| &rest[..eol]);
+    forward.min(u32::try_from(line.chars().count()).unwrap_or(u32::MAX))
+}
+
 impl VimEngine {
     /// Make a macro's edit outside Insert and Replace: the edit at `caret`
     /// with the cursor left after it, as a text block was inserted.
@@ -373,7 +382,10 @@ impl VimEngine {
                 forward,
                 text: inserted,
                 cursor,
-            } => self.replay_edit(text, caret, back, forward, &inserted, cursor),
+            } => {
+                let forward = forward_in_line(text, caret, forward);
+                self.replay_edit(text, caret, back, forward, &inserted, cursor)
+            }
             InsertStroke::Key(_) | InsertStroke::Selected { .. } => Response::consumed_empty(),
         }
     }
@@ -580,6 +592,7 @@ impl VimEngine {
                 text: inserted,
                 cursor,
             } => {
+                let forward = forward_in_line(text, caret, forward);
                 let response = self.replay_edit(text, caret, back, forward, &inserted, cursor);
                 if flags.contains(TypeaheadFlags::RETRACT) {
                     self.restore_after_retract();
