@@ -6,7 +6,9 @@ use std::num::NonZeroU32;
 
 use super::typeahead::{TypeaheadEntry, TypeaheadFlags};
 use super::{Response, VimEngine};
+use crate::commands::actions::indent::shift_indent;
 use crate::commands::insert::auto_pairs;
+use crate::commands::operators::ShiftDirection;
 use crate::effects::Effect;
 use crate::execution::response::ResponseKind;
 use crate::execution::{ExternalEdit, ExternalEditKind};
@@ -358,6 +360,60 @@ pub(super) fn jump_chars(text: &str, at: usize, jump: i64) -> usize {
     step_chars(text, at, n, jump < 0)
 }
 
+/// The lines `from..to` covers shifted one `shiftwidth` right or left, as
+/// `>` and `<` lay out an indent: the span of those lines, its new text,
+/// and where `moved` goes. A selection ending in a line's first column
+/// leaves that line out, as an exclusive motion does (normal.c
+/// `do_pending_operator()`).
+fn shift_selected_lines(
+    text: &str,
+    from: usize,
+    to: usize,
+    moved: usize,
+    right: bool,
+    options: &crate::primitives::VimOptions,
+) -> (usize, usize, String, usize) {
+    let line_start = |at: usize| text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let last = if to > from && text[..to].ends_with('\n') {
+        to - 1
+    } else {
+        to
+    };
+    let start = line_start(from);
+    let end = text[last..].find('\n').map_or(text.len(), |i| last + i);
+    let direction = if right {
+        ShiftDirection::Right
+    } else {
+        ShiftDirection::Left
+    };
+    let mut new = String::with_capacity(end - start + 8);
+    let mut caret = moved;
+    let mut at = start;
+    for (i, line) in text[start..end].split('\n').enumerate() {
+        if i > 0 {
+            new.push('\n');
+        }
+        let shifted = shift_indent(
+            line,
+            direction,
+            false,
+            options.shiftwidth(),
+            options.tabstop(),
+            options.expandtab(),
+        );
+        let (old_len, indent) = shifted.unwrap_or_else(|| (0, String::new()));
+        if moved >= at + old_len && moved <= at + line.len() {
+            caret = start + new.len() + indent.len() + (moved - at - old_len);
+        } else if moved >= at && moved <= at + line.len() {
+            caret = start + new.len() + (moved - at).min(indent.len());
+        }
+        new.push_str(&indent);
+        new.push_str(&line[old_len..]);
+        at += line.len() + 1;
+    }
+    (start, end, new, caret)
+}
+
 /// `forward` characters after `caret`, stopped at the line's end: a typed
 /// key's edit after the caret (a completion that replaced the rest of a
 /// word) takes no line break where nothing follows the caret.
@@ -611,8 +667,13 @@ impl VimEngine {
                 }
                 response
             }
-            InsertStroke::Selected { other_end, key } => {
-                if let Some(mut response) = self.host_types_selected(other_end, key, flags) {
+            InsertStroke::Selected {
+                other_end,
+                key,
+                beyond,
+            } => {
+                if let Some(mut response) = self.host_types_selected(other_end, key, beyond, flags)
+                {
                     // The host selects from the caret a macro entry jumped
                     // to: move it there first.
                     response.effects.insert(
@@ -622,6 +683,9 @@ impl VimEngine {
                         },
                     );
                     return response;
+                }
+                if beyond {
+                    return self.replay_beyond_selection(other_end, key, flags, text, caret);
                 }
                 let (back, forward) = match other_end {
                     SelectionEnd::Before(n) => (n, 0),
@@ -649,6 +713,58 @@ impl VimEngine {
         }
     }
 
+    /// The engine types a key over a selection whose live edit reached
+    /// beyond it. `<Tab>` and `<S-Tab>` shift the lines the selection
+    /// covers as `>` and `<` do with the current options, which is what
+    /// they did live; the caret goes to the selection's other end, where
+    /// the selecting keys left it. Any other key stops the replay: deleting
+    /// the selection would not be what it did.
+    fn replay_beyond_selection(
+        &mut self,
+        other_end: SelectionEnd,
+        key: KeyEvent,
+        flags: TypeaheadFlags,
+        text: &str,
+        caret: usize,
+    ) -> Response {
+        let (from, to, moved) = match other_end {
+            SelectionEnd::Before(n) => {
+                let from = step_chars(text, caret, n, true);
+                (from, caret, from)
+            }
+            SelectionEnd::After(n) => {
+                let to = step_chars(text, caret, n, false);
+                (caret, to, to)
+            }
+        };
+        let right = match key.key() {
+            Key::Tab if key.modifiers() == Modifiers::NONE => true,
+            Key::Tab if key.modifiers() == Modifiers::SHIFT => false,
+            _ => {
+                let name = key.to_vim_notation();
+                return self.stop_replay(
+                    flags,
+                    format!("Replay stopped: {name} over a selection needs the host"),
+                );
+            }
+        };
+        let (start, end, inserted, caret_after) =
+            shift_selected_lines(text, from, to, moved, right, &self.resolved_options);
+        let response = self.replay_span(text, start, end, &inserted, caret_after);
+        if !flags.contains(TypeaheadFlags::REDO) {
+            record_insert_stroke(
+                &mut self.state,
+                &mut self.parser,
+                InsertStroke::Selected {
+                    other_end,
+                    key,
+                    beyond: true,
+                },
+            );
+        }
+        response
+    }
+
     fn replay_edit(
         &mut self,
         text: &str,
@@ -661,6 +777,19 @@ impl VimEngine {
         let start = step_chars(text, caret, back, true);
         let end = step_chars(text, caret, forward, false);
         let caret_after = start + step_chars(inserted, 0, cursor, false);
+        self.replay_span(text, start, end, inserted, caret_after)
+    }
+
+    /// Replace `start..end` of `text` with `inserted`, the caret left at
+    /// `caret_after`.
+    fn replay_span(
+        &mut self,
+        text: &str,
+        start: usize,
+        end: usize,
+        inserted: &str,
+        caret_after: usize,
+    ) -> Response {
         let edit = ExternalEdit::new(
             Range::new(Offset::new(start), Offset::new(end)),
             inserted,

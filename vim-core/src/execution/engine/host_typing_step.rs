@@ -22,6 +22,8 @@ pub(super) struct PendingHostType {
     key: KeyEvent,
     flags: TypeaheadFlags,
     tags: crate::primitives::Tags,
+    /// A selected key whose live edit reached beyond the selection.
+    beyond: bool,
 }
 
 /// The keys a host that types answers for itself: printable characters,
@@ -122,6 +124,7 @@ impl VimEngine {
             key,
             flags,
             tags: self.run_tags.key.clone(),
+            beyond: false,
         });
         let mut response = Response::consumed_empty();
         response.host_type = Some(request);
@@ -160,6 +163,7 @@ impl VimEngine {
         &mut self,
         other_end: crate::state::SelectionEnd,
         key: KeyEvent,
+        beyond: bool,
         flags: TypeaheadFlags,
     ) -> Option<Response> {
         if flags.contains(TypeaheadFlags::ENGINE_TYPES)
@@ -177,6 +181,7 @@ impl VimEngine {
             key,
             flags,
             tags: crate::primitives::Tags::new(),
+            beyond,
         });
         let mut response = Response::consumed_empty();
         response.host_type = Some(request);
@@ -217,8 +222,11 @@ impl VimEngine {
                 let key = pending.request.key();
                 if let HostTypeRequest::Selected { other_end, key } = pending.request {
                     if record {
-                        self.typeahead.stroke_note =
-                            Some(InsertStroke::Selected { other_end, key });
+                        self.typeahead.stroke_note = Some(InsertStroke::Selected {
+                            other_end,
+                            key,
+                            beyond: pending.beyond,
+                        });
                     }
                 }
                 self.apply_typed_edit(&edit, Some(key), true, record, None)
@@ -229,7 +237,11 @@ impl VimEngine {
                     | TypeaheadFlags::ENGINE_TYPES;
                 let entry = match pending.request {
                     HostTypeRequest::Selected { other_end, key } => TypeaheadEntry::stroke(
-                        InsertStroke::Selected { other_end, key },
+                        InsertStroke::Selected {
+                            other_end,
+                            key,
+                            beyond: pending.beyond,
+                        },
                         flags & (TypeaheadFlags::REDO | TypeaheadFlags::ENGINE_TYPES),
                     ),
                     HostTypeRequest::Key(_) => {
@@ -240,43 +252,45 @@ impl VimEngine {
                 Response::consumed_empty()
             }
             HostTypeOutcome::Rejected => {
-                // A replay that opened the Insert leaves it as its `<Esc>`
-                // would; one that started in Insert stays there.
-                let leave = self.state.mode().is_insert()
-                    && (pending.flags.contains(TypeaheadFlags::REDO)
-                        || self.typeahead.insert_opened_by_replay);
-                if leave {
-                    // A macro's undo merge ends after the `<Esc>`, when the
-                    // drain finds no key, so the Insert is one undo step.
-                    self.drop_pending_keys();
-                    // The `<Esc>` ends the replay: no count round after it.
-                    if let Some(is) = self.state.insert_state_mut() {
-                        is.drop_count();
-                    }
-                    let entry = if pending.flags.contains(TypeaheadFlags::REDO) {
-                        TypeaheadEntry::stroke(
-                            InsertStroke::Key(KeyEvent::escape()),
-                            TypeaheadFlags::REDO,
-                        )
-                    } else {
-                        TypeaheadEntry::tagged(
-                            KeyEvent::escape(),
-                            TypeaheadFlags::NOREMAP,
-                            crate::primitives::Tags::new(),
-                        )
-                    };
-                    self.typeahead.buffer.inject_front([entry]);
-                } else {
-                    self.abort_replay();
-                }
                 let name = pending.request.key().to_vim_notation();
-                let mut response = Response::consumed_empty();
-                response.effects.push(Effect::show_warning(format!(
-                    "Replay stopped: the host did not type {name}"
-                )));
-                response
+                self.stop_replay(
+                    pending.flags,
+                    format!("Replay stopped: the host did not type {name}"),
+                )
             }
         }
+    }
+
+    /// Stop the replay a key of which cannot be typed, with `message`.
+    pub(super) fn stop_replay(&mut self, flags: TypeaheadFlags, message: String) -> Response {
+        // A replay that opened the Insert leaves it as its `<Esc>`
+        // would; one that started in Insert stays there.
+        let leave = self.state.mode().is_insert()
+            && (flags.contains(TypeaheadFlags::REDO) || self.typeahead.insert_opened_by_replay);
+        if leave {
+            // A macro's undo merge ends after the `<Esc>`, when the
+            // drain finds no key, so the Insert is one undo step.
+            self.drop_pending_keys();
+            // The `<Esc>` ends the replay: no count round after it.
+            if let Some(is) = self.state.insert_state_mut() {
+                is.drop_count();
+            }
+            let entry = if flags.contains(TypeaheadFlags::REDO) {
+                TypeaheadEntry::stroke(InsertStroke::Key(KeyEvent::escape()), TypeaheadFlags::REDO)
+            } else {
+                TypeaheadEntry::tagged(
+                    KeyEvent::escape(),
+                    TypeaheadFlags::NOREMAP,
+                    crate::primitives::Tags::new(),
+                )
+            };
+            self.typeahead.buffer.inject_front([entry]);
+        } else {
+            self.abort_replay();
+        }
+        let mut response = Response::consumed_empty();
+        response.effects.push(Effect::show_warning(message));
+        response
     }
 
     /// A key that arrives while a request waits: the waiting key goes back

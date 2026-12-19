@@ -163,16 +163,20 @@ pub(super) fn append_edit(buf: &mut String, edit: &super::macro_replay::MacroEdi
 }
 
 /// Append a selected-key entry: `\x16\x16s<jump>:<b|a><n>:<len>:<key>`,
-/// the key in key notation and `len` its bytes.
+/// the key in key notation and `len` its bytes; `B` or `A` when the edit
+/// reached `beyond` the selection.
 pub(super) fn append_selected(
     buf: &mut String,
     jump: i64,
     other_end: crate::state::SelectionEnd,
+    beyond: bool,
     key: KeyEvent,
 ) {
-    let (side, n) = match other_end {
-        crate::state::SelectionEnd::Before(n) => ('b', n),
-        crate::state::SelectionEnd::After(n) => ('a', n),
+    let (side, n) = match (other_end, beyond) {
+        (crate::state::SelectionEnd::Before(n), false) => ('b', n),
+        (crate::state::SelectionEnd::After(n), false) => ('a', n),
+        (crate::state::SelectionEnd::Before(n), true) => ('B', n),
+        (crate::state::SelectionEnd::After(n), true) => ('A', n),
     };
     let name = key.to_vim_notation();
     buf.push(CTRL_V);
@@ -219,9 +223,10 @@ pub(super) enum HostRecord {
     Key,
     /// The key, or its edit for a key Insert mode does not act on.
     Typed,
-    /// The key over a selection reaching `other_end` from the caret, or
-    /// its edit for a key Insert mode does not act on.
-    Selected(crate::state::SelectionEnd),
+    /// The key over a selection reaching `other_end` from the caret, its
+    /// edit reaching beyond the selection when set, or the edit for a key
+    /// Insert mode does not act on.
+    Selected(crate::state::SelectionEnd, bool),
 }
 
 /// What [`record_host_key`](super::VimEngine::record_host_key) appends
@@ -231,6 +236,7 @@ enum Entry {
     Selected {
         jump: i64,
         other_end: crate::state::SelectionEnd,
+        beyond: bool,
     },
 }
 
@@ -322,7 +328,7 @@ impl super::VimEngine {
                     return None
                 }
                 HostRecord::Key => return None,
-                HostRecord::Selected(other_end) if super::key_claim::insert_acts(&key) => {
+                HostRecord::Selected(other_end, beyond) if super::key_claim::insert_acts(&key) => {
                     if let Some(at) = caret.filter(|&c| pre.is_char_boundary(c)) {
                         let span = pre.get(anchor.min(at)..anchor.max(at));
                         let n = span.map_or(0, |s| s.chars().count());
@@ -330,10 +336,11 @@ impl super::VimEngine {
                         return Some(Entry::Selected {
                             jump: if at < anchor { -n } else { n },
                             other_end,
+                            beyond,
                         });
                     }
                 }
-                HostRecord::Typed | HostRecord::Selected(_) => {}
+                HostRecord::Typed | HostRecord::Selected(..) => {}
             }
             Some(Entry::Edit(macro_edit(
                 pre,
@@ -346,10 +353,14 @@ impl super::VimEngine {
         });
         match entry {
             Some(Entry::Edit(entry)) => self.append_edit_to_recording(&entry),
-            Some(Entry::Selected { jump, other_end }) => {
+            Some(Entry::Selected {
+                jump,
+                other_end,
+                beyond,
+            }) => {
                 if let Some((_reg, ref mut buf)) = self.recording.buffer {
                     if buf.len() + 64 <= MAX_RECORDING_LENGTH {
-                        append_selected(buf, jump, other_end, key);
+                        append_selected(buf, jump, other_end, beyond, key);
                     }
                 }
             }

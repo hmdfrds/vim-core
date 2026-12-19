@@ -55,11 +55,12 @@ pub(in crate::execution::engine) enum MacroEntry {
     Edit(MacroEdit),
     /// A key the host typed over a selection: the cursor moves `jump`
     /// characters, then `key` is typed over the selection from there to
-    /// `other_end`.
+    /// `other_end`, the live edit reaching `beyond` it when set.
     Selected {
         jump: i64,
         other_end: crate::state::SelectionEnd,
         key: KeyEvent,
+        beyond: bool,
     },
 }
 
@@ -299,7 +300,8 @@ pub(in crate::execution::engine) fn notation_len(text: &str) -> Option<usize> {
 /// it and `forward` after it, inserts `text` and leaves the cursor
 /// `cursor` characters into it; `s<jump>:<b|a><n>:<len>:<key>` moves the
 /// cursor `jump` characters and types `key`, in key notation, over the
-/// `n` characters before (`b`) or after (`a`) it. `len` counts the bytes
+/// `n` characters before (`b`) or after (`a`) it, `B` or `A` when the live
+/// edit reached beyond the selection. `len` counts the bytes
 /// of `text` or `key`. A third Ctrl-V byte makes the first one a key.
 pub(in crate::execution::engine) fn parse_text_block(
     bytes: &[u8],
@@ -330,7 +332,7 @@ pub(in crate::execution::engine) fn parse_text_block(
         let side = *bytes.get(at)?;
         at += 1;
         let n = u32::try_from(field(&mut at)?).ok()?;
-        let other_end = match side {
+        let other_end = match side.to_ascii_lowercase() {
             b'b' => crate::state::SelectionEnd::Before(n),
             b'a' => crate::state::SelectionEnd::After(n),
             _ => return None,
@@ -345,6 +347,7 @@ pub(in crate::execution::engine) fn parse_text_block(
             jump: if negative { -jump } else { jump },
             other_end,
             key,
+            beyond: side.is_ascii_uppercase(),
         };
         return Some((entry, end));
     }
@@ -456,12 +459,14 @@ impl super::VimEngine {
                         jump,
                         other_end,
                         key,
+                        beyond,
                     } => {
                         self.typeahead.last_drained_jump = *jump;
                         self.typeahead.last_drained_stroke =
                             Some(Box::new(crate::state::InsertStroke::Selected {
                                 other_end: *other_end,
                                 key: *key,
+                                beyond: *beyond,
                             }));
                         return Some(MacroOutput::Key(*key));
                     }
@@ -1074,9 +1079,14 @@ mod tests {
         ];
         for (i, key) in keys.into_iter().enumerate() {
             let n = u32::try_from(i).unwrap_or(0);
-            for (jump, other_end) in [(-3, SelectionEnd::Before(n)), (12, SelectionEnd::After(n))] {
+            for (jump, other_end, beyond) in [
+                (-3, SelectionEnd::Before(n), false),
+                (12, SelectionEnd::After(n), false),
+                (0, SelectionEnd::Before(n), true),
+                (-7, SelectionEnd::After(n), true),
+            ] {
                 let mut buf = String::from("x");
-                append_selected(&mut buf, jump, other_end, key);
+                append_selected(&mut buf, jump, other_end, beyond, key);
                 buf.push('y');
                 assert_eq!(
                     parse_macro_entries(&buf),
@@ -1085,7 +1095,8 @@ mod tests {
                         MacroEntry::Selected {
                             jump,
                             other_end,
-                            key
+                            key,
+                            beyond
                         },
                         MacroEntry::Key(KeyEvent::char('y')),
                     ],

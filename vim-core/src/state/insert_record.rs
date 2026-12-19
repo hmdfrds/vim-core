@@ -44,6 +44,9 @@ pub enum InsertStroke {
         other_end: SelectionEnd,
         /// The key typed over it.
         key: KeyEvent,
+        /// The host's edit reached beyond the selection (`<Tab>` indenting
+        /// the lines it covers): the selection is not deleted.
+        beyond: bool,
     },
 }
 
