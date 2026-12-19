@@ -1,5 +1,73 @@
 # Changelog
 
+## v0.11.0-rc.4
+
+The fourth release candidate. This section lists what has landed since
+v0.11.0-rc.3: a host's keys typed over a selection it made, Tab and
+Shift+Tab over a selection, and a host's Enter between a pair are now
+replayed as the keys, a replayed edit stays inside its line, and an undo
+of a waiting host-typed prefix records nothing.
+
+### Breaking Changes
+
+- `InsertStroke::Selected` has a new field, `beyond: bool`, set when the
+  host's edit for the key reached outside the selection (an indent). Code
+  that builds the variant must set it; a pattern must name it or use
+  `..`. `HostTypeRequest::Selected` is unchanged.
+- A response that asks the host to type a key over a selection in a
+  macro replay can start with a cursor effect: apply the response's
+  effects before answering the request. `VimSession` does this, so a host
+  that uses it sees no change.
+
+### Behaviour Changes
+
+- A macro records a key typed over a selection as the key, with how far
+  the cursor was from the macro's and the selection's extent and side
+  (`getchar.c` `gotchars()`: a register holds the keys typed). A replay
+  moves there, selects as far and types the key, through the host when
+  it types replays: `(` that wrapped `foo` live wraps the word `@q` runs
+  on, where it wrote `(foo)` again. The register entry starts with two
+  Ctrl-V bytes, as the text block and edit entries do; an older version
+  reads it as plain keys.
+- A typed U+0016 with no modifier right after another is recorded as
+  `<C-v>`, so typed characters cannot form a register entry.
+- A host's Enter whose edit is a line break and indents (between a pair,
+  the closer on its own line) is recorded as `<CR>`, so `.`, a count and
+  a macro indent for the line they reach with the host's
+  `IndentProvider` (`change.c` `open_line()`). It was recorded as its
+  text, which wrote the live line's indents on a deeper line. An Enter
+  that accepts a completion still replays as its text.
+- An edit recorded for a typed key (a completion that replaced the rest
+  of a word) deletes after the caret in `.`, a count, `<C-a>` and a macro
+  only up to the end of the line. A Ctrl+Delete that joined lines live
+  does not join them in a replay.
+- A host undo that removes a waiting host-typed prefix drops it with
+  nothing recorded. Reported as `ExternalEditKind::Typed`, the undo's
+  deletion joins no record and a session that had changed nothing keeps
+  no `'.` mark or changelist entry; a host need not commit the prefix
+  first.
+
+### New
+
+- `VimEngine::reconcile_edit_over_selection(edit, key, selection)`: a key
+  typed over a selection whose edit reaches beyond it (Godot's Tab and
+  Shift+Tab indent the selected lines). `.` and a macro ask the host to
+  select as far and type the key again. When the engine types it instead,
+  `<Tab>` and `<S-Tab>` shift the selected lines as `>` and `<` do, and
+  another key whose edit reached beyond its selection stops the replay
+  with a message. `reconcile_selected_edit(edit, key)` is this call with
+  the edit's deleted range as the selection.
+
+### Tests
+
+- New tests cover macros over a host selection made with Shift moves in
+  both directions, through the host and with the engine typing, Tab and
+  Shift+Tab over a selection (including the engine's fallback and a
+  smallest-diff edit), a host Enter between `()`, `[]` and `{}` replayed
+  on a deeper line, an accepted completion replayed on a blank line, an
+  undo of a waiting prefix, and the register entries' round trip. 6,353
+  fidelity cases pass; 53 known failures remain, all as recorded.
+
 ## v0.11.0-rc.3
 
 The third release candidate. This section lists what has landed since
