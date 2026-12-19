@@ -56,6 +56,9 @@ pub(super) fn record_key(buf: &mut String, key: KeyEvent) -> bool {
             // Escaped until the recording stops, which keeps it only where
             // the text after it would read as a key name.
             Key::Char('<') => buf.push_str(LT_NOTATION),
+            // A typed U+0016 is the Ctrl-V byte: two in a row would start
+            // an entry.
+            Key::Char(CTRL_V) if buf.ends_with(CTRL_V) => buf.push_str(CTRL_V_NOTATION),
             Key::Char(c) => buf.push(c),
             Key::Escape => buf.push('\x1b'),
             Key::Enter => buf.push('\r'),
@@ -159,6 +162,24 @@ pub(super) fn append_edit(buf: &mut String, edit: &super::macro_replay::MacroEdi
     );
 }
 
+/// Append a selected-key entry: `\x16\x16s<jump>:<b|a><n>:<len>:<key>`,
+/// the key in key notation and `len` its bytes.
+pub(super) fn append_selected(
+    buf: &mut String,
+    jump: i64,
+    other_end: crate::state::SelectionEnd,
+    key: KeyEvent,
+) {
+    let (side, n) = match other_end {
+        crate::state::SelectionEnd::Before(n) => ('b', n),
+        crate::state::SelectionEnd::After(n) => ('a', n),
+    };
+    let name = key.to_vim_notation();
+    buf.push(CTRL_V);
+    buf.push(CTRL_V);
+    let _ = write!(buf, "s{jump}:{side}{n}:{}:{name}", name.len());
+}
+
 /// The edit entry for an edit of `pre` that replaced `start..end` with
 /// `inserted`, leaving the caret at `caret_after`, relative to `anchor`:
 /// where a replay's cursor is when it reaches the entry. An edit around
@@ -198,8 +219,19 @@ pub(super) enum HostRecord {
     Key,
     /// The key, or its edit for a key Insert mode does not act on.
     Typed,
-    /// The edit, which replaced a selection.
-    Selected,
+    /// The key over a selection reaching `other_end` from the caret, or
+    /// its edit for a key Insert mode does not act on.
+    Selected(crate::state::SelectionEnd),
+}
+
+/// What [`record_host_key`](super::VimEngine::record_host_key) appends
+/// instead of the key.
+enum Entry {
+    Edit(super::macro_replay::MacroEdit),
+    Selected {
+        jump: i64,
+        other_end: crate::state::SelectionEnd,
+    },
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -246,8 +278,10 @@ impl super::VimEngine {
 
     /// Record a key the host typed live, with the edit it made: the key,
     /// which a replay types again (through the host when it types
-    /// replays), when Insert mode acts on it; else the edit, relative to
-    /// the macro anchor (Ctrl+Backspace, say). No-op unless recording.
+    /// replays), when Insert mode acts on it, over a selection as far from
+    /// the replay's cursor as it was from the caret; else the edit,
+    /// relative to the macro anchor (Ctrl+Backspace, say). No-op unless
+    /// recording.
     pub(super) fn record_host_key(
         &mut self,
         key: KeyEvent,
@@ -288,19 +322,37 @@ impl super::VimEngine {
                     return None
                 }
                 HostRecord::Key => return None,
-                HostRecord::Typed | HostRecord::Selected => {}
+                HostRecord::Selected(other_end) if super::key_claim::insert_acts(&key) => {
+                    if let Some(at) = caret.filter(|&c| pre.is_char_boundary(c)) {
+                        let span = pre.get(anchor.min(at)..anchor.max(at));
+                        let n = span.map_or(0, |s| s.chars().count());
+                        let n = i64::try_from(n).unwrap_or(i64::MAX);
+                        return Some(Entry::Selected {
+                            jump: if at < anchor { -n } else { n },
+                            other_end,
+                        });
+                    }
+                }
+                HostRecord::Typed | HostRecord::Selected(_) => {}
             }
-            Some(macro_edit(
+            Some(Entry::Edit(macro_edit(
                 pre,
                 anchor,
                 start,
                 end,
                 &edit.inserted,
                 edit.caret_after.get(),
-            ))
+            )))
         });
         match entry {
-            Some(entry) => self.append_edit_to_recording(&entry),
+            Some(Entry::Edit(entry)) => self.append_edit_to_recording(&entry),
+            Some(Entry::Selected { jump, other_end }) => {
+                if let Some((_reg, ref mut buf)) = self.recording.buffer {
+                    if buf.len() + 64 <= MAX_RECORDING_LENGTH {
+                        append_selected(buf, jump, other_end, key);
+                    }
+                }
+            }
             None => self.record_key(key, response),
         }
         self.macro_anchor = Some(edit.caret_after.get());

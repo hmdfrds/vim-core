@@ -95,7 +95,6 @@ impl VimEngine {
             response.effects.extend(recorded.effects);
             return response;
         }
-        self.record_host_key(key, &edit, HostRecord::Selected, &mut recorded);
         let caret = self.state.insert_state().and_then(session_caret);
         let start = edit.deleted.start().get();
         let selected = self.shadow.as_ref().map_or(0, |shadow| {
@@ -110,6 +109,7 @@ impl VimEngine {
         } else {
             crate::state::SelectionEnd::Before(selected)
         };
+        self.record_host_key(key, &edit, HostRecord::Selected(other_end), &mut recorded);
         self.typeahead.stroke_note = Some(crate::state::InsertStroke::Selected { other_end, key });
         let mut response = self.apply_typed_edit(&edit, Some(key), true, true, None);
         response.effects.extend(recorded.effects);

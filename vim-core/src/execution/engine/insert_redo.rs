@@ -612,7 +612,15 @@ impl VimEngine {
                 response
             }
             InsertStroke::Selected { other_end, key } => {
-                if let Some(response) = self.host_types_selected(other_end, key, flags) {
+                if let Some(mut response) = self.host_types_selected(other_end, key, flags) {
+                    // The host selects from the caret a macro entry jumped
+                    // to: move it there first.
+                    response.effects.insert(
+                        0,
+                        Effect::SetCursor {
+                            offset: Offset::new(caret),
+                        },
+                    );
                     return response;
                 }
                 let (back, forward) = match other_end {
