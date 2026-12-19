@@ -62,13 +62,16 @@ impl IndentProvider for EditorIndent {
         let after = at.text.get(at.cursor..).unwrap_or("");
         let base = indent_of(before);
         let comment = before.contains('#');
-        let opens = !comment && (before.ends_with(':') || before.ends_with('('));
+        let opener = CLOSERS
+            .iter()
+            .find(|&&(op, _)| op != '"' && before.ends_with(op));
+        let opens = !comment && (before.ends_with(':') || opener.is_some());
         let indent = if opens {
             format!("{base}\t")
         } else {
             base.to_owned()
         };
-        Some(if before.ends_with('(') && after.starts_with(')') {
+        Some(if opener.is_some_and(|&(_, cl)| after.starts_with(cl)) {
             IndentResult::IndentOutdent {
                 indent: indent.as_str().into(),
                 append: None,
@@ -196,6 +199,30 @@ impl Editor {
             at += line.len() + 1;
         }
         self.replace(first, end, &new, caret)
+    }
+
+    /// The editor's Enter, by the same rule as its indent provider: between
+    /// a pair the closer goes to a line of its own, the caret on the line
+    /// between.
+    fn enter(&mut self) -> ExternalEdit {
+        let at = self.cursor;
+        let text = self.text.clone();
+        let rule = self.indent.split_line(RuleText::new(&text, at));
+        let (with, caret) = match rule {
+            Some(IndentResult::IndentOutdent {
+                indent,
+                closing_indent,
+                ..
+            }) => (
+                format!("\n{indent}\n{closing_indent}"),
+                at + 1 + indent.len(),
+            ),
+            Some(IndentResult::Simple { indent, .. }) => {
+                (format!("\n{indent}"), at + 1 + indent.len())
+            }
+            _ => ("\n".to_owned(), at + 1),
+        };
+        self.replace(at, at, &with, caret)
     }
 
     /// The editor's typing rules for one key.
@@ -1192,6 +1219,81 @@ fn a_macro_types_a_pair_and_enter_through_the_host() {
     assert_eq!(text(&s), "\tfoo(\n\t\ty\n\tfoo\n");
     feed(&mut s, "@q");
     assert_eq!(text(&s), "\tfoo(\n\t\ty\n\tfoo(\n\t\ty\n\t)\n");
+}
+
+/// An Enter the host types is recorded as `<CR>` when its edit is what
+/// Enter makes: a line break and an indent, between a pair also the
+/// closer's line. `.`, a count and a macro type `<CR>` again with the
+/// host's indent rule at the line they reach, as Vim's redo buffer holds
+/// the key and `open_line()` (change.c) indents for the new line.
+#[test]
+fn a_host_enter_replays_with_the_indent_of_its_line() {
+    for (live, motion, ins, then, want) in [
+        ("\tf()", "0f(", "a", "\t\tg()", "\t\tg(\n\t\t\tx\n\t\t)"),
+        ("\tf[]", "0f[", "a", "\t\tg[]", "\t\tg[\n\t\t\tx\n\t\t]"),
+        ("\tf{}", "0f{", "a", "\t\tg{}", "\t\tg{\n\t\t\tx\n\t\t}"),
+        ("\tif a:", "", "A", "\t\tif b:", "\t\tif b:\n\t\t\tx"),
+        ("\tfoo", "", "A", "\t\tbar", "\t\tbar\n\t\tx"),
+    ] {
+        let start = format!("{live}\n{then}\n");
+        let enter_x = |s: &mut VimSession<Editor>| {
+            let edit = s.host_mut().enter();
+            let _ = s.reconcile_typed_edit(edit, KeyEvent::enter());
+            type_live(s, "x");
+        };
+        let typed = |rounds: usize| {
+            let mut s = with_providers(&start, 0);
+            feed(&mut s, &format!("{motion}{ins}"));
+            for _ in 0..rounds {
+                enter_x(&mut s);
+            }
+            feed(&mut s, "<Esc>");
+            text(&s).to_owned()
+        };
+        let once = typed(1);
+        let live_part = once.strip_suffix(&format!("{then}\n")).unwrap_or(&once);
+        let replayed = format!("{live_part}{want}\n");
+        let word: String = then
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == ' ')
+            .collect();
+        let to_then = format!("/{word}<CR>");
+
+        let mut s = with_providers(&start, 0);
+        feed(&mut s, &format!("{motion}{ins}"));
+        enter_x(&mut s);
+        feed(&mut s, &format!("<Esc>{to_then}{motion}."));
+        assert_eq!(text(&s), replayed, "{live:?} .");
+
+        let mut s = with_providers(&start, 0);
+        feed(&mut s, &format!("{motion}2{ins}"));
+        enter_x(&mut s);
+        feed(&mut s, "<Esc>");
+        assert_eq!(text(&s), typed(2), "{live:?} count");
+
+        let mut s = with_providers(&start, 0);
+        feed(&mut s, &format!("qq{motion}{ins}"));
+        enter_x(&mut s);
+        feed(&mut s, &format!("<Esc>q{to_then}@q"));
+        assert_eq!(text(&s), replayed, "{live:?} @q");
+
+        // A host that types live but not replays: the engine types `<CR>`.
+        let mut s = VimSession::with_host(model(
+            &start,
+            0,
+            HostCapabilitySet::CORE.with(HostCapability::NativeInsert),
+        ));
+        s.engine_mut().set_shadow_text(&start);
+        s.host_mut().providers = true;
+        feed(&mut s, &format!("{motion}{ins}"));
+        let edit = s.host_mut().enter();
+        let _ = s.reconcile_typed_edit(edit, KeyEvent::enter());
+        let edit = s.host_mut().type_one(KeyEvent::char('x'));
+        let _ = s.reconcile_typed_edit(edit, KeyEvent::char('x'));
+        feed(&mut s, &format!("<Esc>{to_then}{motion}."));
+        assert_eq!(text(&s), replayed, "{live:?} . engine");
+    }
 }
 
 /// A host with `NativeInsert` alone is never asked: the engine types

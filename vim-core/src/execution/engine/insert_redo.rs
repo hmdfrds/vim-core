@@ -177,8 +177,36 @@ pub(super) fn typing_edit(
         }
         Key::Backspace => inserted.is_empty() && offset < caret && caret <= end,
         Key::Tab => pre.get(offset..end).is_some_and(blanks) && blanks(inserted),
+        Key::Enter => enter_edit(pre, caret, edit),
         _ => false,
     }
+}
+
+/// Whether `edit` is what Enter makes at `caret`: a line break and an
+/// indent before the caret, perhaps another line break and indent after
+/// it (a closer put on a line of its own), replacing at most blanks around
+/// the caret (change.c `open_line()` drops the blanks after the cursor
+/// and an indent rule may drop trailing ones).
+fn enter_edit(pre: &str, caret: usize, edit: &ExternalEdit) -> bool {
+    let offset = edit.deleted.start().get().min(pre.len());
+    let end = edit.deleted.end().get().min(pre.len());
+    let inserted = edit.inserted.as_str();
+    let blanks = |s: &str| s.chars().all(|c| c == ' ' || c == '\t');
+    let broken = |s: &str| s.strip_prefix('\n').is_some_and(blanks);
+    let Some((typed, tail)) = edit
+        .caret_after
+        .get()
+        .checked_sub(offset)
+        .filter(|&n| inserted.is_char_boundary(n))
+        .map(|n| inserted.split_at(n))
+    else {
+        return false;
+    };
+    offset <= caret
+        && caret <= end
+        && pre.get(offset..end).is_some_and(blanks)
+        && broken(typed)
+        && (tail.is_empty() || broken(tail))
 }
 
 /// How a replay types a key the host typed live.
@@ -235,12 +263,7 @@ pub(crate) fn typed_key_stroke(
                     inserted == c.encode_utf8(&mut buf)
                 }
             }),
-        Key::Enter => {
-            typed_at_end
-                && inserted
-                    .strip_prefix('\n')
-                    .is_some_and(|rest| rest.is_empty() || blank(rest))
-        }
+        Key::Enter => caret.is_some_and(|c| enter_edit(pre, c, edit)),
         Key::Tab => typed_at_end && blank(inserted),
         Key::Backspace => pairs
             .zip(caret)
@@ -904,6 +927,26 @@ mod tests {
             ExternalEditKind::Typed,
         );
         assert!(!typing_edit(KeyEvent::char('<'), "", Some(0), &edit, None));
+    }
+
+    #[test]
+    fn an_enter_edit_is_a_break_and_indents() {
+        let enter = |pre: &str, caret: usize, from: usize, to: usize, text: &str, after: usize| {
+            let edit = ExternalEdit::new(
+                Range::new(Offset::new(from), Offset::new(to)),
+                text,
+                Offset::new(after),
+                ExternalEditKind::Typed,
+            );
+            enter_edit(pre, caret, &edit)
+        };
+        assert!(enter("\tf()", 3, 3, 3, "\n\t\t\n\t", 6));
+        assert!(enter("\tf", 2, 2, 2, "\n\t", 4));
+        assert!(enter("a  b", 2, 1, 3, "\n", 2));
+        // A completion accepted by Enter, and a deletion of text.
+        assert!(!enter("fo", 2, 2, 2, "obar", 6));
+        assert!(!enter("ab", 1, 0, 2, "\n", 1));
+        assert!(!enter("ab", 1, 1, 1, "\nx", 3));
     }
 
     #[test]
