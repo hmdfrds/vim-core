@@ -85,7 +85,9 @@ impl VimEngine {
             kind: ExternalEditKind::Typed,
             ..edit
         };
-        self.resolve_host_prefix_by_edit(edit.deleted, &edit.inserted);
+        if self.resolve_host_prefix_by_edit(edit.deleted, &edit.inserted) {
+            self.typeahead.retract_clean = None;
+        }
         let mut recorded = Response::consumed_empty();
         if !self.typed_edit_reaches_session() {
             let mut response = self.apply_external_edit(edit.clone());

@@ -119,6 +119,45 @@ fn et_jx_undo() {
     assert_eq!(s.text(), "xa\nxb\n");
 }
 
+/// A host undo of the waiting `j` reported as a typed edit drops the
+/// prefix and records nothing: the undone `j` is not in `.`, and neither
+/// is its deletion. A session that had changed nothing before the `j` has
+/// changed nothing again (edit.c `stop_arrow()`, undo.c `u_save()`: Vim
+/// saves for undo only when Insert changes text).
+#[test]
+fn et_jx_undo_typed() {
+    let mut s = session("a\nb\n", JK);
+    normal(&mut s, "i");
+    let changed = |s: &HostSession| {
+        (
+            s.engine().state().marks().get(MarkName::LAST_CHANGE),
+            s.engine().state().changelist().len(),
+        )
+    };
+    let before = changed(&s);
+    type_keys(&mut s, "j");
+    s.apply_external_edit(0, 1, "");
+    s.set_cursor_offset(0);
+    let _ = s.notify_external_edit_host(ExternalEdit::new(
+        Range::new(Offset::new(0), Offset::new(1)),
+        "",
+        Offset::new(0),
+        ExternalEditKind::Typed,
+    ));
+    assert!(!s.engine().has_host_prefix());
+    assert!(!s.engine().has_pending_mapping());
+    assert_eq!(strokes(&s), []);
+    assert_eq!(changed(&s), before);
+    assert_eq!(type_keys(&mut s, "x"), [KeyClaim::Host]);
+    let _ = s.process_key_host(esc());
+    assert_eq!(s.text(), "xa\nb\n");
+    assert_eq!(last_inserted(&s), "x");
+    normal(&mut s, "j0.");
+    assert_eq!(s.text(), "xa\nxb\n");
+    normal(&mut s, "uu");
+    assert_eq!(s.text(), "a\nb\n");
+}
+
 /// `jk` runs the mapping: the typed `j` is taken back and nothing of it
 /// stays, in the text, in `.` or in the undo step.
 #[test]

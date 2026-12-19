@@ -147,6 +147,16 @@ impl VimEngine {
     /// elsewhere (its own shortcut, a completion popup key), before the
     /// host leaves the buffer, and for any other way out the host knows of.
     /// Nothing to do without a host-typed prefix.
+    ///
+    /// Not for a host undo of the prefix: report the undo as an edit
+    /// ([`apply_external_edit`](Self::apply_external_edit)), and when it
+    /// removes all the typed text the prefix is dropped with nothing of it
+    /// recorded. Reported as [`ExternalEditKind::Typed`](crate::execution::ExternalEditKind::Typed),
+    /// the undo's deletion is not recorded either, and a session that had
+    /// changed nothing before the prefix gets its `'.` mark and changelist
+    /// back; another kind keeps the changelist entry of the edit. Committed
+    /// first, the text joins the record and the undo's deletion follows it
+    /// there.
     pub fn commit_host_prefix(&mut self) {
         if self.typeahead.host_prefix.is_none() {
             return;
@@ -233,7 +243,9 @@ impl VimEngine {
             return false;
         };
         if prefix.awaiting != Some(key) {
-            self.resolve_host_prefix_by_edit(edit.deleted, &edit.inserted);
+            if self.resolve_host_prefix_by_edit(edit.deleted, &edit.inserted) {
+                self.typeahead.retract_clean = None;
+            }
             return false;
         }
         prefix.awaiting = None;
@@ -258,11 +270,13 @@ impl VimEngine {
 
     /// An edit that is not the noted key's: a host undo that removed all the
     /// typed text drops the prefix with its strokes, anything else keeps
-    /// the text as typed.
-    pub(super) fn resolve_host_prefix_by_edit(&mut self, deleted: Range, inserted: &str) {
+    /// the text as typed. `true` when it dropped the prefix: the edit then
+    /// joins no record, and a session clean before the prefix is clean
+    /// again once [`Self::restore_after_retract`] ran.
+    pub(super) fn resolve_host_prefix_by_edit(&mut self, deleted: Range, inserted: &str) -> bool {
         self.sync_host_prefix();
         let Some(prefix) = self.typeahead.host_prefix.as_ref() else {
-            return;
+            return false;
         };
         let removed = prefix.typed.as_ref().is_some_and(|p| {
             p.start.is_some_and(|start| {
@@ -273,11 +287,16 @@ impl VimEngine {
             })
         });
         if removed {
-            self.typeahead.host_prefix = None;
+            self.typeahead.retract_clean = self
+                .typeahead
+                .host_prefix
+                .take()
+                .and_then(|prefix| prefix.clean);
             self.typeahead.buffer.drop_pending();
         } else {
             self.commit_host_prefix();
         }
+        removed
     }
 
     /// The host moved its caret while the prefix waits: away from where the
