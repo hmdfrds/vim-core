@@ -41,7 +41,7 @@ impl VimEngine {
     /// autocomplete acceptance, etc.).
     pub fn apply_external_edit(&mut self, edit: ExternalEdit) -> Response {
         debug!(target: "vim::engine::external", "applying external edit (kind={:?}, deleted={}, inserted={})", edit.kind, edit.deleted.len(), edit.inserted.len());
-        self.resolve_host_prefix_by_edit(edit.deleted, &edit.inserted);
+        let dropped = self.resolve_host_prefix_by_edit(edit.deleted, &edit.inserted);
         self.shift_macro_anchor(
             edit.deleted.start().get(),
             edit.deleted.len(),
@@ -50,8 +50,14 @@ impl VimEngine {
         if edit.kind == crate::execution::ExternalEditKind::Typed
             && self.typed_edit_reaches_session()
         {
-            return self.apply_typed_edit(&edit, None, true, true, None);
+            // An undo of a dropped prefix takes back text no record holds.
+            let response = self.apply_typed_edit(&edit, None, true, !dropped, None);
+            if dropped {
+                self.restore_after_retract();
+            }
+            return response;
         }
+        self.typeahead.retract_clean = None;
         self.state.clear_transient();
 
         let ExternalEdit {

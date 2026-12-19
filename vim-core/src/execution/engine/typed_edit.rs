@@ -6,7 +6,7 @@ use super::{Response, VimEngine};
 use crate::document::Document;
 use crate::effects::Effect;
 use crate::execution::{ExternalEdit, ExternalEditKind};
-use crate::keymap::{Key, KeyEvent};
+use crate::keymap::{Key, KeyEvent, Modifiers};
 use crate::primitives::{Mode, Offset, Range};
 use crate::state::InsertState;
 
@@ -79,13 +79,39 @@ impl VimEngine {
     ///
     /// As [`Self::reconcile_typed_edit`], with `edit` deleting the selection
     /// from the caret to its other end. `.` deletes as many characters from
-    /// the caret again and types `key`.
+    /// the caret again and types `key`. For an edit that reaches beyond the
+    /// selection, use [`Self::reconcile_edit_over_selection`].
     pub fn reconcile_selected_edit(&mut self, edit: ExternalEdit, key: KeyEvent) -> Response {
+        let selection = edit.deleted;
+        self.reconcile_edit_over_selection(edit, key, selection)
+    }
+
+    /// Reconcile an edit the host made for `key` typed over `selection`,
+    /// in pre-edit byte offsets, one end of it where the Insert left the
+    /// caret.
+    ///
+    /// As [`Self::reconcile_selected_edit`], for an edit that need not
+    /// be the selection replaced: `<Tab>` or `<S-Tab>` indenting or
+    /// dedenting the lines the selection covers. `.` and a macro ask the
+    /// host to select as far from the cursor and type `key` there. When
+    /// the engine types it instead, `<Tab>` and `<S-Tab>` shift the lines
+    /// that selection covers as `>` and `<` do, unless the host's `<Tab>`
+    /// replaced the selection with blanks; another key whose edit reached
+    /// beyond the selection stops the replay with a message; any other key
+    /// deletes the selection and is typed.
+    pub fn reconcile_edit_over_selection(
+        &mut self,
+        edit: ExternalEdit,
+        key: KeyEvent,
+        selection: Range,
+    ) -> Response {
         let edit = ExternalEdit {
             kind: ExternalEditKind::Typed,
             ..edit
         };
-        self.resolve_host_prefix_by_edit(edit.deleted, &edit.inserted);
+        if self.resolve_host_prefix_by_edit(edit.deleted, &edit.inserted) {
+            self.typeahead.retract_clean = None;
+        }
         let mut recorded = Response::consumed_empty();
         if !self.typed_edit_reaches_session() {
             let mut response = self.apply_external_edit(edit.clone());
@@ -93,11 +119,10 @@ impl VimEngine {
             response.effects.extend(recorded.effects);
             return response;
         }
-        self.record_host_key(key, &edit, HostRecord::Selected, &mut recorded);
         let caret = self.state.insert_state().and_then(session_caret);
-        let start = edit.deleted.start().get();
+        let start = selection.start().get();
         let selected = self.shadow.as_ref().map_or(0, |shadow| {
-            let end = edit.deleted.end().get().min(shadow.text().len());
+            let end = selection.end().get().min(shadow.text().len());
             shadow
                 .text()
                 .get(start.min(end)..end)
@@ -108,7 +133,27 @@ impl VimEngine {
         } else {
             crate::state::SelectionEnd::Before(selected)
         };
-        self.typeahead.stroke_note = Some(crate::state::InsertStroke::Selected { other_end, key });
+        // An indent may report an edit inside the selection (a minimal diff,
+        // or whole lines selected): only a Tab that replaced the selection
+        // with blanks typed over it.
+        let indent_key = key.key() == Key::Tab && (key.modifiers() & !Modifiers::SHIFT).is_empty();
+        let replaced = edit.deleted == selection
+            && !edit.inserted.is_empty()
+            && edit.inserted.chars().all(|c| c == ' ' || c == '\t');
+        let beyond = edit.deleted.start() < selection.start()
+            || selection.end() < edit.deleted.end()
+            || (indent_key && (key.modifiers().contains(Modifiers::SHIFT) || !replaced));
+        self.record_host_key(
+            key,
+            &edit,
+            HostRecord::Selected(other_end, beyond),
+            &mut recorded,
+        );
+        self.typeahead.stroke_note = Some(crate::state::InsertStroke::Selected {
+            other_end,
+            key,
+            beyond,
+        });
         let mut response = self.apply_typed_edit(&edit, Some(key), true, true, None);
         response.effects.extend(recorded.effects);
         response

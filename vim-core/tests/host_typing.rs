@@ -10,8 +10,8 @@ use vim_core::document::{
 use vim_core::effects::Effect;
 use vim_core::execution::{
     parse_keys_from_string, ConfigText, ExternalEdit, ExternalEditKind, HostCapability,
-    HostCapabilitySet, HostRequest, HostTypeOutcome, HostTypeRequest, InputContext, MacroOutput,
-    RequestDisposition, TrustAll, VimEngine, VimHost, VimSession,
+    HostCapabilitySet, HostCursorCause, HostRequest, HostTypeOutcome, HostTypeRequest,
+    InputContext, MacroOutput, RequestDisposition, TrustAll, VimEngine, VimHost, VimSession,
 };
 use vim_core::keymap::{Key, KeyEvent, Modifiers};
 use vim_core::primitives::{LineNumber, Mode, NodeId, Offset, Position, Range, SelectionRange};
@@ -62,13 +62,16 @@ impl IndentProvider for EditorIndent {
         let after = at.text.get(at.cursor..).unwrap_or("");
         let base = indent_of(before);
         let comment = before.contains('#');
-        let opens = !comment && (before.ends_with(':') || before.ends_with('('));
+        let opener = CLOSERS
+            .iter()
+            .find(|&&(op, _)| op != '"' && before.ends_with(op));
+        let opens = !comment && (before.ends_with(':') || opener.is_some());
         let indent = if opens {
             format!("{base}\t")
         } else {
             base.to_owned()
         };
-        Some(if before.ends_with('(') && after.starts_with(')') {
+        Some(if opener.is_some_and(|&(_, cl)| after.starts_with(cl)) {
             IndentResult::IndentOutdent {
                 indent: indent.as_str().into(),
                 append: None,
@@ -117,6 +120,9 @@ struct Editor {
     undo_before: HashMap<NodeId, String>,
     open_group: Option<String>,
     selection: Option<SelectionRange>,
+    /// A key typed over a selection follows Godot: a bracket wraps it,
+    /// `<BS>` deletes it alone.
+    godot_selection: bool,
 }
 
 const CLOSERS: [(char, char); 4] = [('(', ')'), ('[', ']'), ('{', '}'), ('"', '"')];
@@ -138,6 +144,85 @@ impl Editor {
             Offset::new(caret),
             ExternalEditKind::Typed,
         )
+    }
+
+    /// Godot's rules for `key` typed over `from..to`, as one edit.
+    fn type_over(&mut self, from: usize, to: usize, key: KeyEvent) -> ExternalEdit {
+        if key.key() == Key::Tab {
+            return self.indent(from, to, key.modifiers().contains(Modifiers::SHIFT));
+        }
+        let selected = self.text[from..to].to_owned();
+        let (with, caret) = match key.key() {
+            Key::Char(c) => match CLOSERS.iter().find(|&&(op, _)| op == c) {
+                Some(&(_, cl)) => (format!("{c}{selected}{cl}"), from + 1 + selected.len()),
+                None => (c.to_string(), from + c.len_utf8()),
+            },
+            Key::Enter => ("\n".to_owned(), from + 1),
+            Key::Backspace => (String::new(), from),
+            _ => unreachable!("no selection rule for {key:?}"),
+        };
+        self.replace(from, to, &with, caret)
+    }
+
+    /// Godot's `do_indent()` and `do_unindent()` over a selection: a tab
+    /// added to or taken from the start of each line it covers, the caret
+    /// moving with its line.
+    fn indent(&mut self, from: usize, to: usize, out: bool) -> ExternalEdit {
+        let (first, _) = line_bounds(&self.text, from);
+        let last = if to > from && self.text[..to].ends_with('\n') {
+            to - 1
+        } else {
+            to
+        };
+        let (_, end) = line_bounds(&self.text, last);
+        let old = &self.text[first..end];
+        let mut new = String::new();
+        let mut caret = self.cursor;
+        let mut at = first;
+        for line in old.split('\n') {
+            if !new.is_empty() || at > first {
+                new.push('\n');
+            }
+            if out {
+                let kept = line.strip_prefix('\t').unwrap_or(line);
+                if kept.len() < line.len() && at < self.cursor {
+                    caret -= 1;
+                }
+                new.push_str(kept);
+            } else {
+                if at <= self.cursor {
+                    caret += 1;
+                }
+                new.push('\t');
+                new.push_str(line);
+            }
+            at += line.len() + 1;
+        }
+        self.replace(first, end, &new, caret)
+    }
+
+    /// The editor's Enter, by the same rule as its indent provider: between
+    /// a pair the closer goes to a line of its own, the caret on the line
+    /// between.
+    fn enter(&mut self) -> ExternalEdit {
+        let at = self.cursor;
+        let text = self.text.clone();
+        let rule = self.indent.split_line(RuleText::new(&text, at));
+        let (with, caret) = match rule {
+            Some(IndentResult::IndentOutdent {
+                indent,
+                closing_indent,
+                ..
+            }) => (
+                format!("\n{indent}\n{closing_indent}"),
+                at + 1 + indent.len(),
+            ),
+            Some(IndentResult::Simple { indent, .. }) => {
+                (format!("\n{indent}"), at + 1 + indent.len())
+            }
+            _ => ("\n".to_owned(), at + 1),
+        };
+        self.replace(at, at, &with, caret)
     }
 
     /// The editor's typing rules for one key.
@@ -295,6 +380,11 @@ impl VimHost for Editor {
                     SelectionEnd::Before(n) => (at - n as usize, at),
                     SelectionEnd::After(n) => (at, at + n as usize),
                 };
+                if self.godot_selection {
+                    // The selecting keys moved the caret to the other end.
+                    self.cursor = if at == from { to } else { from };
+                    return HostTypeOutcome::Typed(self.type_over(from, to, key));
+                }
                 self.text.replace_range(from..to, "");
                 self.cursor = from;
                 let typed = self.type_one(key);
@@ -326,6 +416,7 @@ fn model(text: &str, cursor: usize, caps: HostCapabilitySet) -> Editor {
         undo_before: HashMap::new(),
         open_group: None,
         selection: None,
+        godot_selection: false,
     }
 }
 
@@ -746,6 +837,30 @@ fn a_completion_accepted_by_a_key_replays_as_its_text() {
     }
 }
 
+/// A completion that replaced the word's rest after the caret (`fo|x`
+/// accepted as `foobar`) deletes that rest again only up to the line's
+/// end: `.`, `<C-a>` and a macro on a blank line or at the end of a line
+/// keep the line break.
+#[test]
+fn a_merged_accept_replays_within_the_line() {
+    for (replay, from, want) in [
+        ("j.", "x\n\nab\n", "foobar\nfoobar\nab\n"),
+        ("jA<C-a><Esc>", "x\nzz\nab\n", "foobar\nzzfoobar\nab\n"),
+        ("j.", "x\nzz\nab\n", "foobar\nzfoobar\nab\n"),
+        ("j@q", "x\n\nab\n", "foobar\nfoobar\nab\n"),
+    ] {
+        let mut s = editor(from, 0);
+        let record = replay.contains('@');
+        feed(&mut s, if record { "qqi" } else { "i" });
+        type_live(&mut s, "fo");
+        let edit = s.host_mut().replace(0, 3, "foobar", 6);
+        let _ = s.reconcile_typed_edit(edit, KeyEvent::new(Key::Tab, Modifiers::NONE));
+        feed(&mut s, if record { "<Esc>q" } else { "<Esc>" });
+        feed(&mut s, replay);
+        assert_eq!(text(&s), want, "{replay} on {from:?}");
+    }
+}
+
 /// A count stops at the first key the host rejects: no round after it asks
 /// again, and the Insert ends with what was typed.
 #[test]
@@ -804,6 +919,278 @@ fn a_selected_stroke_is_typed_by_the_host() {
     assert_eq!(text(&s), "( bar\n() bar\n");
 }
 
+/// The host selects `back` characters before its caret (`<S-Left>`) and
+/// types `key` over them with Godot's rules.
+fn select_and_type(s: &mut VimSession<Editor>, back: usize, key: KeyEvent) {
+    select_by(s, -isize::try_from(back).unwrap_or(0), key);
+}
+
+/// The host moves its caret to `to` with Shift held (`shift_key`), as
+/// Godot does, and reports the move: the selection runs from where the
+/// caret was.
+fn shift_to(s: &mut VimSession<Editor>, to: usize, shift_key: Key) -> (usize, usize) {
+    let at = s.host().cursor;
+    s.host_mut().cursor = to;
+    let _ = s.apply_host_cursor(
+        Offset::new(to),
+        HostCursorCause::Key(KeyEvent::new(shift_key, Modifiers::SHIFT)),
+    );
+    (at.min(to), at.max(to))
+}
+
+/// The host selects `by` characters from its caret with `<S-Left>` (back)
+/// or `<S-Right>` and types `key` over them with Godot's rules.
+fn select_by(s: &mut VimSession<Editor>, by: isize, key: KeyEvent) {
+    let to = s.host().cursor.saturating_add_signed(by);
+    let shift_key = if by < 0 { Key::Left } else { Key::Right };
+    let (from, end) = shift_to(s, to, shift_key);
+    let (engine, host) = s.engine_and_host_mut();
+    let edit = host.type_over(from, end, key);
+    let _ = engine.reconcile_selected_edit(edit, key);
+}
+
+/// A macro records a key typed over a selection as that key over a
+/// selection of the same extent from the cursor, not as the text it made,
+/// as a register holds the keys typed (getchar.c `gotchars()`):
+/// `@q` selects as many characters from where its cursor is and the host
+/// types the key there, wrapping the word for `(`.
+#[test]
+fn a_macro_types_a_selected_key_over_its_selection() {
+    let lines = "\tfoo bar\n\tbaz bar\n\tquux bar\n\tab bar\n";
+    for (key, live, replays) in [
+        (
+            "(",
+            "\t(foo) bar",
+            ["\t(baz) bar", "\tq(uux) bar", "(\tab) bar"],
+        ),
+        ("x", "\tx bar", ["\tx bar", "\tqx bar", "x bar"]),
+        ("<BS>", "\t bar", ["\t bar", "\tq bar", " bar"]),
+        ("<CR>", "\t\n bar", ["\t\n bar", "\tq\n bar", "\n bar"]),
+    ] {
+        let key = parse_keys_from_string(key)[0];
+        let name = key.to_vim_notation().into_owned();
+        let mut s = editor(lines, 0);
+        s.host_mut().godot_selection = true;
+        // The engine types `<CR>`, which the host does not.
+        config(&mut s, "set noautoindent\n");
+        feed(&mut s, "qq0ea");
+        select_and_type(&mut s, 3, key);
+        feed(&mut s, "<Esc>q");
+        for _ in replays {
+            feed(&mut s, "/bar<CR>j0@q");
+        }
+        let want = format!("{live}\n{}\n", replays.join("\n"));
+        assert_eq!(text(&s), want, "{name}");
+        let asked = requested(&s);
+        let host_types = key != KeyEvent::enter();
+        assert_eq!(
+            asked.len(),
+            if host_types { 3 } else { 0 },
+            "{name}: {asked:?}"
+        );
+    }
+    // A host that cannot type then: the engine deletes the selection and
+    // types the key.
+    let mut s = editor("\tfoo bar\n\tbaz bar\n", 0);
+    s.host_mut().godot_selection = true;
+    feed(&mut s, "qq0ea");
+    select_and_type(&mut s, 3, KeyEvent::char('x'));
+    feed(&mut s, "<Esc>jq");
+    s.host_mut().answer = Answer::Unsupported;
+    feed(&mut s, "@q");
+    assert_eq!(text(&s), "\tx bar\n\tx bar\n");
+}
+
+/// The macro entry moves the cursor to where the host's Shift moves left
+/// the caret before the host selects: `@q` selects back from the end of
+/// the word it reached after `<S-Left>`, forward from its start after
+/// `<S-Right>`, through the host and with the engine typing.
+#[test]
+fn a_macro_selects_from_where_the_shift_moves_left_the_caret() {
+    for (keys, by, want) in [
+        ("0ea", -3, "\t(foo) bar\n\tb(azz) bar\n"),
+        ("0wi", 3, "\t(foo) bar\n\t(baz)z bar\n"),
+    ] {
+        for answer in [Answer::Type, Answer::Unsupported] {
+            let mut s = editor("\tfoo bar\n\tbazz bar\n", 0);
+            s.host_mut().godot_selection = true;
+            feed(&mut s, &format!("qq{keys}"));
+            select_by(&mut s, by, KeyEvent::char('('));
+            feed(&mut s, "<Esc>jq");
+            assert_eq!(text(&s).lines().next(), Some("\t(foo) bar"), "{keys}");
+            s.host_mut().answer = answer;
+            feed(&mut s, "@q");
+            if answer == Answer::Type {
+                assert_eq!(text(&s), want, "{keys}");
+            } else {
+                // The engine deletes the same selection and types `(`.
+                let engine_want = want.replace("(azz)", "(").replace("(baz)", "(");
+                assert_eq!(text(&s), engine_want, "{keys} engine");
+            }
+        }
+    }
+}
+
+/// The host selects from its caret to `to` (`<S-Down>`) and types `key`
+/// over the selection with Godot's rules, reporting the selection with the
+/// edit.
+fn select_to_and_type(s: &mut VimSession<Editor>, to: usize, key: KeyEvent) {
+    let (from, end) = shift_to(s, to, Key::Down);
+    let (engine, host) = s.engine_and_host_mut();
+    let edit = host.type_over(from, end, key);
+    let selection = Range::new(Offset::new(from), Offset::new(end));
+    let _ = engine.reconcile_edit_over_selection(edit, key, selection);
+}
+
+/// `<Tab>` and `<S-Tab>` over a selection indent or dedent the lines it
+/// covers, an edit beyond the selection: `.` and a macro type the key
+/// through the host over a selection as far from their cursor, so the
+/// lines the replay's selection covers change.
+#[test]
+fn tab_over_a_selection_indents_its_lines_again() {
+    let tab = KeyEvent::new(Key::Tab, Modifiers::NONE);
+    let shift_tab = KeyEvent::new(Key::Tab, Modifiers::SHIFT);
+    for (key, from, live, replayed) in [
+        (
+            tab,
+            "\ta\n\tb\n\tc\n\td\n",
+            "\t\ta\n\t\tb\n\tc\n\td\n",
+            "\t\ta\n\t\tb\n\t\tc\n\t\td\n",
+        ),
+        (
+            shift_tab,
+            "\t\ta\n\t\tb\n\t\tc\n\t\td\n",
+            "\ta\n\tb\n\t\tc\n\t\td\n",
+            "\ta\n\tb\n\tc\n\td\n",
+        ),
+    ] {
+        let name = key.to_vim_notation().into_owned();
+        for replay in [".", "@q"] {
+            let mut s = editor(from, 0);
+            s.host_mut().godot_selection = true;
+            feed(&mut s, if replay == "." { "A" } else { "qqA" });
+            let below = s.host().cursor + 3;
+            select_to_and_type(&mut s, below, key);
+            assert_eq!(text(&s), live, "{name} live");
+            feed(&mut s, if replay == "." { "<Esc>jj$" } else { "<Esc>jq" });
+            feed(&mut s, replay);
+            assert_eq!(text(&s), replayed, "{name} {replay}");
+            assert_eq!(requested(&s), [format!("sel:{name}")], "{name} {replay}");
+            feed(&mut s, "uu");
+            assert_eq!(text(&s), from, "{name} {replay} undone");
+        }
+    }
+}
+
+/// When the host cannot type the replay, the engine shifts the lines the
+/// selection covers as `>` and `<` do (one 'shiftwidth', laid out with
+/// 'tabstop' and 'expandtab'), as `<Tab>` and `<S-Tab>` did live: no line
+/// is deleted. A key whose live edit reached beyond its selection and is
+/// no indent stops the replay with a message.
+#[test]
+fn an_engine_typed_tab_over_a_selection_shifts_its_lines() {
+    let tab = KeyEvent::new(Key::Tab, Modifiers::NONE);
+    let shift_tab = KeyEvent::new(Key::Tab, Modifiers::SHIFT);
+    for (key, opts, from, replayed) in [
+        (
+            tab,
+            "set shiftwidth=8 tabstop=8 noexpandtab\n",
+            "\ta\n\tb\n\tc\n\td\n\te\n",
+            "\t\ta\n\t\tb\n\t\tc\n\t\td\n\te\n",
+        ),
+        (
+            shift_tab,
+            "set shiftwidth=8 tabstop=8 noexpandtab\n",
+            "\t\ta\n\t\tb\n\t\tc\n\t\td\n\t\te\n",
+            "\ta\n\tb\n\tc\n\td\n\t\te\n",
+        ),
+        (
+            tab,
+            "set shiftwidth=2 tabstop=8 expandtab\n",
+            "\ta\n\tb\n\tc\n\td\n\te\n",
+            "\t\ta\n\t\tb\n          c\n          d\n\te\n",
+        ),
+    ] {
+        let name = format!("{} {opts:?}", key.to_vim_notation());
+        for replay in [".", "@q"] {
+            let mut s = editor(from, 0);
+            s.host_mut().godot_selection = true;
+            config(&mut s, opts);
+            feed(&mut s, if replay == "." { "A" } else { "qqA" });
+            let below = s.host().cursor + 3;
+            select_to_and_type(&mut s, below, key);
+            feed(&mut s, if replay == "." { "<Esc>jj$" } else { "<Esc>jq" });
+            s.host_mut().answer = Answer::Unsupported;
+            feed(&mut s, replay);
+            assert_eq!(text(&s), replayed, "{name} {replay}");
+            assert_eq!(s.engine().mode(), Mode::Normal, "{name} {replay}");
+        }
+    }
+
+    let mut s = editor("ab\ncd\nef\ngh\n", 0);
+    feed(&mut s, "qqa");
+    {
+        // A host rule that turns `x` over `b` into an edit of both lines.
+        let (engine, host) = s.engine_and_host_mut();
+        let edit = host.replace(0, 5, "axb\nXd", 2);
+        let selection = Range::new(Offset::new(1), Offset::new(2));
+        let _ = engine.reconcile_edit_over_selection(edit, KeyEvent::char('x'), selection);
+    }
+    feed(&mut s, "<Esc>jjq");
+    s.host_mut().answer = Answer::Unsupported;
+    feed(&mut s, "@q");
+    assert_eq!(text(&s), "axb\nXd\nef\ngh\n");
+    assert_eq!(s.engine().mode(), Mode::Normal);
+    assert!(
+        s.host()
+            .warnings
+            .iter()
+            .any(|w| w.contains("needs the host")),
+        "{:?}",
+        s.host().warnings
+    );
+}
+
+/// A Tab whose indent edit stays inside the selection is an indent too:
+/// a host that reports the smallest diff (a tab inserted at a selection
+/// starting in column 0), or whole lines selected from column 0 to the end
+/// of the last line. The engine replay shifts the lines and deletes
+/// nothing.
+#[test]
+fn a_tab_edit_inside_its_selection_still_shifts_lines() {
+    let start = "xx\nyy\nzz\nww\nuu\nvv\n";
+    let opts = "set shiftwidth=8 tabstop=8 noexpandtab\n";
+    // The smallest diff: `\t` inserted before `xx`, selected with `<S-End>`.
+    let mut s = editor(start, 0);
+    config(&mut s, opts);
+    feed(&mut s, "qqi");
+    let (from, end) = shift_to(&mut s, 2, Key::End);
+    {
+        let (engine, host) = s.engine_and_host_mut();
+        let edit = host.replace(0, 0, "\t", 3);
+        let selection = Range::new(Offset::new(from), Offset::new(end));
+        let tab = KeyEvent::new(Key::Tab, Modifiers::NONE);
+        let _ = engine.reconcile_edit_over_selection(edit, tab, selection);
+    }
+    feed(&mut s, "<Esc>jjj0q");
+    assert_eq!(text(&s), "\txx\nyy\nzz\nww\nuu\nvv\n");
+    s.host_mut().answer = Answer::Unsupported;
+    feed(&mut s, "@q");
+    assert_eq!(text(&s), "\txx\nyy\nzz\n\tww\nuu\nvv\n", "smallest diff");
+
+    // Whole lines: the host's edit is the selection.
+    let mut s = editor(start, 0);
+    config(&mut s, opts);
+    s.host_mut().godot_selection = true;
+    feed(&mut s, "qqi");
+    select_to_and_type(&mut s, 5, KeyEvent::new(Key::Tab, Modifiers::NONE));
+    feed(&mut s, "<Esc>jj0q");
+    assert_eq!(text(&s), "\txx\n\tyy\nzz\nww\nuu\nvv\n");
+    s.host_mut().answer = Answer::Unsupported;
+    feed(&mut s, "@q");
+    assert_eq!(text(&s), "\txx\n\tyy\nzz\n\tww\n\tuu\nvv\n", "whole lines");
+}
+
 // ── The host's Enter, `O` and Home ──────────────────────────────────────
 
 /// Enter between `(` and `)` opens three lines, as the host's own Enter.
@@ -832,6 +1219,81 @@ fn a_macro_types_a_pair_and_enter_through_the_host() {
     assert_eq!(text(&s), "\tfoo(\n\t\ty\n\tfoo\n");
     feed(&mut s, "@q");
     assert_eq!(text(&s), "\tfoo(\n\t\ty\n\tfoo(\n\t\ty\n\t)\n");
+}
+
+/// An Enter the host types is recorded as `<CR>` when its edit is what
+/// Enter makes: a line break and an indent, between a pair also the
+/// closer's line. `.`, a count and a macro type `<CR>` again with the
+/// host's indent rule at the line they reach, as Vim's redo buffer holds
+/// the key and `open_line()` (change.c) indents for the new line.
+#[test]
+fn a_host_enter_replays_with_the_indent_of_its_line() {
+    for (live, motion, ins, then, want) in [
+        ("\tf()", "0f(", "a", "\t\tg()", "\t\tg(\n\t\t\tx\n\t\t)"),
+        ("\tf[]", "0f[", "a", "\t\tg[]", "\t\tg[\n\t\t\tx\n\t\t]"),
+        ("\tf{}", "0f{", "a", "\t\tg{}", "\t\tg{\n\t\t\tx\n\t\t}"),
+        ("\tif a:", "", "A", "\t\tif b:", "\t\tif b:\n\t\t\tx"),
+        ("\tfoo", "", "A", "\t\tbar", "\t\tbar\n\t\tx"),
+    ] {
+        let start = format!("{live}\n{then}\n");
+        let enter_x = |s: &mut VimSession<Editor>| {
+            let edit = s.host_mut().enter();
+            let _ = s.reconcile_typed_edit(edit, KeyEvent::enter());
+            type_live(s, "x");
+        };
+        let typed = |rounds: usize| {
+            let mut s = with_providers(&start, 0);
+            feed(&mut s, &format!("{motion}{ins}"));
+            for _ in 0..rounds {
+                enter_x(&mut s);
+            }
+            feed(&mut s, "<Esc>");
+            text(&s).to_owned()
+        };
+        let once = typed(1);
+        let live_part = once.strip_suffix(&format!("{then}\n")).unwrap_or(&once);
+        let replayed = format!("{live_part}{want}\n");
+        let word: String = then
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == ' ')
+            .collect();
+        let to_then = format!("/{word}<CR>");
+
+        let mut s = with_providers(&start, 0);
+        feed(&mut s, &format!("{motion}{ins}"));
+        enter_x(&mut s);
+        feed(&mut s, &format!("<Esc>{to_then}{motion}."));
+        assert_eq!(text(&s), replayed, "{live:?} .");
+
+        let mut s = with_providers(&start, 0);
+        feed(&mut s, &format!("{motion}2{ins}"));
+        enter_x(&mut s);
+        feed(&mut s, "<Esc>");
+        assert_eq!(text(&s), typed(2), "{live:?} count");
+
+        let mut s = with_providers(&start, 0);
+        feed(&mut s, &format!("qq{motion}{ins}"));
+        enter_x(&mut s);
+        feed(&mut s, &format!("<Esc>q{to_then}@q"));
+        assert_eq!(text(&s), replayed, "{live:?} @q");
+
+        // A host that types live but not replays: the engine types `<CR>`.
+        let mut s = VimSession::with_host(model(
+            &start,
+            0,
+            HostCapabilitySet::CORE.with(HostCapability::NativeInsert),
+        ));
+        s.engine_mut().set_shadow_text(&start);
+        s.host_mut().providers = true;
+        feed(&mut s, &format!("{motion}{ins}"));
+        let edit = s.host_mut().enter();
+        let _ = s.reconcile_typed_edit(edit, KeyEvent::enter());
+        let edit = s.host_mut().type_one(KeyEvent::char('x'));
+        let _ = s.reconcile_typed_edit(edit, KeyEvent::char('x'));
+        feed(&mut s, &format!("<Esc>{to_then}{motion}."));
+        assert_eq!(text(&s), replayed, "{live:?} . engine");
+    }
 }
 
 /// A host with `NativeInsert` alone is never asked: the engine types

@@ -218,6 +218,7 @@ fn a_key_over_a_selection_repeats() {
         &[InsertStroke::Selected {
             other_end: SelectionEnd::After(2),
             key: KeyEvent::char('x'),
+            beyond: false,
         }]
     );
     keys(&mut s, "j0.");

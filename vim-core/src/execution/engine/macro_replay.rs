@@ -53,6 +53,15 @@ pub(in crate::execution::engine) enum MacroEntry {
     },
     /// An edit the host made, relative to where the replay's cursor is.
     Edit(MacroEdit),
+    /// A key the host typed over a selection: the cursor moves `jump`
+    /// characters, then `key` is typed over the selection from there to
+    /// `other_end`, the live edit reaching `beyond` it when set.
+    Selected {
+        jump: i64,
+        other_end: crate::state::SelectionEnd,
+        key: KeyEvent,
+        beyond: bool,
+    },
 }
 
 /// An edit a macro makes again: the cursor moves `jump` characters, then
@@ -216,8 +225,8 @@ fn resolve_and_parse_macro(
 /// 1. **Raw characters** — printable chars, control codes, escape, etc.
 /// 2. **Vim key notation** — `<C-w>`, `<CR>`, `<Esc>`, `<Up>`, etc.
 /// 3. **Text block encoding** — `\x16\x16<len>:<offset>:<text>` for block
-///    insertions (completion, paste, IME), and the edit entries of
-///    [`parse_text_block`].
+///    insertions (completion, paste, IME), and the edit and selected-key
+///    entries of [`parse_text_block`].
 ///
 /// Register text may contain a mix of all three when populated via
 /// recording (`q{reg}`), `:let @a = "..."`, or host-injected text blocks.
@@ -289,8 +298,11 @@ pub(in crate::execution::engine) fn notation_len(text: &str) -> Option<usize> {
 /// moves the cursor `offset` bytes into it; `e<jump>:<back>:<forward>:<cursor>:<len>:<text>`
 /// moves the cursor `jump` characters, deletes `back` characters before
 /// it and `forward` after it, inserts `text` and leaves the cursor
-/// `cursor` characters into it. `len` counts the bytes of `text`. A third
-/// Ctrl-V byte makes the first one a key.
+/// `cursor` characters into it; `s<jump>:<b|a><n>:<len>:<key>` moves the
+/// cursor `jump` characters and types `key`, in key notation, over the
+/// `n` characters before (`b`) or after (`a`) it, `B` or `A` when the live
+/// edit reached beyond the selection. `len` counts the bytes
+/// of `text` or `key`. A third Ctrl-V byte makes the first one a key.
 pub(in crate::execution::engine) fn parse_text_block(
     bytes: &[u8],
     pos: usize,
@@ -310,6 +322,35 @@ pub(in crate::execution::engine) fn parse_text_block(
         let text = String::from_utf8_lossy(bytes.get(at..end)?).into_owned();
         Some((text, end))
     };
+    if bytes.get(at) == Some(&b's') {
+        at += 1;
+        let negative = bytes.get(at) == Some(&b'-');
+        if negative {
+            at += 1;
+        }
+        let jump = i64::try_from(field(&mut at)?).ok()?;
+        let side = *bytes.get(at)?;
+        at += 1;
+        let n = u32::try_from(field(&mut at)?).ok()?;
+        let other_end = match side.to_ascii_lowercase() {
+            b'b' => crate::state::SelectionEnd::Before(n),
+            b'a' => crate::state::SelectionEnd::After(n),
+            _ => return None,
+        };
+        let len = field(&mut at)?;
+        let (name, end) = take_text(at, len)?;
+        let key = match name.chars().count() {
+            1 => KeyEvent::char(name.chars().next()?),
+            _ => KeyEvent::from_vim_notation(&name)?,
+        };
+        let entry = MacroEntry::Selected {
+            jump: if negative { -jump } else { jump },
+            other_end,
+            key,
+            beyond: side.is_ascii_uppercase(),
+        };
+        return Some((entry, end));
+    }
     if bytes.get(at) == Some(&b'e') {
         at += 1;
         let negative = bytes.get(at) == Some(&b'-');
@@ -375,7 +416,9 @@ pub fn parse_keys_from_string(text: &str) -> Vec<KeyEvent> {
         .into_iter()
         .filter_map(|entry| match entry {
             MacroEntry::Key(key) => Some(key),
-            MacroEntry::TextBlock { .. } | MacroEntry::Edit(_) => None,
+            MacroEntry::TextBlock { .. } | MacroEntry::Edit(_) | MacroEntry::Selected { .. } => {
+                None
+            }
         })
         .collect()
 }
@@ -412,6 +455,21 @@ impl super::VimEngine {
                         cursor_offset,
                     } => MacroEdit::from_text_block(text, *cursor_offset),
                     MacroEntry::Edit(edit) => edit.clone(),
+                    MacroEntry::Selected {
+                        jump,
+                        other_end,
+                        key,
+                        beyond,
+                    } => {
+                        self.typeahead.last_drained_jump = *jump;
+                        self.typeahead.last_drained_stroke =
+                            Some(Box::new(crate::state::InsertStroke::Selected {
+                                other_end: *other_end,
+                                key: *key,
+                                beyond: *beyond,
+                            }));
+                        return Some(MacroOutput::Key(*key));
+                    }
                 };
                 self.typeahead.last_drained_jump = edit.jump;
                 self.typeahead.last_drained_stroke =
@@ -977,6 +1035,79 @@ mod tests {
                 MacroEntry::Key(KeyEvent::char('y')),
             ]
         );
+    }
+
+    /// Typed U+0016 characters with no modifier are recorded as keys too:
+    /// none of the entries can be made by typing them.
+    #[test]
+    fn typed_ctrl_v_characters_make_no_entry() {
+        use super::super::recording::record_key;
+        for tail in ["s0:b1:1:x", "e0:1:0:0:1:Z", "2:1:()"] {
+            let typed: Vec<KeyEvent> = ['\u{16}', '\u{16}']
+                .into_iter()
+                .chain(tail.chars())
+                .map(KeyEvent::char)
+                .collect();
+            let mut buf = String::new();
+            for key in &typed {
+                assert!(record_key(&mut buf, *key));
+            }
+            let entries = parse_macro_entries(&buf);
+            assert!(
+                entries.iter().all(|e| matches!(e, MacroEntry::Key(_))),
+                "{buf:?}: {entries:?}"
+            );
+            let mut replayed = vec![KeyEvent::ctrl('v'), KeyEvent::ctrl('v')];
+            replayed.extend(tail.chars().map(KeyEvent::char));
+            assert_eq!(parse_keys_from_string(&buf), replayed, "{buf:?}");
+        }
+    }
+
+    #[test]
+    fn selected_entries_round_trip() {
+        use super::super::recording::append_selected;
+        use crate::state::SelectionEnd;
+        let keys = [
+            KeyEvent::char('('),
+            KeyEvent::char('<'),
+            KeyEvent::char(':'),
+            KeyEvent::char('\u{e9}'),
+            KeyEvent::tab(),
+            KeyEvent::new(crate::keymap::Key::Tab, crate::keymap::Modifiers::SHIFT),
+            KeyEvent::enter(),
+            KeyEvent::backspace(),
+        ];
+        for (i, key) in keys.into_iter().enumerate() {
+            let n = u32::try_from(i).unwrap_or(0);
+            for (jump, other_end, beyond) in [
+                (-3, SelectionEnd::Before(n), false),
+                (12, SelectionEnd::After(n), false),
+                (0, SelectionEnd::Before(n), true),
+                (-7, SelectionEnd::After(n), true),
+            ] {
+                let mut buf = String::from("x");
+                append_selected(&mut buf, jump, other_end, beyond, key);
+                buf.push('y');
+                assert_eq!(
+                    parse_macro_entries(&buf),
+                    [
+                        MacroEntry::Key(KeyEvent::char('x')),
+                        MacroEntry::Selected {
+                            jump,
+                            other_end,
+                            key,
+                            beyond
+                        },
+                        MacroEntry::Key(KeyEvent::char('y')),
+                    ],
+                    "{buf:?}"
+                );
+                assert_eq!(
+                    parse_keys_from_string(&buf),
+                    [KeyEvent::char('x'), KeyEvent::char('y')]
+                );
+            }
+        }
     }
 
     /// A Ctrl-V key before a text block stays a key.
