@@ -51,15 +51,18 @@ pub fn dispatch_ex_core(
         }),
         ExCommand::Join { range, bang } => Some(ex::join(range, *bang, ctx)),
         ExCommand::Sort { range, options } => Some(ex::sort(range, options, ctx)),
-        ExCommand::Norm { range, keys, remap } => Some(match ex::resolve_range(range, ctx) {
-            Ok(resolved) => Ok(ex::effects::norm_command(
-                resolved.start(),
-                resolved.end(),
-                keys.clone(),
-                *remap,
-            )),
-            Err(e) => Err(e),
-        }),
+        ExCommand::Norm { range, keys, remap } => {
+            let lines = range.clone().unwrap_or_else(ExRange::current_line);
+            Some(ex::resolve_range(&lines, ctx).map(|resolved| {
+                ex::effects::norm_command(
+                    resolved.start(),
+                    resolved.end(),
+                    range.is_none(),
+                    keys.clone(),
+                    *remap,
+                )
+            }))
+        }
         ExCommand::StructuralExtract {
             pattern,
             command,

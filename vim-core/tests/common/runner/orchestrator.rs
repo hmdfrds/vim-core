@@ -493,6 +493,7 @@ fn apply_response(
             Effect::NormCommand {
                 start_line,
                 end_line,
+                at_cursor,
                 keys,
                 ..
             } => {
@@ -521,7 +522,9 @@ fn apply_response(
                         break;
                     }
 
-                    doc.set_cursor_offset(line_offset);
+                    if !at_cursor {
+                        doc.set_cursor_offset(line_offset);
+                    }
 
                     for key in &norm_keys {
                         let ctx = InputContext::new(&*doc, doc.cursor_offset()).validate_clamped();
@@ -548,6 +551,7 @@ fn apply_response(
             meta,
             start_line,
             end_line,
+            at_cursor,
             keys,
             ..
         } = &request
@@ -575,7 +579,9 @@ fn apply_response(
                     break;
                 }
 
-                doc.set_cursor_offset(line_offset);
+                if !*at_cursor {
+                    doc.set_cursor_offset(line_offset);
+                }
 
                 for key in &norm_keys {
                     let ctx = InputContext::new(&*doc, doc.cursor_offset()).validate_clamped();

@@ -1029,12 +1029,15 @@ pub enum Effect {
     /// Execute normal-mode keystrokes on each line in range.
     ///
     /// Emitted by `:norm` command. The orchestrator feeds each key through
-    /// the engine with cursor positioned at the start of each line.
+    /// the engine with cursor positioned at the start of each line, or once
+    /// where the cursor is when `at_cursor` is set.
     NormCommand {
         /// Start line (0-indexed).
         start_line: LineNumber,
         /// End line (0-indexed, inclusive).
         end_line: LineNumber,
+        /// The command had no range: its keys run once from the cursor.
+        at_cursor: bool,
         /// Normal-mode keystrokes to execute.
         keys: VimString,
         /// Whether mappings should be expanded while replaying keys.
@@ -2289,6 +2292,7 @@ mod effect_kind_guard_tests {
             Effect::NormCommand {
                 start_line: LineNumber::new(0),
                 end_line: LineNumber::new(0),
+                at_cursor: false,
                 keys: VimString::new(""),
                 remap: false,
             },

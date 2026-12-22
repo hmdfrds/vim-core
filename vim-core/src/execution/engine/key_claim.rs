@@ -241,7 +241,7 @@ const fn engine_if(claimed: bool) -> KeyClaim {
 
 /// Every state but a bare `Ready` waits for more of a command; a count or
 /// register typed before a command waits too.
-const fn parser_holds(state: &InputState) -> bool {
+pub(super) const fn parser_holds(state: &InputState) -> bool {
     match state {
         InputState::Ready { count, register } => count.is_some() || register.is_some(),
         _ => true,

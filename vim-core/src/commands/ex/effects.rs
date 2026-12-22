@@ -105,14 +105,23 @@ pub fn visual_exit_marks(selection: &crate::primitives::SelectionRange) -> Effec
 }
 
 /// `:normal` command effects.
-pub fn norm_command(start_line: usize, end_line: usize, keys: VimString, remap: bool) -> Effects {
+pub fn norm_command(
+    start_line: usize,
+    end_line: usize,
+    at_cursor: bool,
+    keys: VimString,
+    remap: bool,
+) -> Effects {
     use crate::primitives::LineNumber;
-    Effects::new().norm_command(
-        LineNumber::new(start_line),
-        LineNumber::new(end_line),
+    let mut effects = Effects::new();
+    effects.push(crate::effects::Effect::NormCommand {
+        start_line: LineNumber::new(start_line),
+        end_line: LineNumber::new(end_line),
+        at_cursor,
         keys,
         remap,
-    )
+    });
+    effects
 }
 
 /// Goto-line (`:3`, `:$`, etc.).

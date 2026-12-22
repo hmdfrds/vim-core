@@ -220,6 +220,11 @@ fn every_group_closes_and_carries_its_node() {
         "xqqxuq@q",
         "qqifoo<C-o>xbar<Esc>q@q",
         "qqxqqwq:norm @q@w<CR>",
+        ":norm A;<CR>",
+        ":%norm A;<CR>",
+        ":norm ifoo<lt>C-o>x<CR>",
+        "ifoo<C-o>:norm A;<CR>bar<Esc>",
+        "qq:norm A;<CR>jq@q",
         "xJ",
         ":nnoremap Z xx<CR>Z",
     ] {
@@ -360,6 +365,31 @@ fn an_undo_that_a_replay_starts_with_is_outside_its_group() {
     }
 }
 
+/// A `<Cmd>normal` in Insert joins the Insert's step: no key of it is typed,
+/// so undo does not sync. An undo in it undoes what the Insert typed.
+#[test]
+fn a_normal_inside_insert_keeps_the_inserts_group() {
+    for (keys, line, steps) in [
+        ("x", "aZYc def ghi", 1),
+        ("A;", "aZbc def ghiY;", 1),
+        ("l", "aZbYc def ghi", 1),
+        ("xu", "aYbc def ghi", 2),
+        ("u", "aYbc def ghi", 2),
+    ] {
+        for shadow in [false, true] {
+            let tag = format!("{keys}, shadow {shadow}");
+            let mut s = session_with(shadow);
+            feed(
+                &mut s,
+                &format!(":inoremap Q <lt>Cmd>norm {keys}<lt>CR><CR>aZQY<Esc>"),
+            );
+            assert_eq!(s.host().text.lines().next(), Some(line), "{tag}");
+            assert_eq!(s.host().steps.len(), steps, "{tag}");
+            check_steps(&mut s, &tag);
+        }
+    }
+}
+
 /// A shadow replay hands the key that needs the host to it, and the last
 /// selection.
 #[test]
@@ -438,6 +468,8 @@ fn random_replays_keep_the_hosts_steps() {
         "Ra<C-o>xb<Esc>",
         "o<C-o>oc<Esc>",
         "vd",
+        "iaQc<Esc>",
+        "iaPc<Esc>",
         "i<Esc>",
         "fz",
         "J",
@@ -493,6 +525,10 @@ fn random_replays_keep_the_hosts_steps() {
             feed(
                 &mut s,
                 &format!(":nnoremap Z {maps}<CR>:nnoremap Y l{lx}<CR>"),
+            );
+            feed(
+                &mut s,
+                ":inoremap Q <lt>Cmd>norm xA;<lt>CR><CR>:inoremap P <lt>Cmd>norm xux<lt>CR><CR>",
             );
             let tag = format!("{tag}, shadow {shadow}");
             let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

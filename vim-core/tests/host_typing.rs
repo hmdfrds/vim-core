@@ -1761,6 +1761,36 @@ fn caret_key(s: &mut VimSession<Editor>, name: &str) {
 
 /// Type `keys` as the host acts on them in Insert: a caret key through
 /// [`caret_key`], any other through [`type_live`].
+/// The Insert of a `:normal` ends when its keys run out (getchar.c
+/// `vgetorpeek()` returns `<Esc>`), also where the host types the keys.
+#[test]
+fn a_normal_ends_its_insert_where_the_host_types() {
+    for answer in [Answer::Type, Answer::Unsupported] {
+        for (keys, want, nodes) in [
+            (":norm A(x<CR>", "foo(x)\nbar", 1),
+            (":norm A(x<CR>j.", "foo(x)\nbar(x)", 2),
+            (":%norm A;<CR>", "foo;\nbar;", 1),
+            ("ia<C-o>:norm A;<CR>b<Esc>", "afoob;\nbar", 3),
+            ("qq:norm A;<CR>jq@q", "foo;\nbar;", 2),
+        ] {
+            let mut s = editor("foo\nbar", 0);
+            s.host_mut().answer = answer;
+            let before = undo_nodes(&s);
+            feed_in_step(&mut s, keys);
+            // Only a host that types adds its closer.
+            let want = match answer {
+                Answer::Type => want.to_owned(),
+                _ => want.replace(')', ""),
+            };
+            assert_eq!(text(&s), want, "{keys}");
+            assert_eq!(undo_nodes(&s) - before, nodes, "{keys}");
+            assert_eq!(s.engine().mode(), Mode::Normal, "{keys}");
+            feed_in_step(&mut s, "9u");
+            assert_eq!(text(&s), "foo\nbar", "{keys}9u");
+        }
+    }
+}
+
 fn insert_live(s: &mut VimSession<Editor>, keys: &str) {
     for key in parse_keys_from_string(keys) {
         let name = key.to_vim_notation().into_owned();

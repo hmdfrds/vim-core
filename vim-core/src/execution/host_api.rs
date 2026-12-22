@@ -1022,11 +1022,13 @@ impl<H: VimHost> VimSession<H> {
                 meta,
                 start_line,
                 end_line,
+                at_cursor,
                 ref keys,
                 remap,
             } = *request
             {
-                self.execute_norm_command(start_line, end_line, keys, remap);
+                let lines = (!at_cursor).then_some(start_line..=end_line);
+                self.execute_norm_command(lines, keys, remap);
                 // Auto-complete the request so the engine doesn't wait forever.
                 let success = HostResult::Success {
                     id: meta.id,
@@ -1452,18 +1454,25 @@ impl<H: VimHost> VimSession<H> {
             self.host.apply_effects(&owned);
         }
     }
+
     /// Execute `:norm` command internally: feed keys to each line in range.
     ///
-    /// For each line in `[start_line, end_line]`, positions the cursor at
-    /// line start, ensures Normal mode, feeds keys into the engine, and
-    /// drains all pending keys. The whole operation is wrapped in a single
-    /// undo group for single-step undo.
+    /// For each of `lines`, positions the cursor at line start, ensures
+    /// Normal mode, feeds keys into the engine, and drains all pending keys.
+    /// Without `lines` the keys run once from the cursor (ex_docmd.c
+    /// `ex_normal()`). The whole operation is wrapped in a single undo group
+    /// for single-step undo.
     ///
     /// Called from `handle_sync_requests` when a `HostRequest::ExecuteNorm`
     /// is intercepted. The engine routes `Effect::NormCommand` to
     /// `HostRequest::ExecuteNorm` via `host_completion.rs`, so interception
     /// happens at the request level, not the effect level.
-    fn execute_norm_command(&mut self, start_line: u32, end_line: u32, keys: &str, remap: bool) {
+    fn execute_norm_command(
+        &mut self,
+        lines: Option<std::ops::RangeInclusive<u32>>,
+        keys: &str,
+        remap: bool,
+    ) {
         if keys.is_empty() {
             return;
         }
@@ -1472,55 +1481,86 @@ impl<H: VimHost> VimSession<H> {
             return;
         }
         let held = self.engine.hold_return_for_normal();
-        self.run_norm_keys(start_line, end_line, keys, remap);
+        let typeahead = self.engine.save_typeahead();
+        self.run_norm_keys(lines, keys, remap);
+        self.engine.restore_typeahead(typeahead);
         self.engine.leave_normal();
         let cursor = self.host.cursor_offset();
         let response = self
             .engine
-            .restart_after_normal(held, self.host.text(), cursor);
+            .restart_after_normal(&held, self.host.text(), cursor);
         self.deliver_effects(response.effects());
     }
 
-    /// The keys of a `:normal` on each line of `start_line..=end_line`.
-    fn run_norm_keys(&mut self, start_line: u32, end_line: u32, keys: &str, remap: bool) {
+    /// The keys of a `:normal` once, and the end of the command they leave
+    /// unfinished: getchar.c `vgetorpeek()` gives `<Esc>` or `<C-c>` until it
+    /// ends, after a mapping prefix that waits timed out, and an operator
+    /// without a motion goes with the `oparg` of ex_docmd.c `exec_normal()`.
+    fn run_norm_keys_once(&mut self, keys: &str, remap: bool) {
+        /// More than any command takes to end.
+        const MAX_END_KEYS: u32 = 16;
+
+        let mode = self.engine.mode();
+        if !mode.is_normal() && !mode.is_visual() {
+            self.engine.set_mode(crate::primitives::Mode::Normal);
+        }
+        self.engine.feed_keys(keys, remap);
+        let _ = self.drain_pending();
+        for _ in 0..MAX_END_KEYS {
+            // Keys are left only while a file request holds them.
+            if self.engine.has_pending_keys() {
+                return;
+            }
+            if self.engine.has_pending_mapping() {
+                let response = self.engine.resolve_timeout();
+                self.handle_sync_requests(response.host_requests(), &mut Vec::new(), 0);
+            } else if let Some(key) = self.engine.unfinished_normal_key() {
+                self.engine.feed_keys(key, false);
+            } else {
+                break;
+            }
+            let _ = self.drain_pending();
+        }
+        self.engine.drop_unfinished_normal();
+    }
+
+    /// The keys of a `:normal` on each of `lines`, or once at the cursor.
+    fn run_norm_keys(
+        &mut self,
+        lines: Option<std::ops::RangeInclusive<u32>>,
+        keys: &str,
+        remap: bool,
+    ) {
         // One undo step for all its keys on every line: they are not typed,
         // so Vim's u_sync() does not run between them (getchar.c
         // `may_sync_undo()`). In a macro they join the macro's step.
-        if !self.engine.undo_tree().is_merging() {
-            self.engine.undo_tree_mut().begin_merge();
-        }
-        let wrap = self.open_replay_group();
+        let wrap = if self.engine.undo_tree_mut().begin_merge_in_group() {
+            // The host has the group of an Insert open.
+            let _ = self.engine.undo_tree_mut().take_merged_node();
+            let _ = self.engine.undo_tree_mut().set_host_group_open(true);
+            true
+        } else {
+            if !self.engine.undo_tree().is_merging() {
+                self.engine.undo_tree_mut().begin_merge();
+            }
+            self.open_replay_group()
+        };
         let held = self.engine.undo_tree_mut().hold_merge();
 
-        let start = start_line as usize;
-        let end = end_line as usize;
-
-        for line_idx in start..=end {
-            // Recompute line start from CURRENT document state (prior lines
-            // may have changed text/line count).
-            let line_start = self
-                .host
-                .pos_to_offset(crate::primitives::Position::from_raw(line_idx, 0));
-
-            if let Some(offset) = line_start {
-                // Position cursor at line start.
+        if let Some(lines) = lines {
+            for line in lines {
+                // The lines before may have changed the text and line count.
+                let line_start = self
+                    .host
+                    .pos_to_offset(crate::primitives::Position::from_raw(line as usize, 0));
+                let Some(offset) = line_start else {
+                    break;
+                };
                 self.host.apply_effects(&[Effect::set_cursor(offset)]);
-            } else {
-                // Line no longer exists (prior :norm operations may have
-                // deleted lines). Stop processing.
-                break;
+                self.run_norm_keys_once(keys, remap);
             }
-
-            // Reset to Normal mode if not already.
-            if !self.engine.mode().is_normal() {
-                self.engine.set_mode(crate::primitives::Mode::Normal);
-            }
-
-            // Feed keys into typeahead.
-            self.engine.feed_keys(keys, remap);
-
-            // Drain all pending keys (full pipeline for each key).
-            let _ = self.drain_pending();
+        } else {
+            self.run_norm_keys_once(keys, remap);
         }
 
         self.engine.undo_tree_mut().set_merge_held(held);

@@ -186,6 +186,7 @@ fn norm_command_builder() {
     if let Effect::NormCommand {
         start_line,
         end_line,
+        at_cursor: false,
         keys,
         remap,
     } = &e.as_slice()[0]

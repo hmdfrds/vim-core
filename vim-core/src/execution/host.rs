@@ -761,7 +761,13 @@ pub enum HostRequest {
     /// Execute normal-mode keystrokes on a line range (`:norm`).
     ///
     /// The engine emits this so the host orchestrator can feed keys through
-    /// the engine for each line in the specified range.
+    /// the engine for each line in the specified range, from its first
+    /// column, or once where the cursor is when `at_cursor` is set.
+    ///
+    /// A command the keys leave unfinished ends after each line (Vim's
+    /// `vgetc()` returns `<Esc>` in `:normal` without keys, `<C-c>` on a
+    /// command line). [`VimSession`](crate::execution::VimSession) runs the
+    /// request itself.
     ExecuteNorm {
         /// Correlation metadata.
         meta: HostRequestMeta,
@@ -769,6 +775,8 @@ pub enum HostRequest {
         start_line: u32,
         /// End line (0-indexed, inclusive).
         end_line: u32,
+        /// The command had no range: its keys run once from the cursor.
+        at_cursor: bool,
         /// Normal-mode keystrokes to execute.
         keys: VimString,
         /// Whether mappings should be expanded while replaying keys.

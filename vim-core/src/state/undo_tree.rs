@@ -676,6 +676,17 @@ impl UndoTree {
         self.merge_depth = 0;
     }
 
+    /// Merge into the group that is open, of an Insert a replay runs in,
+    /// which [`Self::end_merge`] leaves open. Whether one is.
+    pub(crate) const fn begin_merge_in_group(&mut self) -> bool {
+        if self.merging || self.pending.is_none() {
+            return false;
+        }
+        self.merging = true;
+        self.merge_depth = 1;
+        true
+    }
+
     /// Disable undo group merging and commit the merged pending group.
     ///
     /// Called when macro replay ends. Commits the pending group that was

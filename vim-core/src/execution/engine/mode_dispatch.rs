@@ -356,8 +356,19 @@ impl VimEngine {
     /// Before a `:normal`: its keys run in Normal mode without restarting a
     /// `<C-o>` Insert (ex_docmd.c `save_current_state()`). Give the result
     /// back to [`Self::restart_after_normal`].
-    pub(crate) const fn hold_return_for_normal(&mut self) -> crate::primitives::ReturnTo {
-        self.state.take_return_to()
+    ///
+    /// A `<Cmd>` mapping can run one in Insert or Replace, which go on after
+    /// it too (`restore_current_state()` sets `State`).
+    pub(crate) fn hold_return_for_normal(&mut self) -> super::ex_line::HeldReturn {
+        let mode = self.state.mode();
+        super::ex_line::HeldReturn {
+            to: self.state.take_return_to(),
+            eol_line: self
+                .state
+                .insert_state_mut()
+                .and_then(|is| is.ctrl_o_eol_line()),
+            insert: (mode.is_insert() || mode.is_replace()).then_some(mode),
+        }
     }
 
     /// After a `:normal`: the `<C-o>` return goes back
@@ -365,17 +376,26 @@ impl VimEngine {
     /// line, with `text` and `cursor` the host's now.
     pub(crate) fn restart_after_normal(
         &mut self,
-        held: crate::primitives::ReturnTo,
+        held: &super::ex_line::HeldReturn,
         text: &str,
         cursor: usize,
     ) -> Response {
         let mut response = Response::consumed_empty();
-        if held.is_none() {
-            return response;
-        }
-        self.state.set_return_to(held);
-        if self.state.mode() == Mode::Normal {
-            self.maybe_return_to_mode(&mut response, Some((text, cursor)));
+        let normal = self.state.mode().is_normal();
+        if let Some(mode) = held.insert.filter(|_| normal) {
+            self.state.set_mode(mode);
+            response.extend_effects(action_effects::switch_mode(mode));
+            self.begin_restarted_insert(&mut response, Some(text.len()), cursor);
+        } else if !held.to.is_none() {
+            self.state.set_return_to(held.to);
+            if normal {
+                self.maybe_return_to_mode(&mut response, Some((text, cursor)));
+                // An Insert the `:normal` ran took its state; edit.c
+                // `edit()` keeps `ins_at_eol` and `o_lnum`.
+                let offset = Self::last_cursor_in_effects(&response.effects)
+                    .map_or(cursor, crate::primitives::Offset::get);
+                self.restart_past_eol(&mut response, text, offset, held.eol_line);
+            }
         }
         response
     }

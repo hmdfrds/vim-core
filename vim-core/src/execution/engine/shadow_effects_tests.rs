@@ -218,6 +218,7 @@ fn norm_command_is_host_required() {
     let effect = Effect::NormCommand {
         start_line: LineNumber::new(0),
         end_line: LineNumber::new(5),
+        at_cursor: false,
         keys: "dd".into(),
         remap: false,
     };
@@ -490,6 +491,7 @@ fn build_state_search_ui(kind: EffectKind) -> Option<Effect> {
         EffectKind::NormCommand => Effect::NormCommand {
             start_line: ln,
             end_line: ln,
+            at_cursor: false,
             keys: "".into(),
             remap: false,
         },
