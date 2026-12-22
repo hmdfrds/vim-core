@@ -478,6 +478,24 @@ pub fn adjust_change_word_range(text: &str, range: Range, cursor: usize) -> Rang
 /// This is pure: `(text, range) → Range`.
 #[must_use]
 pub fn adjust_yank_word_range(text: &str, range: Range) -> Range {
+    adjust_last_word_step(text, range, range.start().get())
+}
+
+/// [`adjust_yank_word_range`] for a counted motion whose last step starts at
+/// `from`: only that step stops at the line end (textobject.c `fwd_word()`
+/// with `eol` checks `count == 0`).
+pub(crate) fn adjust_last_word_step(text: &str, whole: Range, from: usize) -> Range {
+    let from = from.clamp(whole.start().get(), whole.end().get());
+    let range = Range::from_raw(from, whole.end().get());
+    let adjusted = adjust_word_step(text, range);
+    if adjusted == range {
+        whole
+    } else {
+        whole.with_end(adjusted.end())
+    }
+}
+
+fn adjust_word_step(text: &str, range: Range) -> Range {
     let range_text = range.slice(text);
     if let Some(nl_pos) = range_text.find('\n') {
         let trimmed = range_text[..nl_pos].trim_end();

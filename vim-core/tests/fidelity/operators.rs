@@ -33,6 +33,10 @@ neovim_test!(operators, dd_with_count, "l1\nl2\nl3\nl4", "2dd");
 
 // d with count
 neovim_test!(operators, d2w_two_words, "one two three", "d2w");
+// textobject.c fwd_word(): only the last step stops at a line end.
+neovim_test!(operators, d2w_across_a_line_end, "one\ntwo three", "d2w");
+neovim_test!(operators, d2w_to_a_later_line_end, "one\ntwo\nthree", "d2w");
+neovim_test!(operators, y2w_across_a_line_end, "one\ntwo three", "y2w");
 neovim_test!(operators, d3l_three_right, "hello world", "d3l");
 
 // d with find

@@ -257,10 +257,12 @@ pub use crate::commands::operators::OperatorMotionInput;
 /// dispatch/commands layer where it belongs.
 #[inline]
 pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> CommandResult {
+    use crate::commands::motions::{MotionContext, MotionResult};
     use crate::commands::operators::range::{
-        adjust_change_word_range, adjust_yank_word_range, compute_motion_range_with_sticky,
+        adjust_change_word_range, adjust_last_word_step, compute_motion_range_with_sticky,
     };
     use crate::dispatch::dispatch_motion;
+    use std::num::NonZeroU32;
 
     let operator = input.operator;
     let OperatorMotionInput {
@@ -358,7 +360,17 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
         && matches!(motion, Motion::WordForward | Motion::WORDForward)
     {
         let old_range = range_result.range;
-        range_result.range = adjust_yank_word_range(text, range_result.range);
+        let from = NonZeroU32::new(count.saturating_sub(1)).map_or_else(
+            || cursor.get(),
+            |before| {
+                let ctx = MotionContext::new(text, cursor, before.get(), options);
+                match dispatch_motion(motion, &ctx) {
+                    MotionResult::Position(at) => at.get(),
+                    _ => cursor.get(),
+                }
+            },
+        );
+        range_result.range = adjust_last_word_step(text, range_result.range, from);
         if range_result.range != old_range && range_result.was_promoted {
             range_result.motion_type = MotionType::CharWise;
         }
