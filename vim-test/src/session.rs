@@ -477,7 +477,7 @@ fn capture_marks(engine: &vim_core::execution::VimEngine) -> HashMap<String, usi
     for c in 'a'..='z' {
         if let Some(mn) = MarkName::new(c) {
             if let Some(mark) = state.marks().get(mn) {
-                marks_map.insert(c.to_string(), mark.offset().get());
+                marks_map.insert(c.to_string(), mark.offset().get() + mark.past_end());
             }
         }
     }
@@ -485,7 +485,7 @@ fn capture_marks(engine: &vim_core::execution::VimEngine) -> HashMap<String, usi
     for c in ['[', ']', '<', '>', '.', '^'] {
         if let Some(mn) = MarkName::new(c) {
             if let Some(mark) = state.marks().get(mn) {
-                marks_map.insert(c.to_string(), mark.offset().get());
+                marks_map.insert(c.to_string(), mark.offset().get() + mark.past_end());
             }
         }
     }

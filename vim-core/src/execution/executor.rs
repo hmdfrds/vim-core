@@ -1345,13 +1345,11 @@ fn execute_visual_command<D: Document>(cmd: &Command, ctx: &ExecutionContext<'_,
     let start_mark = ctx
         .state
         .marks()
-        .get(crate::primitives::MarkName::VISUAL_START)
-        .map(Mark::offset);
+        .get(crate::primitives::MarkName::VISUAL_START);
     let end_mark = ctx
         .state
         .marks()
-        .get(crate::primitives::MarkName::VISUAL_END)
-        .map(Mark::offset);
+        .get(crate::primitives::MarkName::VISUAL_END);
 
     let mut visual_ctx = VisualContext::from_cursor_and_selection(
         ctx.doc().text(),
@@ -1359,10 +1357,14 @@ fn execute_visual_command<D: Document>(cmd: &Command, ctx: &ExecutionContext<'_,
         selection,
         current_visual_type,
         last_visual_type,
-        start_mark,
-        end_mark,
+        start_mark.map(Mark::offset),
+        end_mark.map(Mark::offset),
         last_visual_lines,
         last_visual_cursor_at_start,
+    );
+    visual_ctx.last_visual_past_end = (
+        start_mark.map_or(0, Mark::past_end),
+        end_mark.map_or(0, Mark::past_end),
     );
     visual_ctx.tabstop = ctx.options.tabstop();
     visual_ctx.fold_provider = ctx.providers().fold;

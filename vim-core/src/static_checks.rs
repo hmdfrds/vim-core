@@ -42,11 +42,9 @@ assert_eq_size!(Range, [u8; 16]);
 #[cfg(target_pointer_width = "64")]
 assert_eq_size!(Position, [u8; 16]);
 
-// Mark is an Offset + Option<Offset> (topline for viewport context).
-// Thanks to niche-bearing Offset (NonMaxUsize), Option<Offset> is 8 bytes,
-// so Mark = 8 + 8 = 16 bytes (down from 24 before the niche optimization).
+// An Offset, an Option<i32> (the viewport line) and the rest of the column.
 #[cfg(target_pointer_width = "64")]
-assert_eq_size!(Mark, [u8; 16]);
+assert_eq_size!(Mark, [u8; 24]);
 
 // Niche optimization: Option<Offset> fits in a single machine word.
 #[cfg(target_pointer_width = "64")]

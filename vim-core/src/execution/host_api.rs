@@ -1314,6 +1314,12 @@ impl<H: VimHost> VimSession<H> {
             let host_text = self.host.text().to_owned();
             self.engine.set_shadow_text(host_text);
         }
+        if effects.iter().any(|e| matches!(e, Effect::UndoLine { .. })) {
+            let marks = self.engine.marks_mut();
+            marks.keep_on_characters(self.host.text());
+        } else {
+            self.engine.keep_marks_on_characters(&self.host);
+        }
     }
 
     /// The host's text before the engine's last call, copied only when that

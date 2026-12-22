@@ -228,3 +228,8 @@ neovim_test!(marks, yank_to_mark_up, "alpha\nbeta\ngamma\n", "jjmagg y'a Gp");
 
 // Bug hunt: '. after insert + gg
 neovim_test!(marks, dot_mark_after_insert_gg, "one\ntwo\nthree\nfour\n", "3jA added<Esc>gg'.");
+
+// A mark keeps its line and column when its line gets shorter.
+neovim_test!(marks, join_after_visual_mark_past_line, "abcd\n€€\nx", cursor(0, 3), "v<Esc>0DJ");
+neovim_test!(marks, visual_mark_column_survives_short_line, "abcdef\nxy", cursor(0, 4), "v<Esc>0Dixyzuvw<Esc>gvd");
+neovim_test!(marks, mark_past_line_end_stays_on_line, "abcd\nef", cursor(0, 3), "ma0D`aiZ<Esc>");

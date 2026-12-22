@@ -488,14 +488,14 @@ fn dirty_engine_reset_preserves_user_data_clears_transient() {
         .marks()
         .get(mark_b)
         .expect("mark 'b' must survive");
-    assert_eq!(got_mark.offset().get(), 77);
+    assert_eq!(got_mark.offset().get() + got_mark.past_end(), 77);
 
     let got_global = engine
         .state()
         .marks()
         .get(mark_g)
         .expect("global mark 'G' must survive");
-    assert_eq!(got_global.offset().get(), 300);
+    assert_eq!(got_global.offset().get() + got_global.past_end(), 300);
 
     assert_eq!(
         engine.state().jump_list().len(),

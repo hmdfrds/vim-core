@@ -1635,7 +1635,7 @@ fn test_redo_restores_post_change_marks() {
 #[test]
 fn test_undo_preserves_unset_marks() {
     let mut engine = VimEngine::new();
-    let doc = SimpleDocument::new("hello world\nsecond line\n");
+    let doc = SimpleDocument::new("hello world\nsecond line\nand a third line, for the mark\n");
 
     // No marks set initially — the BeginUndoGroup snapshot will have all None
 

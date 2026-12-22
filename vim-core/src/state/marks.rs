@@ -308,6 +308,57 @@ impl Marks {
         // Numbered marks silently ignored (shell manages)
     }
 
+    /// The marks that keep their column when their line changes: named marks
+    /// without a buffer, the Visual marks and `^`.
+    pub(crate) fn with_columns(&self) -> impl Iterator<Item = (MarkName, Mark)> + '_ {
+        let local = self.local_az.iter().enumerate();
+        let local = local.filter_map(|(i, mark)| Some((MarkName::from_local_index(i), (*mark)?)));
+        let special = self
+            .special
+            .iter()
+            .filter(|(name, _)| name.is_visual() || name.is_insert_stop());
+        local.chain(special.chain(&self.named_globals).map(|(&n, &m)| (n, m)))
+    }
+
+    /// Put every mark of this buffer that is inside a character of `text`, or
+    /// past its end, on a character.
+    pub(crate) fn keep_on_characters(&mut self, text: &str) {
+        let marks = self.local_az.iter_mut().flatten();
+        let marks = marks.chain(self.named_globals.values_mut());
+        for mark in marks.chain(self.special.values_mut()) {
+            let at = mark.offset().get();
+            if text.is_char_boundary(at) {
+                continue;
+            }
+            let on = crate::primitives::text_util::snap_to_char_boundary(text, at);
+            *mark = Mark::with_topline_offset(Offset::new(on), mark.topline_offset())
+                .with_past_end(at - on + mark.past_end());
+            self.version += 1;
+        }
+    }
+
+    /// Move the mark `name` to `to` when `is_old` holds for where it is. It
+    /// keeps its viewport line.
+    pub(crate) fn move_if(&mut self, name: MarkName, is_old: impl FnOnce(Mark) -> bool, to: Mark) {
+        let slot = if name.is_local() {
+            let i = (name.char() as u8 - b'a') as usize;
+            self.local_az.get_mut(i).and_then(Option::as_mut)
+        } else if name.is_global() {
+            self.named_globals.get_mut(&name)
+        } else {
+            self.special.get_mut(&name)
+        };
+        let Some(mark) = slot.filter(|mark| is_old(**mark)) else {
+            return;
+        };
+        let moved = Mark::with_topline_offset(to.offset(), mark.topline_offset())
+            .with_past_end(to.past_end());
+        if *mark != moved {
+            *mark = moved;
+            self.version += 1;
+        }
+    }
+
     /// Delete a mark.
     ///
     /// For global marks (A-Z), removes from both `globals` and `named_globals`

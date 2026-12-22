@@ -638,6 +638,7 @@ impl VimEngine {
             // Update stored generation for next call.
             self.shadow_generation = host_gen;
         }
+        self.state.marks_mut().keep_on_characters(ctx.doc().text());
 
         // Increment monotonic keystroke counter for provenance tracking.
         self.keystroke_seq += 1;

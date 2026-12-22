@@ -279,8 +279,13 @@ pub fn reselect(ctx: &VisualContext<'_>) -> CommandResult {
         // Visual marks are not adjusted through text edits (Neovim preserves
         // the original column), so the mark's byte offset may exceed the
         // current line length. We compute the vcol allowing for past-end offsets.
-        let mark_for_curswant = if cursor_at_start { raw_start } else { raw_end };
-        let curswant = compute_unclamped_curswant(ctx.text, mark_for_curswant.get(), ctx.tabstop);
+        let (start_past, end_past) = ctx.last_visual_past_end;
+        let (mark, past) = if cursor_at_start {
+            (raw_start, start_past)
+        } else {
+            (raw_end, end_past)
+        };
+        let curswant = compute_unclamped_curswant(ctx.text, mark.get(), past, ctx.tabstop);
         effects.push(crate::effects::Effect::SetStickyColumn {
             column: Some(crate::primitives::VirtualColumn::new(curswant)),
         });
@@ -335,12 +340,12 @@ fn compute_linewise_end(text: &str, start_offset: usize, lines: usize) -> Offset
 ///   - `+ (col_byte - line_len)` for the extra bytes past the line end
 ///
 /// When the offset is within the line, this is equivalent to `curswant_of`.
-fn compute_unclamped_curswant(text: &str, offset: usize, tabstop: usize) -> usize {
+fn compute_unclamped_curswant(text: &str, offset: usize, past: usize, tabstop: usize) -> usize {
     use crate::commands::helpers::{byte_to_vcol, line_start_for_offset};
 
     let clamped_for_line = offset.min(text.len());
     let ls = line_start_for_offset(text, clamped_for_line);
-    let col_byte = offset.saturating_sub(ls);
+    let col_byte = offset.saturating_sub(ls) + past;
 
     let line = text
         .get(ls..)
@@ -409,16 +414,16 @@ mod tests {
     #[test]
     fn test_unclamped_curswant_within_line() {
         // Offset within line: should behave like normal curswant_of
-        assert_eq!(compute_unclamped_curswant("hello", 3, 8), 3);
-        assert_eq!(compute_unclamped_curswant("hello", 0, 8), 0);
-        assert_eq!(compute_unclamped_curswant("hello", 5, 8), 5);
+        assert_eq!(compute_unclamped_curswant("hello", 3, 0, 8), 3);
+        assert_eq!(compute_unclamped_curswant("hello", 0, 0, 8), 0);
+        assert_eq!(compute_unclamped_curswant("hello", 5, 0, 8), 5);
     }
 
     #[test]
     fn test_unclamped_curswant_past_line_end() {
         // Offset past line end: should return vcol(line_end) + extra bytes
-        assert_eq!(compute_unclamped_curswant("Xorld", 6, 8), 6);
-        assert_eq!(compute_unclamped_curswant("orld", 6, 8), 6);
-        assert_eq!(compute_unclamped_curswant("ab", 5, 8), 5);
+        assert_eq!(compute_unclamped_curswant("Xorld", 6, 0, 8), 6);
+        assert_eq!(compute_unclamped_curswant("orld", 6, 0, 8), 6);
+        assert_eq!(compute_unclamped_curswant("ab", 5, 0, 8), 5);
     }
 }

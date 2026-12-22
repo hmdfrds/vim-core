@@ -3,6 +3,7 @@
 //! Contains the effect-scanning loop from `execute_command` and the
 //! dot-repeat text injection logic, decomposed into ≤60-line helpers.
 
+use super::mark_columns::{BatchText, TextEdit};
 use crate::commands::insert::effects as insert_effects;
 use crate::effects::Effect;
 use crate::execution::response::Response;
@@ -142,6 +143,8 @@ pub(crate) fn process_effects_with_text(
     // Capture belloff from state (synced from VimOptions by the engine).
     let belloff = state.belloff();
 
+    let mut batch = text.map(BatchText::new);
+
     response.effects.retain_mut(|effect| {
         // ── Bell filtering: belloff option and rate limiting ─────────
         if matches!(effect, Effect::Bell) {
@@ -191,8 +194,14 @@ pub(crate) fn process_effects_with_text(
             }
         }
 
-        let disposition =
-            process_one_effect(effect, state, parser, was_repeating, text, undolevels_max);
+        let edit = TextEdit::of(effect);
+        let mut process = |state: &mut VimState| {
+            process_one_effect(effect, state, parser, was_repeating, text, undolevels_max)
+        };
+        let disposition = match &mut batch {
+            Some(batch) => batch.keep_marks(state, edit, process),
+            None => process(state),
+        };
 
         // Track undo/redo cursor from the last navigation step.
         // This is read after process_one_effect has populated the steps.
@@ -1370,7 +1379,12 @@ pub(crate) fn sync_effect_with_text(
             let _ = process_one_effect(&mut cloned, state, parser, false, doc_text, None);
         }
         _ => {
-            sync_one_effect_readonly(effect, state, parser, doc_text);
+            let mut sync =
+                |state: &mut VimState| sync_one_effect_readonly(effect, state, parser, doc_text);
+            match doc_text.map(BatchText::new) {
+                Some(mut batch) => batch.keep_marks(state, TextEdit::of(effect), sync),
+                None => sync(state),
+            }
         }
     }
 }
@@ -1756,13 +1770,20 @@ pub(crate) fn sync_effects_with_text(
     effects: &mut [Effect],
     doc_text: Option<&str>,
 ) {
+    let mut batch = doc_text.map(BatchText::new);
     for effect in effects.iter_mut() {
         match effect {
             Effect::EndUndoGroup { .. } | Effect::Undo { .. } | Effect::Redo { .. } => {
                 let _ = process_one_effect(effect, state, parser, false, doc_text, None);
             }
             _ => {
-                sync_one_effect_readonly(effect, state, parser, doc_text);
+                let mut sync = |state: &mut VimState| {
+                    sync_one_effect_readonly(effect, state, parser, doc_text);
+                };
+                match &mut batch {
+                    Some(batch) => batch.keep_marks(state, TextEdit::of(effect), sync),
+                    None => sync(state),
+                }
             }
         }
     }
@@ -1961,11 +1982,13 @@ fn adjust_visual_marks_cross_line(
                 // Mark is inside deleted range. Neovim's ONE_ADJUST_NODEL moves
                 // the mark to line1 (the first deleted line) preserving its column.
                 // In byte-offset terms: line_start_of(pos) + column_of(val).
+                // `BatchText::keep_marks` then puts it on a character.
                 if let Some(t) = text {
-                    let line_start_pos = t[..pos].rfind('\n').map_or(0, |i| i + 1);
-                    let mark_line_start = t[..val.min(t.len())].rfind('\n').map_or(0, |i| i + 1);
-                    let col = val - mark_line_start;
-                    line_start_pos + col
+                    let line_start = |at: usize| {
+                        let before = t.get(..at.min(t.len())).unwrap_or_default();
+                        before.rfind('\n').map_or(0, |i| i + 1)
+                    };
+                    line_start(pos) + (val - line_start(val))
                 } else {
                     pos
                 }

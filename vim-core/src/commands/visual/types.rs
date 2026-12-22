@@ -25,6 +25,10 @@ pub struct VisualContext<'text> {
 
     /// Last visual marks (start, end).
     pub last_visual_marks: Option<(Offset, Offset)>,
+    /// How far the columns of those marks reach past them ([`Mark::past_end`]).
+    ///
+    /// [`Mark::past_end`]: crate::primitives::Mark::past_end
+    pub last_visual_past_end: (usize, usize),
 
     /// Number of lines in last visual selection (for linewise `gv` reselection).
     ///
@@ -77,6 +81,7 @@ impl<'text> VisualContext<'text> {
             current_visual_type: None,
             last_visual_type: None,
             last_visual_marks: None,
+            last_visual_past_end: (0, 0),
             last_visual_lines: None,
             last_visual_cursor_at_start: None,
             tabstop: 4,
