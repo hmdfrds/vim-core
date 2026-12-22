@@ -228,6 +228,27 @@ fn an_option_this_build_lacks_takes_every_form_that_sets_it() {
     assert_eq!(engine.options(), &before);
 }
 
+/// vim-core keeps the column, as with Neovim's 'nostartofline', so it
+/// says that it does not do the other.
+#[test]
+fn turning_on_startofline_is_e519() {
+    let mut engine = VimEngine::new();
+    for command in ["startofline", "sol", "invsol", "sol!", "nosol!"] {
+        assert_eq!(
+            error(&mut engine, &format!("set {command}")),
+            format!("E519: Option not supported: {command}")
+        );
+    }
+    for command in ["set nostartofline", "set nosol", "set sol&"] {
+        assert_eq!(run_ex(&mut engine, command), (vec![], vec![]), ":{command}");
+    }
+    for command in ["set startofline?", "set sol?", "set nosol?"] {
+        let (messages, errors) = run_ex(&mut engine, command);
+        assert_eq!(messages, ["nostartofline"], ":{command}");
+        assert_eq!(errors, Vec::<String>::new(), ":{command}");
+    }
+}
+
 #[test]
 fn asking_for_an_option_this_build_lacks_is_e519() {
     // do_set_option(): a query of a hidden option, or a bare name of one
