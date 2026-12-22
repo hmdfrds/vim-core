@@ -31,7 +31,7 @@ use crate::commands::actions::indent::{indent_effect, shift_indent};
 use crate::commands::helpers::{curswant_of, line_start_for_offset, vcol_to_byte};
 use crate::commands::CommandResult;
 use crate::effects::Effects;
-use crate::primitives::{MarkName, Offset};
+use crate::primitives::{prev_char_boundary, MarkName, Offset};
 
 /// Apply a signed delta to a usize offset, clamping to 0 instead of wrapping
 /// to a huge value when the result would be negative.
@@ -171,7 +171,7 @@ fn execute_shift(ctx: &OperatorContext<'_>, direction: ShiftDirection) -> Comman
     let clamped_byte = if new_first_line.is_empty() {
         0
     } else {
-        byte_in_new.min(first_line_len.saturating_sub(1))
+        byte_in_new.min(prev_char_boundary(&new_first_line, first_line_len))
     };
     let new_cursor = Offset::new(first_line_start + clamped_byte);
 

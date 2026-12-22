@@ -71,11 +71,12 @@ fn line_range_of(text: &str, line: usize) -> (usize, usize) {
 /// When the undo cursor lands on a newline at end of a non-empty line,
 /// backs up to the last character before the newline.
 fn clamp_undo_cursor(text: &str, raw: usize) -> usize {
+    use crate::primitives::text_util::{prev_char_boundary, snap_to_char_boundary};
     if text.is_empty() {
         return 0;
     }
-    let max = crate::primitives::text_util::prev_char_boundary(text, text.len());
-    let clamped = raw.min(max);
+    let max = prev_char_boundary(text, text.len());
+    let clamped = snap_to_char_boundary(text, raw.min(max));
     if clamped < text.len() && text.as_bytes()[clamped] == b'\n' && clamped > 0 {
         let before = clamped - 1;
         if text.as_bytes()[before] != b'\n' {

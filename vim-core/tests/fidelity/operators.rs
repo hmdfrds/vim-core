@@ -610,3 +610,5 @@ neovim_test!(operators, d99w_past_end_multibyte, "a\nbé", "d99w");
 neovim_test!(operators, d99W_past_end_multibyte, "x a\nb é", cursor(0, 2), "d99W");
 neovim_test!(operators, c2w_goes_over_empty_line, "foo\n\nbar x", "c2wZ<Esc>");
 neovim_test!(operators, dvw_last_word_is_exclusive, "foo bar\nx", cursor(0, 4), "dvw");
+neovim_test!(operators, shift_w_last_line_after_empty_line, "x\n\n\ty_z\n", cursor(2, 1), ":set noet ts=8 sw=8<CR>>w");
+neovim_test!(operators, gu_underscore_last_line_undo_multibyte, "€\nÉ", cursor(1, 0), "gu_u");

@@ -460,6 +460,27 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
         None => range_result.motion_type, // No force: use motion's natural type
     };
 
+    // A linewise range at the end of the text starts at the line break before
+    // it, for a delete. An operator that keeps the lines has no use for it.
+    let keeps_lines = matches!(
+        operator,
+        Operator::Indent
+            | Operator::Outdent
+            | Operator::Uppercase
+            | Operator::Lowercase
+            | Operator::ToggleCase
+            | Operator::Rot13
+            | Operator::Rot47
+    );
+    if keeps_lines && motion_type.is_line_wise() {
+        let first = cursor.get().min(range_result.motion_target);
+        let first = crate::commands::helpers::line_start_for_offset(text, first);
+        if range_result.range.start().get() + 1 == first {
+            let end = range_result.range.end().get();
+            range_result.range = crate::primitives::Range::from_raw(first, end);
+        }
+    }
+
     // Vi blank-line delete promotion (Neovim ops.c:742-757): when a charwise
     // delete spans multiple lines, only white space follows its end on the
     // last line, and the start is in the indent, promote to linewise.
