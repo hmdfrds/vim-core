@@ -999,6 +999,12 @@ impl<H: VimHost> VimSession<H> {
         // Noted after the loop: the rest of the batch (`:w | normal x`) runs
         // before the deferred file requests hold keys.
         let mut deferred = Vec::new();
+        // The `:normal` commands of one command line, as `:g` leaves one for
+        // each line, are one undo step: no key is typed between them.
+        let is_norm = |r: &&HostRequest| matches!(r, HostRequest::ExecuteNorm { .. });
+        let scope = (requests.iter().filter(is_norm).count() > 1)
+            .then(|| self.begin_normal().ok())
+            .flatten();
         for request in requests {
             // Intercept window navigation requests → DeferredAction.
             // These are handled by the caller via ProcessResult::deferred_actions
@@ -1028,7 +1034,11 @@ impl<H: VimHost> VimSession<H> {
             } = *request
             {
                 let lines = (!at_cursor).then_some(start_line..=end_line);
-                self.execute_norm_command(lines, keys, remap);
+                if scope.is_some() {
+                    self.run_norm_keys(lines, keys, remap);
+                } else {
+                    self.execute_norm_command(lines, keys, remap);
+                }
                 // Auto-complete the request so the engine doesn't wait forever.
                 let success = HostResult::Success {
                     id: meta.id,
@@ -1073,6 +1083,9 @@ impl<H: VimHost> VimSession<H> {
                     }
                 }
             }
+        }
+        if let Some(scope) = scope {
+            self.end_normal(scope);
         }
         for id in deferred {
             self.engine.note_deferred(id);
@@ -1476,19 +1489,56 @@ impl<H: VimHost> VimSession<H> {
         if keys.is_empty() {
             return;
         }
-        if let Err(err) = self.engine.enter_normal() {
-            self.deliver_effects(crate::commands::ex::effects::show_error(err).as_slice());
-            return;
+        match self.begin_normal() {
+            Ok(scope) => {
+                self.run_norm_keys(lines, keys, remap);
+                self.end_normal(scope);
+            }
+            Err(err) => {
+                self.deliver_effects(crate::commands::ex::effects::show_error(err).as_slice());
+            }
         }
+    }
+
+    /// Put away what waits behind the `:normal` commands of a command line,
+    /// and open one undo step for all their keys: they are not typed, so
+    /// Vim's u_sync() does not run between them (getchar.c
+    /// `may_sync_undo()`). In a macro they join the macro's step.
+    fn begin_normal(&mut self) -> Result<NormalScope, crate::errors::VimError> {
+        self.engine.enter_normal()?;
         let held = self.engine.hold_return_for_normal();
         let typeahead = self.engine.save_typeahead();
-        self.run_norm_keys(lines, keys, remap);
-        self.engine.restore_typeahead(typeahead);
+        let wrap = if self.engine.undo_tree_mut().begin_merge_in_group() {
+            // The host has the group of an Insert open.
+            let _ = self.engine.undo_tree_mut().take_merged_node();
+            let _ = self.engine.undo_tree_mut().set_host_group_open(true);
+            true
+        } else {
+            if !self.engine.undo_tree().is_merging() {
+                self.engine.undo_tree_mut().begin_merge();
+            }
+            self.open_replay_group()
+        };
+        Ok(NormalScope {
+            held,
+            typeahead,
+            wrap,
+            merge_held: self.engine.undo_tree_mut().hold_merge(),
+        })
+    }
+
+    fn end_normal(&mut self, scope: NormalScope) {
+        self.engine.undo_tree_mut().set_merge_held(scope.merge_held);
+        if scope.wrap {
+            self.engine.end_undo_merge();
+            self.close_replay_group();
+        }
+        self.engine.restore_typeahead(scope.typeahead);
         self.engine.leave_normal();
         let cursor = self.host.cursor_offset();
         let response = self
             .engine
-            .restart_after_normal(&held, self.host.text(), cursor);
+            .restart_after_normal(&scope.held, self.host.text(), cursor);
         self.deliver_effects(response.effects());
     }
 
@@ -1531,22 +1581,6 @@ impl<H: VimHost> VimSession<H> {
         keys: &str,
         remap: bool,
     ) {
-        // One undo step for all its keys on every line: they are not typed,
-        // so Vim's u_sync() does not run between them (getchar.c
-        // `may_sync_undo()`). In a macro they join the macro's step.
-        let wrap = if self.engine.undo_tree_mut().begin_merge_in_group() {
-            // The host has the group of an Insert open.
-            let _ = self.engine.undo_tree_mut().take_merged_node();
-            let _ = self.engine.undo_tree_mut().set_host_group_open(true);
-            true
-        } else {
-            if !self.engine.undo_tree().is_merging() {
-                self.engine.undo_tree_mut().begin_merge();
-            }
-            self.open_replay_group()
-        };
-        let held = self.engine.undo_tree_mut().hold_merge();
-
         if let Some(lines) = lines {
             for line in lines {
                 // The lines before may have changed the text and line count.
@@ -1562,13 +1596,16 @@ impl<H: VimHost> VimSession<H> {
         } else {
             self.run_norm_keys_once(keys, remap);
         }
-
-        self.engine.undo_tree_mut().set_merge_held(held);
-        if wrap {
-            self.engine.end_undo_merge();
-            self.close_replay_group();
-        }
     }
+}
+
+/// What [`VimSession::end_normal`] puts back.
+struct NormalScope {
+    held: crate::execution::engine::HeldReturn,
+    typeahead: crate::execution::engine::SavedTypeahead,
+    /// Whether the merge and the host's group are its own.
+    wrap: bool,
+    merge_held: bool,
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

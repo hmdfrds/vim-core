@@ -222,6 +222,9 @@ fn every_group_closes_and_carries_its_node() {
         "qqxqqwq:norm @q@w<CR>",
         ":norm A;<CR>",
         ":%norm A;<CR>",
+        ":g/abc/norm xA;<CR>",
+        "ia<C-o>:g/abc/norm xA;<CR>b<Esc>",
+        "qq:g/abc/norm x<CR>q@q",
         ":norm ifoo<lt>C-o>x<CR>",
         "ifoo<C-o>:norm A;<CR>bar<Esc>",
         "qq:norm A;<CR>jq@q",
@@ -316,6 +319,56 @@ fn insert_ctrl_o_makes_an_undo_step_on_each_side() {
 fn normal_is_one_undo_step() {
     assert_eq!(undone(":norm xguu<CR>").len(), 2);
     assert_eq!(undone(":%norm xx<CR>"), ["c def ghi\nc jkl\n", TEXT]);
+}
+
+/// So are the `:normal` commands `:g` runs, one on each line: no key is typed
+/// between them (getchar.c `may_sync_undo()`).
+#[test]
+fn global_with_normal_is_one_undo_step() {
+    for (keys, text) in [
+        (":g/abc/norm xx<CR>", "c def ghi\nc jkl\n"),
+        (":g/abc/norm A;<CR>", "abc def ghi;\nabc jkl;\n"),
+        (":v/zz/.norm x<CR>", "bc def ghi\nbc jkl\n"),
+        ("qq:g/abc/norm x<CR>q", "bc def ghi\nbc jkl\n"),
+        (
+            ":nnoremap Z :g/abc/norm x<lt>CR>x<CR>Z",
+            "bc def ghi\nc jkl\n",
+        ),
+    ] {
+        for shadow in [false, true] {
+            let tag = format!("{keys}, shadow {shadow}");
+            let mut s = session_with(shadow);
+            feed(&mut s, keys);
+            assert_eq!(s.host().text, text, "{tag}");
+            check_steps(&mut s, &tag);
+            // The `x` of the mapping has a step of its own.
+            let steps = if keys.contains("Z") { 2 } else { 1 };
+            assert_eq!(s.host().steps.len(), steps, "{tag}");
+        }
+    }
+}
+
+/// The Insert around them goes on once, after the last: that of `<C-o>`, and
+/// that of `<Cmd>`, whose step they join.
+#[test]
+fn global_with_normal_inside_insert_goes_back_once() {
+    for (keys, first, steps) in [
+        ("iq<C-o>:g/abc/norm A;<CR>r<Esc>", "qabc def ghi;", 3),
+        (
+            ":inoremap Q <lt>Cmd>g/abc/norm A;<lt>CR><CR>iqQr<Esc>",
+            "qabc def ghi;",
+            1,
+        ),
+    ] {
+        for shadow in [false, true] {
+            let tag = format!("{keys}, shadow {shadow}");
+            let mut s = session_with(shadow);
+            feed(&mut s, keys);
+            assert_eq!(s.host().text, format!("{first}\nabc jklr;\n"), "{tag}");
+            assert_eq!(s.host().steps.len(), steps, "{tag}");
+            check_steps(&mut s, &tag);
+        }
+    }
 }
 
 /// `u` in a replay undoes the replay's own change first (undo.c `u_undo()`
@@ -470,6 +523,8 @@ fn random_replays_keep_the_hosts_steps() {
         "vd",
         "iaQc<Esc>",
         "iaPc<Esc>",
+        "iaGc<Esc>",
+        "ia<C-o>:g/b/norm xuA;<CR>b<Esc>",
         "i<Esc>",
         "fz",
         "J",
@@ -528,7 +583,7 @@ fn random_replays_keep_the_hosts_steps() {
             );
             feed(
                 &mut s,
-                ":inoremap Q <lt>Cmd>norm xA;<lt>CR><CR>:inoremap P <lt>Cmd>norm xux<lt>CR><CR>",
+                ":inoremap Q <lt>Cmd>norm xA;<lt>CR><CR>:inoremap P <lt>Cmd>norm xux<lt>CR><CR>:inoremap G <lt>Cmd>g/b/norm uxA;<lt>CR><CR>",
             );
             let tag = format!("{tag}, shadow {shadow}");
             let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

@@ -25,6 +25,7 @@ mod command_line_exec;
 mod conditionals;
 mod coordinators;
 mod ex_line;
+pub(crate) use ex_line::{HeldReturn, SavedTypeahead};
 mod external_edit;
 pub(crate) mod hooks;
 mod host_completion;
