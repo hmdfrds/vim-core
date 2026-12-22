@@ -450,6 +450,11 @@ impl TypeaheadBuffer {
         Some(entry)
     }
 
+    /// Take the entries of the main buffer out.
+    pub(in crate::execution::engine) fn take_entries(&mut self) -> Vec<TypeaheadEntry> {
+        self.buf.drain(..).collect()
+    }
+
     /// Whether the main buffer is empty.
     ///
     /// Note: this does NOT consider the pending sub-buffer. Use

@@ -748,12 +748,17 @@ impl UndoTree {
     /// holds, which the undo undoes first (undo.c `undo_time()` and
     /// `u_undo()` call `u_sync(TRUE)`). The merge goes on with a new group.
     pub(crate) fn split_merge(&mut self, cursor_after: Offset, timestamp: u64) {
-        if !self.merging || !self.pending_has_edits() {
+        if !self.merging {
             return;
         }
-        self.merging = false;
-        self.split_node = self.end_group(cursor_after, timestamp, None);
-        self.merging = true;
+        if self.pending_has_edits() {
+            self.merging = false;
+            self.split_node = self.end_group(cursor_after, timestamp, None);
+            self.merging = true;
+        } else {
+            // It describes the text before the undo.
+            self.pending = None;
+        }
         self.merge_depth = 0;
     }
 

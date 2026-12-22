@@ -1194,19 +1194,16 @@ impl<H: VimHost> VimSession<H> {
 
         // One group around a macro replay, whose keys' own groups the engine
         // leaves out, unless a `:normal` or a macro has it open already.
-        let wrap = self.engine.undo_tree().is_merging()
-            && !self.engine.undo_tree_mut().set_host_group_open(true);
-        if wrap {
-            let _ = self.engine.undo_tree_mut().take_merged_node();
-            self.host.apply_effects(&[Effect::BeginUndoGroup {
-                cursor_strategy: crate::primitives::UndoCursorStrategy::FirstEdit,
-            }]);
-        }
+        let mut wrap = self.open_replay_group();
 
         let mut host_requests = Vec::new();
         let mut iterations: u32 = 0;
 
         while let Some(output) = self.engine.drain_next_key() {
+            if wrap && !self.engine.undo_tree().is_merging() {
+                self.close_replay_group();
+                wrap = false;
+            }
             iterations += 1;
             if iterations > MAX_DRAIN_ITERATIONS {
                 self.engine.abort_replay();
@@ -1234,6 +1231,8 @@ impl<H: VimHost> VimSession<H> {
             self.sync_internal_undo_nodes(pre_text.as_deref());
             self.handle_sync_requests(response.host_requests(), &mut host_requests, 0);
             self.type_by_host(response.host_type_request(), &mut host_requests);
+            // A key of a mapping can start a macro.
+            wrap |= self.open_replay_group();
 
             // Typed keys held behind a file request survive the
             // flush and run next (getchar.c `flush_buffers()` with
@@ -1251,6 +1250,20 @@ impl<H: VimHost> VimSession<H> {
         }
 
         host_requests
+    }
+
+    /// Open the host's group around a replay when the engine merges the
+    /// replay's changes and the host has none open. Whether it did.
+    fn open_replay_group(&mut self) -> bool {
+        let open = self.engine.undo_tree().is_merging()
+            && !self.engine.undo_tree_mut().set_host_group_open(true);
+        if open {
+            let _ = self.engine.undo_tree_mut().take_merged_node();
+            self.host.apply_effects(&[Effect::BeginUndoGroup {
+                cursor_strategy: crate::primitives::UndoCursorStrategy::FirstEdit,
+            }]);
+        }
+        open
     }
 
     /// Close the host's group around a replay under the node its merge
@@ -1473,16 +1486,10 @@ impl<H: VimHost> VimSession<H> {
         // One undo step for all its keys on every line: they are not typed,
         // so Vim's u_sync() does not run between them (getchar.c
         // `may_sync_undo()`). In a macro they join the macro's step.
-        let wrap = !self.engine.undo_tree_mut().set_host_group_open(true);
-        if wrap {
-            let _ = self.engine.undo_tree_mut().take_merged_node();
-            if !self.engine.undo_tree().is_merging() {
-                self.engine.undo_tree_mut().begin_merge();
-            }
-            self.host.apply_effects(&[Effect::BeginUndoGroup {
-                cursor_strategy: crate::primitives::UndoCursorStrategy::FirstEdit,
-            }]);
+        if !self.engine.undo_tree().is_merging() {
+            self.engine.undo_tree_mut().begin_merge();
         }
+        let wrap = self.open_replay_group();
         let held = self.engine.undo_tree_mut().hold_merge();
 
         let start = start_line as usize;

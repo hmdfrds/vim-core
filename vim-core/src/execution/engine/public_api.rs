@@ -1478,11 +1478,8 @@ impl VimEngine {
             return None;
         }
         // Priority 1: Typeahead buffer (mapping expansion RHS, feedkeys)
-        if let Some(entry) = self.typeahead.buffer.pop_front() {
-            self.typeahead.last_drained_flags = entry.flags;
-            self.typeahead.last_drained_tags = entry.tags;
-            self.typeahead.last_drained_stroke = entry.stroke;
-            return Some(MacroOutput::Key(entry.key));
+        if let Some(key) = self.pop_typeahead_key() {
+            return Some(MacroOutput::Key(key));
         }
         // Priority 2: Macro frame stack
         if let Some(output) = self.pump_macro_key() {
@@ -1498,6 +1495,10 @@ impl VimEngine {
             self.typeahead.last_drained_flags = super::typeahead::TypeaheadFlags::macro_key();
             return Some(output);
         }
+        // The keys that waited behind the macro that just ended.
+        if let Some(key) = self.pop_typeahead_key() {
+            return Some(MacroOutput::Key(key));
+        }
         self.typeahead.macro_effect_counter = 0;
         // Macro replay finished — commit the merged undo group so the
         // entire N@a produces a single undo entry (Vim behavior).
@@ -1511,6 +1512,14 @@ impl VimEngine {
             }
         }
         None
+    }
+
+    fn pop_typeahead_key(&mut self) -> Option<crate::keymap::KeyEvent> {
+        let entry = self.typeahead.buffer.pop_front()?;
+        self.typeahead.last_drained_flags = entry.flags;
+        self.typeahead.last_drained_tags = entry.tags;
+        self.typeahead.last_drained_stroke = entry.stroke;
+        Some(entry.key)
     }
 
     /// Whether there are keys waiting to be processed.

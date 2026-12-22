@@ -208,6 +208,8 @@ fn result_completed_no_changes() {
         text_effects: Vec::new(),
         other_effects: Vec::new(),
         final_cursor: None,
+        selection: None,
+        handoff: None,
         status: ShadowStatus::Completed,
     };
     assert!(result.text_effects.is_empty());
@@ -223,6 +225,8 @@ fn result_completed_with_text_effect() {
         text_effects: vec![text_effect],
         other_effects: Vec::new(),
         final_cursor: Some(5),
+        selection: None,
+        handoff: None,
         status: ShadowStatus::Completed,
     };
     assert_eq!(result.text_effects.len(), 1);
@@ -236,6 +240,8 @@ fn result_completed_with_other_effects() {
         text_effects: Vec::new(),
         other_effects: vec![Effect::ClearMessage, Effect::CenterCursor],
         final_cursor: Some(10),
+        selection: None,
+        handoff: None,
         status: ShadowStatus::Completed,
     };
     assert_eq!(result.other_effects.len(), 2);
@@ -248,6 +254,8 @@ fn result_aborted_host_interaction() {
         text_effects: Vec::new(),
         other_effects: Vec::new(),
         final_cursor: None,
+        selection: None,
+        handoff: None,
         status: ShadowStatus::Aborted {
             reason: ShadowAbortReason::HostInteractionRequired,
             keys_processed: 3,
@@ -268,6 +276,8 @@ fn result_aborted_engine_error() {
         text_effects: Vec::new(),
         other_effects: Vec::new(),
         final_cursor: None,
+        selection: None,
+        handoff: None,
         status: ShadowStatus::Aborted {
             reason: ShadowAbortReason::EngineError,
             keys_processed: 0,
@@ -282,21 +292,6 @@ fn result_aborted_engine_error() {
     );
 }
 
-#[test]
-fn result_clone() {
-    let result = ShadowResult {
-        text_effects: vec![Effect::insert(Offset::new(0), "x")],
-        other_effects: vec![Effect::ClearMessage],
-        final_cursor: Some(1),
-        status: ShadowStatus::Completed,
-    };
-    let cloned = result.clone();
-    assert_eq!(cloned.text_effects.len(), 1);
-    assert_eq!(cloned.other_effects.len(), 1);
-    assert_eq!(cloned.final_cursor, Some(1));
-    assert_eq!(cloned.status, ShadowStatus::Completed);
-}
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // Helper: push macro frames for shadow replay tests
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -309,6 +304,7 @@ fn push_macro_keys(engine: &mut VimEngine, keys: &str) {
         cursor: 0,
         remaining_repeats: NonZeroU32::MIN,
         tags: crate::primitives::Tags::new(),
+        after: Vec::new(),
     });
     let _ = engine
         .state
@@ -342,7 +338,7 @@ fn shadow_replay_empty_macro_stack() {
 #[test]
 fn shadow_replay_x_deletes_char() {
     let mut engine = VimEngine::new();
-    push_macro_keys(&mut engine, "x");
+    engine.feed_keys("x", false);
 
     let result = engine.execute_shadow_replay(
         "hello".to_owned(),
@@ -393,10 +389,9 @@ fn shadow_replay_clears_fork_active_on_completion() {
 }
 
 #[test]
-fn shadow_replay_multiple_keys() {
+fn shadow_replay_stops_after_each_undo_step() {
     let mut engine = VimEngine::new();
-    // Two x commands should delete two characters
-    push_macro_keys(&mut engine, "xx");
+    engine.feed_keys("xx", false);
 
     let result = engine.execute_shadow_replay(
         "hello".to_owned(),
@@ -405,15 +400,22 @@ fn shadow_replay_multiple_keys() {
         None,
         crate::document::Providers::default(),
     );
-    assert_eq!(result.status, ShadowStatus::Completed);
-    // Both 'h' and 'e' should be deleted, producing a single diff effect
+    // One group of the host has one node: the next `x` gets its own.
+    assert_eq!(
+        result.status,
+        ShadowStatus::Aborted {
+            reason: ShadowAbortReason::HostInteractionRequired,
+            keys_processed: 1,
+        }
+    );
     assert_eq!(result.text_effects.len(), 1);
+    assert!(engine.has_pending_keys());
 }
 
 #[test]
 fn shadow_replay_dd_deletes_line() {
     let mut engine = VimEngine::new();
-    push_macro_keys(&mut engine, "dd");
+    engine.feed_keys("dd", false);
 
     let result = engine.execute_shadow_replay(
         "hello\nworld\n".to_owned(),

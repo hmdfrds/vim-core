@@ -1232,24 +1232,8 @@ impl VimEngine {
                     Effect::BeginUndoGroup { .. } | Effect::EndUndoGroup { .. }
                 )
             });
-            // An undo committed the replay's changes so far: the host's
-            // group around the replay closes before it and opens again.
-            if let Some(node) = self.state.undo_tree_mut().take_split_node() {
-                let at = response
-                    .effects
-                    .iter()
-                    .position(|e| matches!(e, Effect::Undo { .. } | Effect::Redo { .. }))
-                    .unwrap_or(0);
-                response.effects.insert(
-                    at,
-                    Effect::EndUndoGroup {
-                        node_id: Some(node),
-                    },
-                );
-                response.effects.push(Effect::BeginUndoGroup {
-                    cursor_strategy: crate::primitives::UndoCursorStrategy::FirstEdit,
-                });
-            }
+            let split = self.state.undo_tree_mut().take_split_node();
+            close_group_around_undo(&mut response.effects, split);
         }
 
         if !self.fork_active {
@@ -1480,6 +1464,7 @@ impl VimEngine {
             }
         );
 
+        let merging = self.state.undo_tree().is_merging();
         let node_before_shadow = self.state.undo_tree().current();
         self.whole_text_copies += 1;
         let result =
@@ -1508,7 +1493,7 @@ impl VimEngine {
             allow(unused_variables, reason = "read by the trace")
         )]
         let shadow_text_changed = !result.text_effects.is_empty();
-        if self.state.undo_tree().is_merging() {
+        if merging {
             // The host has one group open around the `:normal`.
             response.effects.extend(result.text_effects);
         } else {
@@ -1522,6 +1507,12 @@ impl VimEngine {
             response
                 .effects
                 .push(Effect::set_cursor(Offset::new(cursor)));
+        }
+        response.effects.extend(result.selection);
+        if let Some(handoff) = result.handoff {
+            let mut handoff = self.register_pending_host_requests(handoff);
+            response.effects.append(&mut handoff.effects);
+            response.host_requests.append(&mut handoff.host_requests);
         }
 
         trace_event!(
@@ -1837,6 +1828,42 @@ impl VimEngine {
 #[path = "engine_tests.rs"]
 mod tests;
 
+/// Put each undo and redo of a replay outside the host's group around it:
+/// the group closes before it, under the node of the replay's changes so far
+/// (`split`, `None` when there are none), and opens again after it.
+fn close_group_around_undo(
+    effects: &mut smallvec::SmallVec<[Effect; 4]>,
+    split: Option<crate::primitives::NodeId>,
+) {
+    let is_undo = |e: &Effect| matches!(e, Effect::Undo { .. } | Effect::Redo { .. });
+    let mut node_id = split;
+    if !effects.iter().any(is_undo) {
+        // The undo found no change to go to.
+        if node_id.is_some() {
+            effects.push(Effect::EndUndoGroup { node_id });
+            effects.push(Effect::BeginUndoGroup {
+                cursor_strategy: crate::primitives::UndoCursorStrategy::FirstEdit,
+            });
+        }
+        return;
+    }
+    let mut out = smallvec::SmallVec::with_capacity(effects.len() + 2);
+    for effect in std::mem::take(effects) {
+        if is_undo(&effect) {
+            out.push(Effect::EndUndoGroup {
+                node_id: node_id.take(),
+            });
+            out.push(effect);
+            out.push(Effect::BeginUndoGroup {
+                cursor_strategy: crate::primitives::UndoCursorStrategy::FirstEdit,
+            });
+        } else {
+            out.push(effect);
+        }
+    }
+    *effects = out;
+}
+
 /// The undo markers and text a host gets for a shadow replay: `markers`
 /// are the fork's `BeginUndoGroup` and `EndUndoGroup` in order, `text` the
 /// coalesced diff. A group the host had open when the fork began is closed
@@ -1889,9 +1916,18 @@ fn host_undo_groups(
     };
     let mut out = Vec::new();
     if text.is_empty() {
-        if open_at_start {
+        if !open_at_start && last_node.is_some() {
+            // A command that changed nothing has a node as well.
+            out.push(Effect::BeginUndoGroup {
+                cursor_strategy: first_strategy
+                    .unwrap_or(crate::primitives::UndoCursorStrategy::FirstEdit),
+            });
+        }
+        if open_at_start || last_node.is_some() {
             if let Some(node_id) = first_close {
-                out.push(Effect::EndUndoGroup { node_id });
+                out.push(Effect::EndUndoGroup {
+                    node_id: node_id.or(last_node),
+                });
             }
         }
         if open_at_end && (closed || !open_at_start) {

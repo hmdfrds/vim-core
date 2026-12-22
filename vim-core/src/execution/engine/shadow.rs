@@ -102,7 +102,7 @@ pub(in crate::execution::engine) enum ShadowStatus {
 /// - `other_effects`: coalesced UI/state effects from the deferred buffer.
 /// - `final_cursor`: final cursor byte offset after all keys, if known.
 /// - `status`: whether the run completed, aborted, or is still active.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(in crate::execution::engine) struct ShadowResult {
     /// Diff-based text effect (0 or 1 entries).
     ///
@@ -120,6 +120,13 @@ pub(in crate::execution::engine) struct ShadowResult {
     ///
     /// `None` if no `SetCursor` effect was seen during shadow execution.
     pub(in crate::execution::engine) final_cursor: Option<usize>,
+
+    /// The last change of the selection, for the host's own.
+    pub(in crate::execution::engine) selection: Option<Effect>,
+
+    /// The response of the key that needs the host and so ended the run:
+    /// the engine ran that key, and the host gets it after the rest.
+    pub(in crate::execution::engine) handoff: Option<super::Response>,
 
     /// Outcome status of the shadow execution run.
     #[allow(dead_code)]
@@ -149,6 +156,9 @@ pub(in crate::execution::engine) struct ShadowContext {
     /// `ClearSelection` effects.
     selection: Option<SelectionRange>,
 
+    /// The effect that last changed the selection.
+    selection_effect: Option<Effect>,
+
     /// Accumulated `PassThrough` effects awaiting coalescing.
     ///
     /// These are delivered to the host after shadow execution completes.
@@ -170,6 +180,7 @@ impl ShadowContext {
         Self {
             cursor,
             selection: None,
+            selection_effect: None,
             deferred_effects: Vec::new(),
             keys_processed: 0,
         }
@@ -286,6 +297,8 @@ impl super::VimEngine {
                     text_effects: Vec::new(),
                     other_effects: Vec::new(),
                     final_cursor: None,
+                    selection: None,
+                    handoff: None,
                     status: ShadowStatus::Completed,
                 };
             }
@@ -302,9 +315,17 @@ impl super::VimEngine {
         let mut aborted = false;
         let mut abort_reason = ShadowAbortReason::HostInteractionRequired;
         let mut changed = false;
+        let mut handoff = None;
 
         let engine = fork.engine_mut();
+        let merging = engine.undo_tree().is_merging();
         while engine.has_pending_keys() {
+            // The host opens a group around a macro before its first key.
+            if engine.undo_tree().is_merging() != merging {
+                aborted = true;
+                break;
+            }
+
             // Check external cancellation flag before processing each key.
             if cancel_check.is_some_and(|f| f()) {
                 aborted = true;
@@ -327,25 +348,42 @@ impl super::VimEngine {
                 .with_providers(providers);
             let mut key_response = engine.process(key, input_ctx);
 
+            // The engine put the key back for the host to type.
+            if key_response.host_type_request().is_some() {
+                aborted = true;
+                break;
+            }
+            // In a merge only an undo closes the host's group.
+            let needs_host = |e: &Effect| {
+                classify_effect(e) == EffectCategory::HostRequired
+                    || (merging && matches!(e, Effect::EndUndoGroup { .. }))
+            };
             if !key_response.host_requests().is_empty()
-                || key_response.host_type_request().is_some()
+                || key_response.effects().iter().any(needs_host)
             {
                 aborted = true;
+                handoff = Some(key_response);
                 break;
             }
 
             let effects = key_response.take_effects();
             changed |= effects.iter().any(Effect::is_text_mutation);
-            if Self::apply_shadow_effects(effects, &mut shadow_doc, &mut ctx) {
+            // The host's group closes under one node.
+            let committed = !merging
+                && effects
+                    .iter()
+                    .any(|e| matches!(e, Effect::EndUndoGroup { node_id: Some(_) }));
+            Self::apply_shadow_effects(effects, &mut shadow_doc, &mut ctx);
+            ctx.increment_keys_processed();
+            if committed && engine.has_pending_keys() {
                 aborted = true;
-                abort_reason = ShadowAbortReason::HostInteractionRequired;
                 break;
             }
-            ctx.increment_keys_processed();
         }
 
-        let result =
+        let mut result =
             Self::build_shadow_result(&original_text, &shadow_doc, ctx, aborted, abort_reason);
+        result.handoff = handoff;
 
         // Commit the fork — keeps the engine state mutations (e.g., register
         // updates, mode transitions) from the shadow replay and clears
@@ -375,14 +413,11 @@ impl super::VimEngine {
     }
 
     /// Route a batch of effects through shadow classification.
-    ///
-    /// Returns `true` if the loop should abort (a `HostRequired` effect
-    /// was encountered).
     fn apply_shadow_effects(
         effects: Vec<Effect>,
         shadow_doc: &mut OwnedDocument,
         ctx: &mut ShadowContext,
-    ) -> bool {
+    ) {
         for effect in effects {
             match classify_effect(&effect) {
                 EffectCategory::ShadowApply => {
@@ -390,6 +425,9 @@ impl super::VimEngine {
                 }
                 EffectCategory::CursorUpdate => {
                     Self::apply_shadow_cursor_effect(&effect, ctx);
+                    if !matches!(effect, Effect::SetCursor { .. }) {
+                        ctx.selection_effect = Some(effect);
+                    }
                 }
                 EffectCategory::PassThrough => {
                     ctx.push_deferred_effect(effect);
@@ -398,11 +436,10 @@ impl super::VimEngine {
                     // Already consumed by process_effects inside process().
                 }
                 EffectCategory::HostRequired => {
-                    return true;
+                    // The loop hands such a key to the host.
                 }
             }
         }
-        false
     }
 
     /// Apply a text-mutation effect to the shadow document.
@@ -472,6 +509,8 @@ impl super::VimEngine {
             text_effects,
             other_effects,
             final_cursor,
+            selection: ctx.selection_effect,
+            handoff: None,
             status,
         }
     }

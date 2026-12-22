@@ -10,7 +10,9 @@ use vim_core::effects::Effect;
 use vim_core::execution::{
     parse_keys_from_string, HostCapabilitySet, HostRequest, RequestDisposition, VimHost, VimSession,
 };
-use vim_core::primitives::{Mode, MotionType, NodeId, Offset, Position, RegisterName};
+use vim_core::primitives::{
+    Mode, MotionType, NodeId, Offset, Position, RegisterName, SelectionRange,
+};
 
 /// A host that follows the documented rule: the text before at the
 /// outermost `BeginUndoGroup`, a step at the outermost `EndUndoGroup`.
@@ -22,6 +24,7 @@ struct Log {
     steps: HashMap<NodeId, (String, String)>,
     /// An End with no Begin, or an inner End with a node.
     faults: Vec<&'static str>,
+    selection: Option<SelectionRange>,
 }
 
 impl Log {
@@ -65,9 +68,16 @@ impl VimHost for Log {
     fn cursor_offset(&self) -> usize {
         self.cursor
     }
+    fn selection(&self) -> Option<SelectionRange> {
+        self.selection
+    }
     fn apply_effects(&mut self, effects: &[Effect]) {
         for effect in effects {
             match effect {
+                Effect::SetSelection { anchor, head, .. } => {
+                    self.selection = Some(SelectionRange::new(*anchor, *head));
+                }
+                Effect::ClearSelection => self.selection = None,
                 Effect::BeginUndoGroup { .. } => {
                     if self.depth == 0 {
                         self.before.clone_from(&self.text);
@@ -143,6 +153,7 @@ fn session_with(shadow: bool) -> VimSession<Log> {
         before: String::new(),
         steps: HashMap::new(),
         faults: Vec::new(),
+        selection: None,
     });
     s.engine_mut().set_shadow_execution(shadow);
     s
@@ -209,6 +220,7 @@ fn every_group_closes_and_carries_its_node() {
         "xqqxuq@q",
         "qqifoo<C-o>xbar<Esc>q@q",
         "qqxqqwq:norm @q@w<CR>",
+        "xJ",
         ":nnoremap Z xx<CR>Z",
     ] {
         for shadow in [false, true] {
@@ -312,6 +324,184 @@ fn undo_in_a_replay_undoes_the_replays_change() {
     assert_eq!(s.host().text, &TEXT[1..]);
     feed(&mut s, "u");
     assert_eq!(s.host().text, TEXT);
+}
+
+/// An undo that is a replay's first act stands outside the host's group as
+/// well: the group closes with no node, and opens again after it.
+#[test]
+fn an_undo_that_a_replay_starts_with_is_outside_its_group() {
+    for (keys, text) in [
+        ("x:norm g-x<CR>", &TEXT[1..]),
+        ("x:norm ux<CR>", &TEXT[1..]),
+        ("x:norm u<lt>C-r>x<CR>", &TEXT[2..]),
+        ("xx:norm uux<CR>", &TEXT[1..]),
+        ("x:norm :undo<lt>CR>x<CR>", &TEXT[1..]),
+        ("x:g/ghi/norm ux<CR>", &TEXT[1..]),
+        ("qqxqqwu@qq@w", &TEXT[1..]),
+        ("qqxq:norm @qu<CR>", &TEXT[1..]),
+        ("qqxq:norm 2@qu<CR>", &TEXT[1..]),
+        ("qqxq:norm @q<lt>Esc>ux<CR>", &TEXT[2..]),
+        ("qqxq:nnoremap Z l@qu<CR>Z", &TEXT[1..]),
+        ("qqxq:nnoremap Z l@qhx<CR>Z", " def ghi\nabc jkl\n"),
+        // `x` changes nothing in the empty lines, so `u` goes on.
+        ("o<C-o>o<Esc>:%norm xu<CR>", TEXT),
+        (
+            "qqifoo<C-o>xbar<Esc>qqwu@qq@w",
+            "foofoobarc def ghi\nabc jkl\n",
+        ),
+    ] {
+        for shadow in [false, true] {
+            let tag = format!("{keys}, shadow {shadow}");
+            let mut s = session_with(shadow);
+            feed(&mut s, keys);
+            assert_eq!(s.host().text, text, "{tag}");
+            check_steps(&mut s, &tag);
+        }
+    }
+}
+
+/// A shadow replay hands the key that needs the host to it, and the last
+/// selection.
+#[test]
+fn a_shadow_replay_hands_over_what_the_host_does() {
+    for (map, text) in [
+        ("lxu", TEXT),
+        ("l2ddu", TEXT),
+        ("lvd", "ac def ghi\nabc jkl\n"),
+        ("lx:.norm x<lt>CR>", "c def ghi\nabc jkl\n"),
+    ] {
+        for shadow in [false, true] {
+            let tag = format!("{map}, shadow {shadow}");
+            let mut s = session_with(shadow);
+            feed(&mut s, &format!(":nnoremap Z {map}<CR>Z"));
+            assert_eq!(s.host().text, text, "{tag}");
+            assert_eq!(s.host().selection, None, "{tag}");
+            check_steps(&mut s, &tag);
+        }
+    }
+}
+
+/// The host is at rest and has the undo tree's steps: undone to the start
+/// they give the first text, and redone the last.
+#[track_caller]
+fn check_steps(s: &mut VimSession<Log>, tag: &str) {
+    assert_eq!(s.engine().mode(), Mode::Normal, "{tag}");
+    assert_eq!(s.host().depth, 0, "{tag}: a group is left open");
+    assert_eq!(s.host().faults, Vec::<&str>::new(), "{tag}");
+    assert!(!s.engine().undo_tree().has_pending_group(), "{tag}");
+    assert_eq!(
+        s.host().steps.len(),
+        s.engine().undo_tree().change_count(),
+        "{tag}: nodes"
+    );
+    feed(s, "999<C-r>");
+    let last = s.host().text.clone();
+    feed(s, "999u");
+    assert_eq!(s.host().text, TEXT, "{tag}: undone");
+    feed(s, "999<C-r>");
+    assert_eq!(s.host().text, last, "{tag}: redone");
+}
+
+/// Random keys, macros, mappings and `:normal` with undo anywhere in them.
+#[test]
+fn random_replays_keep_the_hosts_steps() {
+    const ATOMS: &[&str] = &[
+        "x",
+        "x",
+        "2x",
+        "dd",
+        "p",
+        "l",
+        "h",
+        "j",
+        "k",
+        "w",
+        ".",
+        "3.",
+        "guu",
+        "ry",
+        "u",
+        "u",
+        "2u",
+        "<C-r>",
+        "g-",
+        "g+",
+        "2g-",
+        "ifoo<Esc>",
+        "ob<Esc>",
+        "2ia<Esc>",
+        "cwz<Esc>",
+        "ia<C-o>xb<Esc>",
+        "ia<C-o>ub<Esc>",
+        "ia<C-o>lb<Esc>",
+        "ia<C-g>ub<Esc>",
+        "Ra<C-o>xb<Esc>",
+        "o<C-o>oc<Esc>",
+        "vd",
+        "i<Esc>",
+        "fz",
+        "J",
+    ];
+    // Atoms that run keys of their own, in a macro as well.
+    const RUNS: &[&str] = &["@q", "2@q", "@w", "Z", "Y"];
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = move |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        usize::try_from(state >> 33).expect("31 bits") % n
+    };
+    for round in 0..150 {
+        let mut some = |n: usize, runs: usize| -> String {
+            (0..=next(n))
+                .map(|_| {
+                    if next(6) < runs {
+                        RUNS[next(RUNS.len())]
+                    } else {
+                        ATOMS[next(ATOMS.len())]
+                    }
+                })
+                .collect()
+        };
+        // `q` runs none, `w` runs `q`, and the mappings run both.
+        let q = some(3, 0);
+        let w = format!("{}@q{}", some(1, 0), some(1, 0));
+        let maps = format!("{}@w{}", some(1, 0), some(2, 0));
+        let mut keys = String::new();
+        for _ in 0..3 {
+            keys.push_str(&some(2, 1));
+            let run = some(3, 2).replace('<', "<lt>");
+            keys.push_str(&match round % 4 {
+                0 => format!(":norm {run}<CR>"),
+                1 => format!(":%norm {run}<CR>"),
+                2 => format!(":g/abc/norm {run}<CR>"),
+                _ => String::new(),
+            });
+        }
+        let maps = maps.replace('<', "<lt>");
+        let lx = some(2, 0).replace('<', "<lt>");
+        let tag = format!("q={q} w={w} Z={maps} Y=l{lx} {keys}");
+        for shadow in [false, true] {
+            let mut s = session_with(shadow);
+            for (name, text) in [('q', &q), ('w', &w)] {
+                s.engine_mut().apply_effect(&Effect::set_register(
+                    RegisterName::new(name).expect("a register"),
+                    text.as_str(),
+                    MotionType::CharWise,
+                ));
+            }
+            feed(
+                &mut s,
+                &format!(":nnoremap Z {maps}<CR>:nnoremap Y l{lx}<CR>"),
+            );
+            let tag = format!("{tag}, shadow {shadow}");
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                feed(&mut s, &keys);
+                check_steps(&mut s, &tag);
+            }));
+            assert!(ran.is_ok(), "{tag}");
+        }
+    }
 }
 
 /// `g-` in a replay the same (undo.c `undo_time()` calls `u_sync(TRUE)`).

@@ -3375,7 +3375,7 @@ impl VimEngine {
         macro_plays: SmallVec<[(RegisterName, u32); 2]>,
         response: &mut Response,
     ) {
-        let was_empty = self.typeahead.macro_stack.is_empty();
+        let frames = self.typeahead.macro_stack.len();
         #[cfg(feature = "engine-tracing")]
         let first_register = macro_plays.first().map(|(r, _)| r.char());
         let converted: SmallVec<[(RegisterName, std::num::NonZeroU32); 2]> = macro_plays
@@ -3395,9 +3395,15 @@ impl VimEngine {
             &self.options,
             &self.run_tags.command,
         );
+        if let Some(first) = self.typeahead.macro_stack.get_mut(frames) {
+            first.after = self.typeahead.buffer.take_entries();
+        }
         // When macro replay starts, enable undo group merging so the entire
         // N@a produces a single undo entry (Vim behavior).
-        if was_empty && !self.typeahead.macro_stack.is_empty() {
+        if frames == 0
+            && !self.typeahead.macro_stack.is_empty()
+            && !self.state.undo_tree().is_merging()
+        {
             self.state.undo_tree_mut().begin_merge();
             trace_event!(
                 self,
