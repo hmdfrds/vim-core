@@ -3760,7 +3760,7 @@ fn arrow_restarts_record(is: &InsertState, state: &crate::state::VimState) -> bo
 /// the motion dispatcher already emits correct sticky columns via
 /// `curswant_of`, and the auto-emit (when it fires) uses the correct
 /// document text since pre-edit == post-edit.
-fn correct_sticky_column_for_mutations(
+pub(super) fn correct_sticky_column_for_mutations(
     pre_edit_text: &str,
     cursor_offset: crate::primitives::Offset,
     response: &mut Response,

@@ -850,6 +850,13 @@ impl VimEngine {
             self.options.undo_auto_group_ms(),
             self.resolved_options.cursor_shape_overrides(),
         );
+        super::mode_dispatch::correct_sticky_column_for_mutations(
+            text,
+            Offset::new(caret_after),
+            &mut response,
+            &mut self.state,
+            self.options.tabstop(),
+        );
         if !self.fork_active {
             self.update_shadow_from_effects(&response.effects);
         }

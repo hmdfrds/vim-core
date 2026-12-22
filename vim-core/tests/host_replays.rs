@@ -1,0 +1,484 @@
+//! Replays of what a host typed: `.` and a macro change only the lines
+//! their selection or key covers, whatever the lines' lengths. The model
+//! host acts on the keys as Godot's CodeEdit does, live and when a replay
+//! asks.
+
+use vim_core::document::Document;
+use vim_core::effects::Effect;
+use vim_core::execution::{
+    parse_keys_from_string, ExternalEdit, ExternalEditKind, HostCapability, HostCapabilitySet,
+    HostCursorCause, HostRequest, HostSession, HostTypeOutcome, HostTypeRequest,
+    RequestDisposition, VimHost, VimSession,
+};
+use vim_core::keymap::{Key, KeyEvent, Modifiers};
+use vim_core::primitives::{Mode, Offset, Position, Range};
+use vim_core::state::SelectionEnd;
+
+fn bounds(text: &str, at: usize) -> (usize, usize) {
+    let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
+    (start, end)
+}
+
+/// The offset `col` characters into the line that starts at `start`.
+fn at_col(text: &str, start: usize, col: usize) -> usize {
+    let (_, end) = bounds(text, start);
+    text[start..end]
+        .char_indices()
+        .nth(col)
+        .map_or(end, |(i, _)| start + i)
+}
+
+fn before(text: &str, at: usize) -> usize {
+    text[..at]
+        .chars()
+        .next_back()
+        .map_or(at, |c| at - c.len_utf8())
+}
+
+fn after(text: &str, at: usize) -> usize {
+    text[at..].chars().next().map_or(at, |c| at + c.len_utf8())
+}
+
+fn word_left(text: &str, at: usize) -> usize {
+    let mut to = at;
+    while to > 0 && text[..to].ends_with(char::is_whitespace) {
+        to = before(text, to);
+    }
+    while to > 0 && !text[..to].ends_with(char::is_whitespace) {
+        to = before(text, to);
+    }
+    to
+}
+
+fn word_right(text: &str, at: usize) -> usize {
+    let mut to = at;
+    while text[to..].starts_with(char::is_whitespace) {
+        to = after(text, to);
+    }
+    while to < text.len() && !text[to..].starts_with(char::is_whitespace) {
+        to = after(text, to);
+    }
+    to
+}
+
+struct Editor {
+    text: String,
+    cursor: usize,
+    /// Where the selection started.
+    origin: Option<usize>,
+    types: bool,
+    requests: Vec<HostTypeRequest>,
+    warnings: Vec<String>,
+}
+
+impl Editor {
+    fn line_count(&self) -> usize {
+        self.text.matches('\n').count() + 1
+    }
+
+    /// Where a caret key goes.
+    fn caret_target(&self, key: KeyEvent) -> Option<usize> {
+        let (text, at) = (&self.text, self.cursor);
+        let (start, end) = bounds(text, at);
+        let ctrl = key.modifiers().contains(Modifiers::CTRL);
+        let col = text[start..at].chars().count();
+        Some(match key.key() {
+            Key::Left if ctrl => word_left(text, at),
+            Key::Right if ctrl => word_right(text, at),
+            Key::Left => before(text, at),
+            Key::Right => after(text, at),
+            Key::Up if start > 0 => at_col(text, bounds(text, start - 1).0, col),
+            Key::Up => start,
+            Key::Down if end < text.len() => at_col(text, end + 1, col),
+            Key::Down | Key::End => end,
+            Key::Home => {
+                let line = &text[start..end];
+                let first = start + line.len() - line.trim_start_matches(['\t', ' ']).len();
+                if at == first {
+                    start
+                } else {
+                    first
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    fn splice(&mut self, from: usize, to: usize, with: &str) {
+        self.text.replace_range(from..to, with);
+        self.cursor = from + with.len();
+    }
+
+    /// Edit the text as Godot does for `key`.
+    fn edit(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers().contains(Modifiers::CTRL);
+        let shift = key.modifiers().contains(Modifiers::SHIFT);
+        let selected = self
+            .origin
+            .take()
+            .map(|o| (o.min(self.cursor), o.max(self.cursor)))
+            .filter(|(a, b)| a < b);
+        let at = self.cursor;
+        let (start, end) = bounds(&self.text, at);
+        match key.key() {
+            Key::Char('k') if ctrl => {
+                let (_, last) = bounds(&self.text, selected.map_or(at, |s| s.1));
+                let (first, _) = bounds(&self.text, selected.map_or(at, |s| s.0));
+                if last < self.text.len() {
+                    self.splice(first, last + 1, "");
+                } else {
+                    self.splice(first.saturating_sub(1), last, "");
+                }
+            }
+            Key::Char('d') if ctrl => {
+                let line = format!("\n{}", &self.text[start..end]);
+                self.text.insert_str(end, &line);
+                self.cursor = at + line.len();
+            }
+            Key::Enter if ctrl => {
+                if shift {
+                    self.text.insert(start, '\n');
+                    self.cursor = start;
+                } else {
+                    self.text.insert(end, '\n');
+                    self.cursor = end + 1;
+                }
+            }
+            Key::Tab => match selected {
+                Some((from, to)) => {
+                    let (first, _) = bounds(&self.text, from);
+                    let mut lines = vec![first];
+                    let covered = self.text[first..to].match_indices('\n');
+                    lines.extend(covered.map(|(i, _)| first + i + 1).filter(|&l| l < to));
+                    for line in lines.into_iter().rev() {
+                        if !shift {
+                            self.text.insert(line, '\t');
+                            self.cursor += usize::from(line <= self.cursor);
+                        } else if self.text[line..].starts_with('\t') {
+                            self.text.remove(line);
+                            self.cursor -= usize::from(line < self.cursor);
+                        }
+                    }
+                }
+                None if !shift => self.splice(at, at, "\t"),
+                None if self.text[start..].starts_with('\t') => {
+                    self.text.remove(start);
+                    self.cursor -= usize::from(start < at);
+                }
+                None => {}
+            },
+            Key::Char('(') => {
+                let (from, to) = selected.unwrap_or((at, at));
+                let with = format!("({})", &self.text[from..to]);
+                self.splice(from, to, &with);
+                self.cursor -= 1;
+            }
+            Key::Char(c) => {
+                let (from, to) = selected.unwrap_or((at, at));
+                self.splice(from, to, &c.to_string());
+            }
+            Key::Enter => {
+                let (from, to) = selected.unwrap_or((at, at));
+                self.splice(from, to, "\n");
+            }
+            Key::Backspace | Key::Delete => {
+                let back = key.key() == Key::Backspace;
+                let (from, to) = selected.unwrap_or_else(|| match (back, ctrl) {
+                    (true, true) if at > start => (word_left(&self.text, at).max(start), at),
+                    (true, _) => (before(&self.text, at), at),
+                    (false, true) if at < end => (at, word_right(&self.text, at).min(end)),
+                    (false, _) => (at, after(&self.text, at)),
+                });
+                self.splice(from, to, "");
+            }
+            _ => unreachable!("no rule for {key:?}"),
+        }
+    }
+
+    /// [`edit`](Self::edit), as the one edit it made: the selection
+    /// replaced, or the span that changed.
+    fn reported(&mut self, key: KeyEvent) -> ExternalEdit {
+        let old = self.text.clone();
+        let selection = self
+            .origin
+            .map(|o| (o.min(self.cursor), o.max(self.cursor)))
+            .filter(|(a, b)| a < b);
+        self.edit(key);
+        let new = &self.text;
+        if let Some((from, to)) = selection {
+            let tail = old.len() - to;
+            if new.len() >= from + tail
+                && new[..from] == old[..from]
+                && new.ends_with(&old[to..])
+                && key.key() != Key::Tab
+            {
+                return typed(from, to, &new[from..new.len() - tail], self.cursor);
+            }
+        }
+        // As near the caret as the change allows.
+        let mut suffix = 0;
+        let room = (new.len() - self.cursor).min(old.len());
+        for (a, b) in old.chars().rev().zip(new.chars().rev()) {
+            if a != b || suffix + a.len_utf8() > room {
+                break;
+            }
+            suffix += a.len_utf8();
+        }
+        let mut prefix = 0;
+        let room = old.len().min(new.len()) - suffix;
+        for (a, b) in old.chars().zip(new.chars()) {
+            if a != b || prefix + a.len_utf8() > room {
+                break;
+            }
+            prefix += a.len_utf8();
+        }
+        typed(
+            prefix,
+            old.len() - suffix,
+            &new[prefix..new.len() - suffix],
+            self.cursor,
+        )
+    }
+}
+
+fn typed(from: usize, to: usize, with: &str, caret: usize) -> ExternalEdit {
+    ExternalEdit::new(
+        Range::new(Offset::new(from), Offset::new(to)),
+        with,
+        Offset::new(caret),
+        ExternalEditKind::Typed,
+    )
+}
+
+impl Document for Editor {
+    fn text(&self) -> &str {
+        &self.text
+    }
+
+    fn line_count(&self) -> usize {
+        Self::line_count(self)
+    }
+
+    fn offset_to_pos(&self, offset: Offset) -> Option<Position> {
+        let prefix = self.text.get(..offset.get())?;
+        let start = prefix.rfind('\n').map_or(0, |p| p + 1);
+        Some(Position::from_raw(
+            prefix.matches('\n').count(),
+            offset.get() - start,
+        ))
+    }
+
+    fn pos_to_offset(&self, pos: Position) -> Option<Offset> {
+        let mut start = 0;
+        for _ in 0..pos.line().get() {
+            start += self.text.get(start..)?.find('\n')? + 1;
+        }
+        let (_, end) = bounds(&self.text, start);
+        Some(Offset::new((start + pos.col().get()).min(end)))
+    }
+}
+
+impl VimHost for Editor {
+    fn capabilities(&self) -> HostCapabilitySet {
+        HostCapabilitySet::CORE
+            .with(HostCapability::HostTyping)
+            .with(HostCapability::StatusMessages)
+    }
+
+    fn cursor_offset(&self) -> usize {
+        self.cursor
+    }
+
+    fn apply_effects(&mut self, effects: &[Effect]) {
+        for effect in effects {
+            match effect {
+                Effect::Insert { offset, text } => self.text.insert_str(offset.get(), text),
+                Effect::Delete { range } => {
+                    self.text.drain(range.start().get()..range.end().get());
+                }
+                Effect::Replace { range, text } => {
+                    self.text
+                        .replace_range(range.start().get()..range.end().get(), text);
+                }
+                Effect::SetCursor { offset } => self.cursor = offset.get().min(self.text.len()),
+                Effect::ShowWarning { text } => self.warnings.push(text.to_string()),
+                _ => {}
+            }
+        }
+    }
+
+    fn handle_request(&mut self, _request: &HostRequest) -> RequestDisposition {
+        RequestDisposition::Deferred
+    }
+
+    fn type_key(&mut self, request: &HostTypeRequest) -> HostTypeOutcome {
+        self.requests.push(request.clone());
+        if !self.types {
+            return HostTypeOutcome::Unsupported;
+        }
+        self.origin = None;
+        if let HostTypeRequest::Selected { other_end, .. } = request {
+            let mut to = self.cursor;
+            let (n, step): (u32, fn(&str, usize) -> usize) = match *other_end {
+                SelectionEnd::Before(n) => (n, before),
+                SelectionEnd::After(n) => (n, after),
+            };
+            for _ in 0..n {
+                to = step(&self.text, to);
+            }
+            self.origin = Some(to);
+        }
+        HostTypeOutcome::Typed(self.reported(request.key()))
+    }
+}
+
+type Session = VimSession<Editor>;
+
+fn editor(text: &str) -> Session {
+    let mut s = VimSession::with_host(Editor {
+        text: text.to_owned(),
+        cursor: 0,
+        origin: None,
+        types: true,
+        requests: Vec::new(),
+        warnings: Vec::new(),
+    });
+    s.engine_mut().set_shadow_text(text);
+    s
+}
+
+/// Press `keys`: in Insert mode the host acts on each key the engine does
+/// not claim and reports it, else the engine runs it.
+fn press(s: &mut Session, keys: &str) {
+    for key in parse_keys_from_string(keys) {
+        press_key(s, key);
+    }
+}
+
+fn press_key(s: &mut Session, key: KeyEvent) {
+    let host_acts = s.engine().mode() == Mode::Insert
+        && !s.engine().holds_keys()
+        && !s.engine().would_handle_key(key);
+    if !host_acts {
+        s.host_mut().origin = None;
+        let _ = s.process_key(key);
+        return;
+    }
+    if let Some(to) = s.host().caret_target(key) {
+        let host = s.host_mut();
+        let shift = key.modifiers().contains(Modifiers::SHIFT);
+        let selection = host.origin.filter(|&o| o != host.cursor);
+        let to = match (selection, key.key()) {
+            (Some(o), Key::Left) if !shift => o.min(host.cursor),
+            (Some(o), Key::Right) if !shift => o.max(host.cursor),
+            _ => to,
+        };
+        host.origin = shift.then(|| host.origin.unwrap_or(host.cursor));
+        host.cursor = to;
+        let _ = s.apply_host_cursor(Offset::new(to), HostCursorCause::Key(key));
+        return;
+    }
+    let host = s.host_mut();
+    let selection = host
+        .origin
+        .map(|o| (o.min(host.cursor), o.max(host.cursor)))
+        .filter(|(a, b)| a < b);
+    let old = host.text.clone();
+    let edit = host.reported(key);
+    if host.text == old {
+        return;
+    }
+    if let Some((from, to)) = selection {
+        let range = Range::new(Offset::new(from), Offset::new(to));
+        let _ = s
+            .engine_mut()
+            .reconcile_edit_over_selection(edit, key, range);
+    } else {
+        let _ = s.reconcile_typed_edit(edit, key);
+    }
+}
+
+/// `keys` pressed on `lines`, the text after.
+fn after_keys(lines: &[&str], keys: &str) -> Vec<String> {
+    let mut s = editor(&lines.join("\n"));
+    press(&mut s, keys);
+    assert_eq!(s.engine().mode(), Mode::Normal, "{keys}");
+    assert_eq!(s.engine().shadow_text(), Some(s.host().text.as_str()));
+    s.host().text.split('\n').map(str::to_owned).collect()
+}
+
+fn check(rows: &[(&[&str], &str, &[&str])]) {
+    for (lines, keys, want) in rows {
+        assert_eq!(after_keys(lines, keys), *want, "{keys} on {lines:?}");
+    }
+}
+
+/// Up and Down after text the host typed keep the column it reached
+/// (edit.c `ins_down()` with `w_curswant`), in a replay as live.
+#[test]
+fn a_replayed_down_keeps_the_column_typed_to() {
+    check(&[
+        (
+            &["abcd", "abcdefgh", "ab", "abcdefgh"],
+            "qaAx<Down>y<Esc>q3G0@a",
+            &["abcdx", "abcdeyfgh", "abx", "abcydefgh"],
+        ),
+        (
+            &["abcdefgh", "abcd", "abcdefgh", "ab"],
+            "jqaAx<Up>y<Esc>q4G0@a",
+            &["abcdeyfgh", "abcdx", "abcydefgh", "abx"],
+        ),
+        (
+            &["abcd", "abcdefghij", "ab", "abcdefghij"],
+            "qaA(<Down>y<Esc>q3G0@a",
+            &["abcd()", "abcdeyfghij", "ab()", "abcydefghij"],
+        ),
+    ]);
+}
+
+/// curswant after an edit the host reports is that of the engine typing
+/// the same key.
+#[test]
+fn curswant_after_a_host_edit_is_that_of_typing_it() {
+    for (text, cursor, keys, edit) in [
+        ("ab\ncdef\n", 0, "x", typed(2, 2, "x", 3)),
+        ("ab\ncdef\n", 0, "<Tab>", typed(2, 2, "  ", 4)),
+        ("ab\ncdef\n", 0, "<CR>", typed(2, 2, "\n", 3)),
+        ("ab\ncdef\n", 0, "<BS>", typed(1, 2, "", 1)),
+        ("ab\n\ncdef\n", 3, "<BS>", typed(2, 3, "", 2)),
+        ("aé四\ncdef\n", 0, "é", typed(6, 6, "é", 8)),
+        ("ab\ncdef\n", 0, "()<C-g>U<Left>", typed(2, 2, "()", 3)),
+        ("ab\ncdef\n", 0, "<BS><BS>xy", typed(0, 2, "xy", 2)),
+    ] {
+        let mut engine = HostSession::new(text);
+        engine.set_cursor_offset(cursor);
+        for key in parse_keys_from_string(&format!("A{keys}")) {
+            let _ = engine.process_key_host(key);
+        }
+        for kind in [ExternalEditKind::Typed, ExternalEditKind::Completion] {
+            let mut host = editor(text);
+            host.host_mut().cursor = cursor;
+            press(&mut host, "A");
+            let edit = ExternalEdit {
+                kind,
+                ..edit.clone()
+            };
+            let (from, to) = (edit.deleted.start().get(), edit.deleted.end().get());
+            let inserted = edit.inserted.to_string();
+            host.host_mut().splice(from, to, &inserted);
+            host.host_mut().cursor = edit.caret_after.get();
+            if kind == ExternalEditKind::Typed {
+                let _ = host.reconcile_typed_edit(edit, parse_keys_from_string(keys)[0]);
+            } else {
+                let _ = host.engine_mut().apply_external_edit(edit);
+            }
+            assert_eq!(host.host().text, engine.text(), "{keys}");
+            assert_eq!(
+                host.engine().state().sticky_column(),
+                engine.engine().state().sticky_column(),
+                "{keys} {kind:?}"
+            );
+        }
+    }
+}

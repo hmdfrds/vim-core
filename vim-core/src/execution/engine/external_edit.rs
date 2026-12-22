@@ -372,6 +372,21 @@ impl VimEngine {
             }
         }
 
+        // curswant follows the caret of an edit made for a typed key.
+        if joins_insert_record(kind)
+            && (self.state.mode().is_insert() || self.state.mode().is_replace())
+        {
+            if let Some(shadow) = &self.shadow {
+                let column = crate::commands::helpers::curswant_of(
+                    shadow.text(),
+                    caret_after.get().min(shadow.text().len()),
+                    self.options.tabstop(),
+                );
+                self.state
+                    .set_sticky_column(Some(crate::primitives::VirtualColumn::new(column)));
+            }
+        }
+
         // ⑧ Process pending effects
         let mut response = Response::ignored();
         crate::execution::effect_processor::process_effects(

@@ -262,6 +262,13 @@ impl VimEngine {
             self.options.undo_auto_group_ms(),
             self.resolved_options.cursor_shape_overrides(),
         );
+        super::mode_dispatch::correct_sticky_column_for_mutations(
+            pre,
+            caret_after,
+            &mut response,
+            &mut self.state,
+            self.options.tabstop(),
+        );
         if host_applied {
             response.effects.retain(|e| {
                 !matches!(
