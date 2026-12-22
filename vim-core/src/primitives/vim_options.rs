@@ -242,7 +242,8 @@ pub struct VimOptions {
     /// Smart autoindent (recognizes C-like syntax).
     smartindent: bool,
     /// Backspace in leading white space deletes back to a 'shiftwidth'
-    /// column instead of one character.
+    /// column instead of one character. On by default, as in Neovim; Vim's
+    /// default is off.
     smarttab: bool,
 
     // ── Search ───────────────────────────────────────────────────────────
@@ -497,8 +498,10 @@ impl VimOptions {
     }
 
     /// Whether 'smarttab' is on: a Backspace in leading white space deletes
-    /// back to the previous 'shiftwidth' column. Neovim's default; Vim's is
-    /// off.
+    /// back to the previous 'shiftwidth' column.
+    ///
+    /// On by default, as in Neovim (`options.lua`, `defaults = true`); Vim's
+    /// default is off (`optiondefs.h`).
     #[inline]
     #[must_use]
     pub const fn smarttab(&self) -> bool {
@@ -827,7 +830,7 @@ impl VimOptions {
         self.smartindent = value;
     }
 
-    /// Set 'smarttab'.
+    /// Set 'smarttab' (on by default, see [`Self::smarttab`]).
     #[inline]
     pub const fn set_smarttab(&mut self, value: bool) {
         self.smarttab = value;
