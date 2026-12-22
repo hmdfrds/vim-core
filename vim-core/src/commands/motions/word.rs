@@ -1340,7 +1340,7 @@ mod tests {
     //
     // In Vim, `cw` is equivalent to `ce` (change to end of word, not
     // to start of next word). The special case is in
-    // `dispatch_operator_with_motion` via `adjust_change_word_range`.
+    // `dispatch_operator_with_motion`.
     // Since operator dispatch doesn't propagate word_char_fn, the
     // adjustment uses global classification. Verify this at the motion
     // level by comparing `e` with and without provider.

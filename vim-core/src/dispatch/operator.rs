@@ -245,27 +245,6 @@ pub fn dispatch_operator(op: Operator, ctx: &OperatorContext<'_>) -> CommandResu
 
 pub use crate::commands::operators::OperatorMotionInput;
 
-/// Whether `line` is hidden in a closed fold.
-fn is_hidden(line: usize, fold: &dyn crate::document::FoldProvider) -> bool {
-    fold.is_folded(crate::primitives::LineNumber::new(line))
-}
-
-/// Where `w` with an operator ends when its last step starts at `from` and
-/// leaves the line shown for a fold: at the line break, as on any line
-/// (textobject.c `fwd_word()` with `eol`). `None` for any other step.
-fn last_step_off_shown_line(
-    text: &str,
-    from: usize,
-    to: usize,
-    fold: &dyn crate::document::FoldProvider,
-) -> Option<usize> {
-    use crate::commands::helpers::{line_of, line_start};
-    let line = line_of(text, from);
-    let off = line_of(text, to) > line && !is_hidden(line, fold) && is_hidden(line + 1, fold);
-    off.then(|| line_start(text, line + 1).map(|next| next - 1))
-        .flatten()
-}
-
 /// Extend a forward word motion's range that ends in hidden lines to the
 /// end of the last of them, and one that starts there to the first (ops.c
 /// `do_pending_operator()`, "Include folded lines completely", but for the
@@ -295,7 +274,7 @@ fn include_hidden_lines(
 ///
 /// Encapsulates the full flow:
 /// 1. Build motion context and resolve range via `compute_motion_range`
-/// 2. Apply Vim special cases (`cw→ce`, `yw` cross-line trim)
+/// 2. Apply Vim's special case of `cw`
 /// 3. Force numbered registers for jump motions
 /// 4. Dispatch operator
 ///
@@ -303,12 +282,11 @@ fn include_hidden_lines(
 /// dispatch/commands layer where it belongs.
 #[inline]
 pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> CommandResult {
-    use crate::commands::motions::{MotionContext, MotionResult};
+    use crate::commands::motions::MotionContext;
     use crate::commands::operators::range::{
-        adjust_change_word_range, adjust_last_word_step, compute_motion_range_with_sticky,
+        char_range, compute_motion_range_with_sticky, forward_word_kind, is_word_end,
     };
     use crate::dispatch::dispatch_motion;
-    use std::num::NonZeroU32;
 
     let operator = input.operator;
     let OperatorMotionInput {
@@ -336,49 +314,49 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
                 | Motion::WORDEndBackward
         )
     });
-    let walk = |motion: Motion, ctx: &MotionContext<'_>| match word_fold {
+    let dispatch = |motion: Motion, ctx: &MotionContext<'_>| match word_fold {
         Some(fold) => {
             let providers = crate::document::Providers::new().with_fold(fold);
             dispatch_motion(motion, &ctx.clone().with_providers(providers))
         }
         None => dispatch_motion(motion, ctx),
     };
-    // Where the last of `count` steps of `w` starts.
-    let last_step_from = |count: u32| {
-        NonZeroU32::new(count.saturating_sub(1)).map_or_else(
-            || cursor.get(),
-            |before| {
-                let ctx = MotionContext::new(text, cursor, before.get(), options);
-                match walk(motion, &ctx) {
-                    MotionResult::Position(at) => at.get(),
-                    _ => cursor.get(),
-                }
-            },
+
+    // `cw` on a word is `ce`, but its first step stays on the last character
+    // of a word (normal.c `nv_wordcmd()`). On a blank it is a plain `w`.
+    let change_word = forward_word_kind(motion)
+        .filter(|_| operator == Operator::Change)
+        .filter(|_| {
+            let c = text[cursor.get()..].chars().next();
+            c.is_some_and(|c| !matches!(c, ' ' | '\t' | '\n'))
+        });
+    let (motion, steps) = change_word.map_or((motion, count), |kind| {
+        let stays = is_word_end(text, cursor.get(), kind, options.word_char_set());
+        let end = if kind.is_big() {
+            Motion::WORDEnd
+        } else {
+            Motion::WordEnd
+        };
+        (end, count.max(1) - u32::from(stays))
+    });
+
+    let computed = if steps == 0 && change_word.is_some() {
+        Some(char_range(text, cursor.get()))
+    } else {
+        compute_motion_range_with_sticky(
+            text,
+            cursor.get(),
+            motion,
+            steps,
+            search,
+            last_find,
+            options,
+            dispatch,
+            input.viewport,
+            input.sticky_column,
         )
     };
-    let dispatch = |motion: Motion, ctx: &MotionContext<'_>| {
-        let result = walk(motion, ctx);
-        let (Some(fold), MotionResult::Position(to), Motion::WordForward | Motion::WORDForward) =
-            (word_fold, &result, motion)
-        else {
-            return result;
-        };
-        last_step_off_shown_line(text, last_step_from(ctx.count), to.get(), fold)
-            .map_or(result, |at| MotionResult::Position(Offset::new(at)))
-    };
-
-    let Some(mut range_result) = compute_motion_range_with_sticky(
-        text,
-        cursor.get(),
-        motion,
-        count,
-        search,
-        last_find,
-        options,
-        dispatch,
-        input.viewport,
-        input.sticky_column,
-    ) else {
+    let Some(mut range_result) = computed else {
         let ctx = MotionContext::new(text, cursor, count, options);
         return CommandResult::effects_only(
             crate::dispatch::curswant_after_failure(motion, &ctx)
@@ -418,72 +396,6 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
         return cancelled;
     }
 
-    // With an operator, Vim's last `w` step stops at the end of a line
-    // instead of moving on to the next one (fwd_word() with `eol`), so the
-    // format operators do not take that line as the end of their range. A
-    // step from an empty line does move on.
-    if matches!(operator, Operator::Format | Operator::FormatKeepCursor)
-        && matches!(motion, Motion::WordForward | Motion::WORDForward)
-    {
-        let target = range_result.motion_target;
-        let start = range_result.range.start().get();
-        if target > cursor.get()
-            && target > start + 1
-            && text.as_bytes().get(target - 1) == Some(&b'\n')
-            && text.as_bytes().get(target - 2).is_some_and(|&b| b != b'\n')
-        {
-            range_result.motion_target = target - 1;
-            range_result.range = range_result.range.with_end(Offset::new(target - 1));
-        }
-    }
-
-    // Vim cw→ce special case: strip trailing whitespace for change + word-forward.
-    // If was promoted to linewise and trimming removed the newline, revert to charwise.
-    if operator == Operator::Change && matches!(motion, Motion::WordForward | Motion::WORDForward) {
-        let old_range = range_result.range;
-        range_result.range = adjust_change_word_range(text, range_result.range, cursor.get());
-        if range_result.range != old_range && range_result.was_promoted {
-            range_result.motion_type = MotionType::CharWise;
-        }
-    }
-
-    // Vim yw/dw special case: when word motion crosses a newline, yank/delete
-    // should NOT include the trailing whitespace/newline.
-    // If the range was promoted to linewise because w landed at col 0 of the next line,
-    // and we then trim it back (removing the newline), revert to charwise.
-    if matches!(operator, Operator::Yank | Operator::Delete)
-        && matches!(motion, Motion::WordForward | Motion::WORDForward)
-    {
-        let old_range = range_result.range;
-        let from = last_step_from(count);
-        range_result.range = adjust_last_word_step(text, range_result.range, from);
-        if range_result.range != old_range && range_result.was_promoted {
-            range_result.motion_type = MotionType::CharWise;
-        }
-    }
-
-    // An operator on whole lines, and `cw` on a blank, a plain `w` (normal.c
-    // `nv_wordcmd()`), keep to the line their last `w` step starts on, which
-    // `fwd_word()` with `eol` does not leave.
-    let keeps_line = match operator {
-        Operator::Indent | Operator::Outdent | Operator::Reindent | Operator::Filter => true,
-        Operator::Change => text[cursor.get()..].starts_with([' ', '\t']),
-        _ => false,
-    };
-    if keeps_line && matches!(motion, Motion::WordForward | Motion::WORDForward) {
-        let from = last_step_from(count);
-        let line_end = from + text[from..].find('\n').unwrap_or(text.len() - from);
-        // The line break stands for an empty line.
-        let is_empty = text[..line_end].ends_with('\n') && line_end < text.len();
-        let stop = line_end + usize::from(is_empty);
-        if range_result.range.end().get() > stop {
-            range_result.range = range_result.range.with_end(Offset::new(stop));
-            if range_result.was_promoted {
-                range_result.motion_type = MotionType::CharWise;
-            }
-        }
-    }
-
     // Fold-aware range expansion: if either end of the range falls inside a
     // closed fold, expand to include the entire fold.
     if let Some(fold) = word_fold {
@@ -508,6 +420,17 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
 
     // Apply motion force override (dv$, dVj, d<C-v>j)
     let motion_type = match input.force_type {
+        Some(MotionType::CharWise) if forward_word_kind(motion).is_some() => {
+            // `w` is inclusive when it stopped at the end of a line.
+            let target = range_result.motion_target;
+            let end = if range_result.range.end().get() > target {
+                target
+            } else {
+                next_char_boundary(text, target).min(text.len())
+            };
+            range_result.range = crate::primitives::Range::from_raw(cursor.get(), end);
+            MotionType::CharWise
+        }
         Some(MotionType::CharWise) => {
             // v-force: toggle inclusive/exclusive per Neovim spec
             let original_inclusivity = motion_inclusivity(motion);

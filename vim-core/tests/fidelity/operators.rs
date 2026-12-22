@@ -597,3 +597,16 @@ neovim_test!(operators, join_two_empty_lines, "a\n\n\nb", "jJ");
 neovim_test!(operators, join_empty_into_the_last_line, "x\n\n", "jJ");
 neovim_test!(operators, gJ_empty_into_the_last_line, "x\n\n", "jgJ");
 neovim_test!(operators, visual_join_empty_into_the_last_line, "x\n\n", "jVjJ");
+
+// A `w` stops at the end of the line in its last step (textobject.c
+// `fwd_word()` with `eol`).
+neovim_test!(operators, dw_last_word_before_empty_line_keeps_indent, "  bb\n\nx", cursor(0, 2), "dw");
+neovim_test!(operators, yw_last_word_before_empty_line, "  return\n\nx", cursor(0, 2), "yw");
+neovim_test!(operators, dw_last_word_takes_trailing_blanks, "foo bar  \n  x", cursor(0, 4), "dw");
+neovim_test!(operators, yw_last_word_takes_trailing_blanks, "foo bar  \n  x", cursor(0, 4), "yw");
+neovim_test!(operators, d2w_ends_on_empty_line, "foo bar  \n\nx", cursor(0, 4), "d2w");
+neovim_test!(operators, y2w_from_indent_ends_on_empty_line, "  bar\n\nx", cursor(0, 2), "y2w");
+neovim_test!(operators, d99w_past_end_multibyte, "a\nbé", "d99w");
+neovim_test!(operators, d99W_past_end_multibyte, "x a\nb é", cursor(0, 2), "d99W");
+neovim_test!(operators, c2w_goes_over_empty_line, "foo\n\nbar x", "c2wZ<Esc>");
+neovim_test!(operators, dvw_last_word_is_exclusive, "foo bar\nx", cursor(0, 4), "dvw");
