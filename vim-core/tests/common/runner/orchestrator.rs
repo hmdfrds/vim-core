@@ -346,7 +346,9 @@ pub fn run_vim_commands(
         while let Some(pending_output) = engine.drain_next_key() {
             use vim_core::execution::MacroOutput;
 
-            let MacroOutput::Key(pending_key) = pending_output;
+            let MacroOutput::Key(pending_key) = pending_output else {
+                panic!("unknown macro output {pending_output:?}");
+            };
             let mut pending_ctx = InputContext::new(&doc, doc.cursor_offset()).validate_clamped();
             if let Some(selection) = doc.selection() {
                 pending_ctx = pending_ctx.with_selection(selection);

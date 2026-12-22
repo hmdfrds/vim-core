@@ -96,7 +96,11 @@ impl MacroEdit {
 
 /// Output from draining the macro replay / typeahead system: a key to
 /// feed through `process()`.
+///
+/// Variants may be added: a host that drains the engine itself matches with
+/// a wildcard arm, or drains with `while let Some(output)` and `if let`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MacroOutput {
     /// A keystroke for the engine to process normally. A text block of a
     /// macro comes as [`Key::Insert`](crate::keymap::Key::Insert), which
