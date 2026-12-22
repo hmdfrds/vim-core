@@ -2607,7 +2607,13 @@ impl VimEngine {
                 PrefixCommand::UndoLater => UndoNavigation::Later(TimeAmount::Changes(count.get())),
                 _ => unreachable!(),
             };
-            let effects = self.apply_undo_navigation(&nav);
+            let mut effects = self.apply_undo_navigation(&nav);
+            // Move the tree and name the steps, as `:earlier` does.
+            super::super::effect_processor::sync_effects(
+                &mut self.state,
+                &mut self.parser,
+                effects.as_mut_slice(),
+            );
             return Ok(Response::with_effects(effects));
         }
 

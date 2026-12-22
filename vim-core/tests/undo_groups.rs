@@ -202,6 +202,7 @@ fn every_group_closes_and_carries_its_node() {
         ":norm l<CR>",
         ":%norm xx<CR>",
         ":norm xu<CR>",
+        "qqxg-q@q",
         "qqxxq2@q",
         "xqqlq@q",
         "qqxuq@q",
@@ -227,7 +228,7 @@ fn every_group_closes_and_carries_its_node() {
             feed(&mut s, "99u");
             assert_eq!(s.host().text, TEXT, "{tag} 99u");
             // A replay that ends with `u` is not at the newest change.
-            if keys.contains("xu") {
+            if keys.contains("xu") || keys.contains("xg-") {
                 continue;
             }
             feed(&mut s, "99<C-r>");
@@ -311,4 +312,31 @@ fn undo_in_a_replay_undoes_the_replays_change() {
     assert_eq!(s.host().text, &TEXT[1..]);
     feed(&mut s, "u");
     assert_eq!(s.host().text, TEXT);
+}
+
+/// `g-` in a replay the same (undo.c `undo_time()` calls `u_sync(TRUE)`).
+#[test]
+fn undo_navigation_in_a_replay_undoes_the_replays_change() {
+    for keys in [":norm xg-<CR>", "qwxg-q@w"] {
+        let mut s = session();
+        feed(&mut s, "x");
+        feed(&mut s, keys);
+        assert_eq!(s.host().text, &TEXT[1..], "{keys}");
+    }
+    // The replay's change is the only one.
+    let mut s = session();
+    feed(&mut s, ":norm xg-<CR>");
+    assert_eq!(s.host().text, TEXT);
+}
+
+/// Typed `g-` and `g+` move as `:earlier` and `:later` do.
+#[test]
+fn undo_navigation_keys_name_their_steps() {
+    let mut s = session();
+    feed(&mut s, "xxg-");
+    assert_eq!(s.host().text, &TEXT[1..]);
+    feed(&mut s, "g-");
+    assert_eq!(s.host().text, TEXT);
+    feed(&mut s, "2g+");
+    assert_eq!(s.host().text, &TEXT[2..]);
 }
