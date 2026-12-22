@@ -420,6 +420,9 @@ impl VimEngine {
             response
                 .effects
                 .extend(action_effects::switch_mode(return_mode).into_vec());
+            // The text is as the search found it: a search changes none.
+            let cursor = self.state.undo_cursor_hint().get();
+            self.begin_restarted_insert(response, None, cursor);
             return;
         }
 

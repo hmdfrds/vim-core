@@ -458,7 +458,9 @@ pub fn analyze_replace_target(text: &str, cursor: usize) -> (Option<char>, Optio
 
 /// Build effects for one-shot normal mode (Ctrl-O).
 pub fn one_shot_normal() -> Effects {
-    Effects::new().set_mode(Mode::Normal)
+    Effects::<crate::effects::undo_state::UndoOpen>::resume_open()
+        .end_undo()
+        .set_mode(Mode::Normal)
 }
 
 /// Build effects for dot-repeat text injection.

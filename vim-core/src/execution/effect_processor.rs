@@ -704,7 +704,9 @@ fn process_one_effect(
             // Vim saves for undo only when Insert changes text (edit.c
             // stop_arrow()), so an unchanged Insert or Replace leaves no node.
             let mode = state.mode();
-            if (mode.is_insert() || mode.is_replace())
+            if (mode.is_insert()
+                || mode.is_replace()
+                || state.undo_tree().pending_began_in_insert())
                 && state.undo_tree_mut().discard_pending_if_unchanged()
             {
                 *node_id = None;

@@ -149,6 +149,9 @@ neovim_test!(undo, redo_count_exceeds, "abcd", "xxuu99<C-r>");
 // Undo Edge Cases
 // ─────────────────────────────────────────────────────────────────────────────
 
+// Insert <C-o>: its command and the text typed after it are one step each
+neovim_test!(undo, undo_text_typed_after_ctrl_o, "abc", cursor(0, 1), "ifoo<C-o>xbar<Esc>u");
+neovim_test!(undo, undo_ctrl_o_command_alone, "abc", cursor(0, 1), "ifoo<C-o>xbar<Esc>uu");
 // The keys of :normal are not typed: one step
 neovim_test!(undo, undo_normal_is_one_step, "abc def", ":norm xguu<CR>u");
 // Undo after dot repeat

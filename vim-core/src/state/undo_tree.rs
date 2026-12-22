@@ -1155,6 +1155,31 @@ impl UndoTree {
         self.pending.is_some()
     }
 
+    /// Whether a `begin_group` waits for its `end_group`. In a merge the
+    /// pending group stays open between such pairs.
+    pub(crate) const fn in_group(&self) -> bool {
+        if self.merging {
+            self.merge_depth > 0
+        } else {
+            self.pending.is_some()
+        }
+    }
+
+    /// Whether the pending group was opened with Insert or Replace on: by an
+    /// undo break, or by a restart after `<C-o>`.
+    pub(crate) fn pending_began_in_insert(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|p| p.mode.is_insert() || p.mode.is_replace())
+    }
+
+    /// Set the length of the text the pending group began on.
+    pub(crate) const fn set_pending_text_len(&mut self, len: usize) {
+        if let Some(p) = self.pending.as_mut() {
+            p.t0_text_len = Some(len);
+        }
+    }
+
     /// Discard any in-flight undo group without committing it.
     ///
     /// Used by [`crate::execution::VimEngine::emergency_reset()`] to clean up orphaned metadata

@@ -1,7 +1,7 @@
 //! The undo groups a host gets: every `BeginUndoGroup` has its
 //! `EndUndoGroup`, and a host that keeps one step for the outermost group
-//! has a step for every node the undo tree makes. Also the undo steps of
-//! `:normal` and of a macro that undoes.
+//! has a step for every node the undo tree makes. Also the undo steps of an
+//! Insert with `<C-o>`, of `:normal` and of a macro that undoes.
 
 use std::collections::HashMap;
 
@@ -184,6 +184,20 @@ fn every_group_closes_and_carries_its_node() {
         "cwfoo<Esc>w.",
         "ifoo<Left>bar<Esc>",
         "ifoo<C-g>ubar<Esc>",
+        "ifoo<C-o>xbar<Esc>",
+        "i<C-o>x<Esc>",
+        "ifoo<C-o><Esc>",
+        "ifoo<C-o>lbar<Esc>",
+        "ifoo<C-o>ozz<Esc>",
+        "ifoo<C-o>cwzz<Esc>",
+        "ifoo<C-o>ubar<Esc>",
+        "ifoo<C-o>Rab<Esc>",
+        "ifoo<C-o>/ghi<CR>bar<Esc>",
+        "ifoo<C-o>:s/a/X/<CR>bar<Esc>",
+        "ifoo<C-o>:norm x<CR>bar<Esc>",
+        "ix<Esc>ifoo<C-o>.bar<Esc>",
+        "Rfoo<C-o>xbar<Esc>",
+        "Ax<C-o>ddy<Esc>",
         ":norm xguu<CR>",
         ":norm l<CR>",
         ":%norm xx<CR>",
@@ -192,6 +206,7 @@ fn every_group_closes_and_carries_its_node() {
         "xqqlq@q",
         "qqxuq@q",
         "xqqxuq@q",
+        "qqifoo<C-o>xbar<Esc>q@q",
         "qqxqqwq:norm @q@w<CR>",
         ":nnoremap Z xx<CR>Z",
     ] {
@@ -239,6 +254,42 @@ fn a_replay_that_ends_in_insert_leaves_its_group_open() {
     assert!(s.host().text.starts_with("fooybc"), "{}", s.host().text);
     feed(&mut s, "u");
     assert_eq!(s.host().text, TEXT);
+}
+
+/// The text typed before Insert `<C-o>`, the change its command makes and
+/// the text typed after it are one undo step each. A key typed for the
+/// Normal command syncs undo, and so does the first one after the restart,
+/// as edit.c `edit()` sets `arrow_used` there (getchar.c
+/// `may_sync_undo()`).
+#[test]
+fn insert_ctrl_o_makes_an_undo_step_on_each_side() {
+    let first = |keys: &str| -> Vec<String> {
+        let texts = undone(keys);
+        let line = |t: &String| t.lines().next().unwrap_or_default().to_owned();
+        texts.iter().map(line).collect()
+    };
+    assert_eq!(
+        first("lifoo<C-o>xbar<Esc>"),
+        [
+            "afoobarc def ghi",
+            "afooc def ghi",
+            "afoobc def ghi",
+            "abc def ghi"
+        ]
+    );
+    assert_eq!(
+        first("ifoo<C-o>lbar<Esc>"),
+        ["fooabarbc def ghi", "fooabc def ghi", "abc def ghi"]
+    );
+    assert_eq!(
+        first("i<C-o>xbar<Esc>"),
+        ["barbc def ghi", "bc def ghi", "abc def ghi"]
+    );
+    assert_eq!(first("ifoo<C-o><Esc>"), ["fooabc def ghi", "abc def ghi"]);
+    assert_eq!(
+        first("Rfoo<C-o>xbar<Esc>"),
+        ["foobar ghi", "foodef ghi", "foo def ghi", "abc def ghi"]
+    );
 }
 
 /// `:normal` is one undo step: its keys are not typed, so getchar.c

@@ -1428,6 +1428,27 @@ fn undo_nodes(s: &VimSession<Editor>) -> usize {
     s.engine().state().undo_tree().node_count()
 }
 
+/// The keys a host types after Insert `<C-o>` and its command are one undo
+/// step (edit.c `edit()` restarting the Insert), apart from the command's
+/// and from what was typed before.
+#[test]
+fn host_typed_keys_after_ctrl_o_are_one_undo_step() {
+    let mut s = editor("abc\n", 1);
+    feed(&mut s, "i");
+    type_live(&mut s, "foo");
+    feed(&mut s, "<C-o>x");
+    let nodes = undo_nodes(&s);
+    type_live(&mut s, "bar");
+    feed(&mut s, "<Esc>");
+    assert_eq!(text(&s), "afoobarc\n");
+    assert_eq!(undo_nodes(&s), nodes + 1);
+    for want in ["afooc\n", "afoobc\n", "abc\n"] {
+        feed(&mut s, "u");
+        assert_eq!(text(&s), want);
+        assert_eq!(s.engine().shadow_text(), Some(want));
+    }
+}
+
 /// A macro the host rejects leaves the Insert it opened, at its first, a
 /// middle and its last key: one warning, and what it typed is one undo
 /// step.
