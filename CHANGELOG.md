@@ -1,5 +1,97 @@
 # Changelog
 
+## v0.11.0-rc.5
+
+The fifth release candidate. This section lists what has landed since
+v0.11.0-rc.4: undo groups that always close, Insert `<C-o>` and `:normal`
+as undo steps of their own, `:normal` that ends as Vim's does, caret keys
+of a host kept in macros, word motions that skip the hidden lines of a
+closed fold, and a wanted column reset by motions that stay in place.
+
+### Breaking Changes
+
+- `Effect::NormCommand` and `HostRequest::ExecuteNorm` have a new field,
+  `at_cursor: bool`, set when the `:normal` had no range: its keys run once
+  from the cursor. `ExCommand::Norm.range` is an `Option<ExRange>`, and
+  `commands::ex::effects::norm_command` takes `at_cursor` as its third
+  argument.
+- `VimEngine::resolve_timeout()` returns the `Response`, which can hold an
+  `EvaluateMapping` request to answer. `VimSession::process_timeout()`
+  answers it.
+- `MacroOutput` is `#[non_exhaustive]`: a `match` or a `let` on it needs a
+  fallback.
+- Undo groups: only the outermost `EndUndoGroup` names a node, and every
+  Begin has its End. `<C-o>` in Insert ends the group and the restarted
+  Insert begins one. An undo or redo in a replay stands between an
+  `EndUndoGroup`, which can have no node, and a `BeginUndoGroup`. A host
+  that keeps one step for the outermost group, or one for each End with a
+  node, needs no change.
+- `Motion::is_infallible()` is false for `_`.
+- A host that types Insert keys reports every caret key without Shift it
+  handled, once, with `apply_host_cursor(position,
+  HostCursorCause::Key(key))`, also when the caret did not move, or a macro
+  loses the key. A character typed with AltGr is reported without
+  modifiers.
+
+### Behaviour Changes
+
+- Text typed after Insert `<C-o>x` is one undo step, the command another
+  and the text before it a third (`edit.c` `edit()`, `getchar.c`
+  `may_sync_undo()`).
+- `:normal` is one undo step, over a range too, and so are the `:normal`
+  commands of one `:g`. `u`, `CTRL-R`, `g-`, `g+`, `:earlier`, `:later` and
+  `:undo N` in a macro or a `:normal` undo the replay's own changes first
+  (`undo.c` `u_undo()`). Typed `g-` and `g+` move the undo tree and name
+  their steps.
+- `:normal` ends an Insert, a command line or a command its keys leave
+  unfinished (`getchar.c` `vgetorpeek()`), and drops an operator without a
+  motion. Without a range it starts at the cursor.
+- A macro keeps the arrows, `<Home>`, `<End>`, the page keys, `<C-Left>`
+  and `<C-Right>` a host moved its caret with in Insert. A Shift move or a
+  chord that moved the caret is kept as how far it went.
+- `w`, `W`, `e` and `E` that leave the line shown for a closed fold skip
+  its hidden lines. The shown line is text: `dw` and `cw` there take a
+  word, where Vim takes the whole fold. `db` and `dge` from below take the
+  words only.
+- `0`, `^`, `_`, `g_` and the like reset the column `j` and `k` keep to
+  also when the cursor is there already, and so do word motions, searches
+  and marks that fail. `g_` and `_` with a count fail on the last line.
+- `d2w` and `y2w` cross a line end; only the last step stops there. `>w`,
+  `<w`, `=w` and `!w` on a line's last word keep to that line, and `cw`
+  from a blank stops at the line's end.
+- `J` on an empty line before another keeps the cursor on its line.
+- `:set startofline` gives E519; it was ignored without a word.
+- An `<expr>` mapping that `'timeoutlen'` resolves runs.
+- Shadow replay (off by default) hands the host the key it stops at and
+  the last selection.
+
+### New
+
+- `ProcessResult::typed`: the user typed the last key the call ran, or left
+  it to the host. It is unset for a mapping's right-hand side, `.` and a
+  macro, and set for a key that completed an abbreviation, where `replayed`
+  does not tell them apart.
+- `VimSession::process_timeout()` ends the wait for a longer mapping and
+  returns a `ProcessResult`. It replaces `resolve_timeout()` followed by a
+  `drain_and_process_one()` loop.
+
+### Known Limits
+
+- `<C-Left>` and `<C-Right>` replay by Vim's rule for words, which can
+  differ from the host's.
+- A mapping that contains Insert `<C-o>x` splits undo at once, where Vim
+  waits for the next typed key.
+- `:%norm v` starts Visual again on each line, where Vim toggles it.
+
+### Tests
+
+- New tests cover undo groups with a model host that follows the
+  documented rule, with random replays undone to the start and redone, how
+  a `:normal` ends, caret keys in macros, the wanted column for every
+  motion that can stay in place or fail, and word operators on a fold's
+  shown line against the same line with the fold open. 6,372 fidelity cases
+  pass; 53 known failures remain, all as recorded.
+
 ## v0.11.0-rc.4
 
 The fourth release candidate. This section lists what has landed since

@@ -107,7 +107,7 @@ They are red on purpose:
 - **`mc_ideal_*` (29 failures)**: written-first specifications for
   multi-cursor behaviour that is not implemented yet. The tests describe the
   intended semantics; the engine has not caught up.
-- **`fidelity_tests` (20)**: 6,353 pass. The 20 are known points where the
+- **`fidelity_tests` (20)**: 6,372 pass. The 20 are known points where the
   engine diverges from real Vim.
 - **`block_visual_undo_bug` (1)**: says so in the target name.
 - **Three singles** in `edge_case_tests`, `engine_property_tests`, and
