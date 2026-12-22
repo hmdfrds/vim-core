@@ -856,6 +856,7 @@ fn emergency_reset_field_inventory() {
         ref fork_active,
         ref pending_host_type,
         ref macro_anchor,
+        ref macro_jump_due,
         ref replayed,
         ref typed,
         ref external_edit_undo,
@@ -1073,6 +1074,7 @@ fn emergency_reset_field_inventory() {
     let _ = handler_map; // Per-key handler delegation (:sethandler).
     let _ = keystroke_seq; // Monotonic counter — harmless if stale.
     assert!(macro_anchor.is_none(), "macro_anchor must be cleared");
+    assert!(!macro_jump_due);
     assert!(!replayed && !typed && external_edit_undo.is_none());
     let _ = whole_text_copies; // A running count (preserved).
     let _ = shadow_enabled; // User toggle for shadow execution.

@@ -2177,6 +2177,7 @@ impl VimEngine {
         self.fork_active = false;
         self.pending_host_type = None;
         self.macro_anchor = None;
+        self.macro_jump_due = false;
         self.replayed = false;
         self.typed = false;
         self.external_edit_undo = None;
@@ -2734,6 +2735,7 @@ impl From<VimState> for VimEngine {
             last_external_edit_node: None,
             last_force_committed_node: None,
             macro_anchor: None,
+            macro_jump_due: false,
             whole_text_copies: 0,
             replayed: false,
             typed: false,

@@ -352,21 +352,115 @@ impl super::VimEngine {
             )))
         });
         match entry {
-            Some(Entry::Edit(entry)) => self.append_edit_to_recording(&entry),
+            Some(Entry::Edit(entry)) => {
+                self.macro_jump_due = false;
+                self.append_edit_to_recording(&entry);
+            }
             Some(Entry::Selected {
                 jump,
                 other_end,
                 beyond,
             }) => {
+                self.macro_jump_due = false;
                 if let Some((_reg, ref mut buf)) = self.recording.buffer {
                     if buf.len() + 64 <= MAX_RECORDING_LENGTH {
                         append_selected(buf, jump, other_end, beyond, key);
                     }
                 }
             }
-            None => self.record_key(key, response),
+            None => {
+                if self.macro_jump_due {
+                    // The shadow holds the text before the edit.
+                    if let (Some(shadow), Some(caret)) = (self.shadow.take(), caret) {
+                        self.record_due_jump(shadow.text(), caret);
+                        self.shadow = Some(shadow);
+                    }
+                }
+                self.record_key(key, response);
+            }
         }
         self.macro_anchor = Some(edit.caret_after.get());
+    }
+
+    /// Record a caret key the host acted on in Insert mode, which moved the
+    /// caret from `from` to `to` (getchar.c `gotchars()` records every typed
+    /// key). A Shift move is a selection in the host and a word or page
+    /// move in Vim, a key Insert mode does not act on would replay as
+    /// nothing, and a character with Ctrl, Alt or Meta would edit text:
+    /// those are not recorded, and the next recorded input jumps from the
+    /// macro anchor to where they left the caret.
+    pub(super) fn record_host_caret_key(
+        &mut self,
+        key: KeyEvent,
+        text: &str,
+        from: usize,
+        to: usize,
+        response: &mut super::Response,
+    ) {
+        if self.recording.buffer.is_none() || self.fork_active {
+            return;
+        }
+        if let Key::Char(_) = key.key() {
+            let chord = Modifiers::CTRL | Modifiers::ALT | Modifiers::META;
+            if from == to {
+                return;
+            }
+            if key.modifiers().intersects(chord) {
+                self.macro_anchor.get_or_insert(from);
+                self.macro_jump_due = true;
+            } else {
+                // A character typed over a closer.
+                self.record_due_jump(text, from);
+                self.record_key(key, response);
+                self.macro_anchor = Some(to);
+            }
+            return;
+        }
+        if key.modifiers().contains(Modifiers::SHIFT) || !super::key_claim::insert_acts(&key) {
+            self.macro_anchor.get_or_insert(from);
+            self.macro_jump_due = true;
+            return;
+        }
+        // An arrow after a Shift move drops the selection at one of its
+        // ends instead of moving one character.
+        let one = |a: usize, b: usize| text.get(a..b).is_some_and(|s| s.chars().count() == 1);
+        let dropped_selection = self.macro_jump_due
+            && key.modifiers().is_empty()
+            && match key.key() {
+                Key::Left => !one(to, from),
+                Key::Right => !one(from, to),
+                _ => false,
+            };
+        if dropped_selection {
+            return;
+        }
+        self.record_due_jump(text, from);
+        self.record_key(key, response);
+        self.macro_anchor = Some(to);
+    }
+
+    /// Record the jump from the macro anchor to `caret` that a move no
+    /// macro records left due, as an edit entry that changes no text.
+    pub(super) fn record_due_jump(&mut self, text: &str, caret: usize) {
+        if self.fork_active || !std::mem::take(&mut self.macro_jump_due) {
+            return;
+        }
+        let Some(anchor) = self.macro_anchor.replace(caret) else {
+            return;
+        };
+        let span = text.get(anchor.min(caret)..anchor.max(caret));
+        let n = span.map_or(0, |s| s.chars().count());
+        if n == 0 {
+            return;
+        }
+        let n = i64::try_from(n).unwrap_or(i64::MAX);
+        self.append_edit_to_recording(&super::macro_replay::MacroEdit {
+            jump: if caret < anchor { -n } else { n },
+            back: 0,
+            forward: 0,
+            text: crate::VimString::default(),
+            cursor: 0,
+        });
     }
 
     /// Keep the macro anchor at the cursor `effects` leave, or at
@@ -375,6 +469,7 @@ impl super::VimEngine {
     pub(super) fn follow_macro_anchor(&mut self, effects: &[Effect], fallback: Option<usize>) {
         if self.recording.buffer.is_none() {
             self.macro_anchor = None;
+            self.macro_jump_due = false;
             return;
         }
         let moved = effects.iter().rev().find_map(|e| match e {

@@ -252,6 +252,10 @@ pub struct VimEngine {
     /// after the last recorded input. A caret move nothing recorded leaves
     /// it.
     macro_anchor: Option<usize>,
+    /// A Shift move or another caret key no macro records moved the caret
+    /// away from `macro_anchor`: the next recorded key is preceded by the
+    /// jump between them.
+    macro_jump_due: bool,
 
     /// Copies of the whole document text made so far.
     whole_text_copies: u64,
@@ -721,7 +725,14 @@ impl VimEngine {
             let caret = insert_redo::jump_chars(text, ctx.cursor_offset().get(), drained_jump);
             // A macro's text block is made in any mode; a stroke of the
             // Insert record only in Insert or Replace.
-            let response = if mode.is_insert() || mode.is_replace() {
+            let only_moves = matches!(
+                &*stroke,
+                crate::state::InsertStroke::Edit { back: 0, forward: 0, text, .. }
+                    if text.is_empty() && drained_jump != 0
+            );
+            let response = if only_moves && (mode.is_insert() || mode.is_replace()) {
+                self.replay_caret_jump(caret, &ctx)
+            } else if mode.is_insert() || mode.is_replace() {
                 self.replay_stroke(*stroke, flags, text, caret)
             } else if flags.contains(TypeaheadFlags::STUFFED) {
                 Response::consumed_empty()
@@ -746,6 +757,10 @@ impl VimEngine {
             && self.next_key_handler(key) == Some(crate::keymap::Handler::Host)
         {
             return Response::ignored();
+        }
+
+        if is_typed_key {
+            self.record_due_jump(ctx.doc().text(), ctx.cursor_offset().get());
         }
 
         // ── Layout normalization ────────────────────────────────────

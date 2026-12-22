@@ -64,6 +64,17 @@ impl VimEngine {
     /// keys, the line end after `<End>`. No jumplist entry is made and
     /// pending keys stay. The returned effects move the caret only when the
     /// engine keeps it elsewhere.
+    ///
+    /// While a macro is recorded in Insert or Replace, a
+    /// [`HostCursorCause::Key`] is recorded as typed: the caret keys Insert
+    /// mode acts on (the arrows, `<Home>`, `<End>`, the page keys,
+    /// `<C-Left>` and `<C-Right>`), and a character that stepped over a
+    /// closing bracket. Report such a key also when it
+    /// moved nothing (`<Right>` at the line end), with `pos` where the caret
+    /// is: a replay elsewhere may move. Do not report a key that only moved
+    /// a popup's row, or one already reported with an edit. A key with Shift,
+    /// or one Insert mode does not act on (`<C-Home>`), is not recorded: the
+    /// macro moves as far before the next key instead.
     pub fn apply_host_cursor<D: Document>(
         &mut self,
         pos: Offset,
@@ -74,6 +85,19 @@ impl VimEngine {
         let pos = Offset::new(char_floor(text, pos.get()));
         self.resolve_host_prefix_by_caret(pos.get(), cause == HostCursorCause::Other);
         self.state.clear_transient();
+        let mut recorded = Response::consumed_empty();
+        if self.state.mode().is_insert() || self.state.mode().is_replace() {
+            if let HostCursorCause::Key(key) = cause {
+                let from = self
+                    .state
+                    .insert_state()
+                    .and_then(super::typed_edit::session_caret)
+                    .map_or_else(|| pos.get(), |at| char_floor(text, at));
+                self.record_host_caret_key(key, text, from, pos.get(), &mut recorded);
+            } else {
+                self.macro_jump_due = false;
+            }
+        }
         let mut effects = smallvec::SmallVec::<[Effect; 4]>::new();
         let cursor = match self.state.mode() {
             Mode::Normal | Mode::OperatorPending(_) => {
@@ -136,6 +160,28 @@ impl VimEngine {
             self.options.undo_auto_group_ms(),
             self.resolved_options.cursor_shape_overrides(),
         );
+        response.effects.append(&mut recorded.effects);
+        response
+    }
+
+    /// A macro entry that only moves the caret to `pos` in Insert mode: the
+    /// move of a host's keys, made as an arrow key makes one.
+    pub(super) fn replay_caret_jump<D: Document>(
+        &mut self,
+        pos: usize,
+        ctx: &InputContext<'_, D, Validated>,
+    ) -> Response {
+        let offset = Offset::new(pos);
+        let mut response = self.apply_host_cursor(offset, HostCursorCause::Other, ctx);
+        if self.state.undo_tree().is_merging() {
+            response.effects.retain(|e| {
+                !matches!(
+                    e,
+                    Effect::BeginUndoGroup { .. } | Effect::EndUndoGroup { .. }
+                )
+            });
+        }
+        response.effects.insert(0, Effect::SetCursor { offset });
         response
     }
 
@@ -160,6 +206,9 @@ impl VimEngine {
             super::typed_edit::resync_session_text(is, text, at);
         }
         if pos == at {
+            if matches!(cause, HostCursorCause::Key(_)) {
+                is.dont_sync_undo = false;
+            }
             return;
         }
         if let HostCursorCause::Key(key) = cause {
