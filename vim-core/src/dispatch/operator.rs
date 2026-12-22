@@ -245,6 +245,52 @@ pub fn dispatch_operator(op: Operator, ctx: &OperatorContext<'_>) -> CommandResu
 
 pub use crate::commands::operators::OperatorMotionInput;
 
+/// Whether `line` is hidden in a closed fold.
+fn is_hidden(line: usize, fold: &dyn crate::document::FoldProvider) -> bool {
+    fold.is_folded(crate::primitives::LineNumber::new(line))
+}
+
+/// Where `w` with an operator ends when its last step starts at `from` and
+/// leaves the line shown for a fold: at the line break, as on any line
+/// (textobject.c `fwd_word()` with `eol`). `None` for any other step.
+fn last_step_off_shown_line(
+    text: &str,
+    from: usize,
+    to: usize,
+    fold: &dyn crate::document::FoldProvider,
+) -> Option<usize> {
+    use crate::commands::helpers::{line_of, line_start};
+    let line = line_of(text, from);
+    let off = line_of(text, to) > line && !is_hidden(line, fold) && is_hidden(line + 1, fold);
+    off.then(|| line_start(text, line + 1).map(|next| next - 1))
+        .flatten()
+}
+
+/// Extend a forward word motion's range that ends in hidden lines to the
+/// end of the last of them, and one that starts there to the first (ops.c
+/// `do_pending_operator()`, "Include folded lines completely", but for the
+/// line shown for the fold, which is text). Vim leaves a backward charwise
+/// motion as it is.
+fn include_hidden_lines(
+    text: &str,
+    cursor: usize,
+    result: &mut crate::commands::operators::RangeResult,
+    fold: &dyn crate::document::FoldProvider,
+) {
+    use crate::commands::helpers::fold_snap;
+    use crate::primitives::Direction;
+    let (start, end) = (result.range.start().get(), result.range.end().get());
+    if result.motion_target < cursor || end <= start {
+        return;
+    }
+    let start = fold_snap(text, start, Direction::Backward, fold);
+    // The line break a range ends with is its last line's.
+    let line_break = usize::from(text.get(..end).is_some_and(|t| t.ends_with('\n')));
+    let last = fold_snap(text, end - line_break, Direction::Forward, fold);
+    let end = end.max((last + line_break).min(text.len()));
+    result.range = crate::primitives::Range::from_raw(start, end);
+}
+
 /// Dispatch an operator applied via a motion (e.g., `dw`, `cw`, `y3j`).
 ///
 /// Encapsulates the full flow:
@@ -257,10 +303,12 @@ pub use crate::commands::operators::OperatorMotionInput;
 /// dispatch/commands layer where it belongs.
 #[inline]
 pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> CommandResult {
+    use crate::commands::motions::{MotionContext, MotionResult};
     use crate::commands::operators::range::{
-        adjust_change_word_range, adjust_yank_word_range, compute_motion_range_with_sticky,
+        adjust_change_word_range, adjust_last_word_step, compute_motion_range_with_sticky,
     };
     use crate::dispatch::dispatch_motion;
+    use std::num::NonZeroU32;
 
     let operator = input.operator;
     let OperatorMotionInput {
@@ -275,6 +323,50 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
         ..
     } = *input;
 
+    let word_fold = input.fold_provider.filter(|_| {
+        matches!(
+            motion,
+            Motion::WordForward
+                | Motion::WORDForward
+                | Motion::WordBackward
+                | Motion::WORDBackward
+                | Motion::WordEnd
+                | Motion::WORDEnd
+                | Motion::WordEndBackward
+                | Motion::WORDEndBackward
+        )
+    });
+    let walk = |motion: Motion, ctx: &MotionContext<'_>| match word_fold {
+        Some(fold) => {
+            let providers = crate::document::Providers::new().with_fold(fold);
+            dispatch_motion(motion, &ctx.clone().with_providers(providers))
+        }
+        None => dispatch_motion(motion, ctx),
+    };
+    // Where the last of `count` steps of `w` starts.
+    let last_step_from = |count: u32| {
+        NonZeroU32::new(count.saturating_sub(1)).map_or_else(
+            || cursor.get(),
+            |before| {
+                let ctx = MotionContext::new(text, cursor, before.get(), options);
+                match walk(motion, &ctx) {
+                    MotionResult::Position(at) => at.get(),
+                    _ => cursor.get(),
+                }
+            },
+        )
+    };
+    let dispatch = |motion: Motion, ctx: &MotionContext<'_>| {
+        let result = walk(motion, ctx);
+        let (Some(fold), MotionResult::Position(to), Motion::WordForward | Motion::WORDForward) =
+            (word_fold, &result, motion)
+        else {
+            return result;
+        };
+        last_step_off_shown_line(text, last_step_from(ctx.count), to.get(), fold)
+            .map_or(result, |at| MotionResult::Position(Offset::new(at)))
+    };
+
     let Some(mut range_result) = compute_motion_range_with_sticky(
         text,
         cursor.get(),
@@ -283,11 +375,16 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
         search,
         last_find,
         options,
-        dispatch_motion,
+        dispatch,
         input.viewport,
         input.sticky_column,
     ) else {
-        return CommandResult::effects_only(crate::effects::Effects::new());
+        let ctx = MotionContext::new(text, cursor, count, options);
+        return CommandResult::effects_only(
+            crate::dispatch::curswant_after_failure(motion, &ctx)
+                .into_iter()
+                .collect(),
+        );
     };
 
     // Vim cancels the format operators on a motion that fails, where the
@@ -308,7 +405,7 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
                         search,
                         last_find,
                         options,
-                        dispatch_motion,
+                        dispatch,
                         input.viewport,
                         input.sticky_column,
                     )
@@ -358,15 +455,40 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
         && matches!(motion, Motion::WordForward | Motion::WORDForward)
     {
         let old_range = range_result.range;
-        range_result.range = adjust_yank_word_range(text, range_result.range);
+        let from = last_step_from(count);
+        range_result.range = adjust_last_word_step(text, range_result.range, from);
         if range_result.range != old_range && range_result.was_promoted {
             range_result.motion_type = MotionType::CharWise;
         }
     }
 
+    // An operator on whole lines, and `cw` on a blank, a plain `w` (normal.c
+    // `nv_wordcmd()`), keep to the line their last `w` step starts on, which
+    // `fwd_word()` with `eol` does not leave.
+    let keeps_line = match operator {
+        Operator::Indent | Operator::Outdent | Operator::Reindent | Operator::Filter => true,
+        Operator::Change => text[cursor.get()..].starts_with([' ', '\t']),
+        _ => false,
+    };
+    if keeps_line && matches!(motion, Motion::WordForward | Motion::WORDForward) {
+        let from = last_step_from(count);
+        let line_end = from + text[from..].find('\n').unwrap_or(text.len() - from);
+        // The line break stands for an empty line.
+        let is_empty = text[..line_end].ends_with('\n') && line_end < text.len();
+        let stop = line_end + usize::from(is_empty);
+        if range_result.range.end().get() > stop {
+            range_result.range = range_result.range.with_end(Offset::new(stop));
+            if range_result.was_promoted {
+                range_result.motion_type = MotionType::CharWise;
+            }
+        }
+    }
+
     // Fold-aware range expansion: if either end of the range falls inside a
     // closed fold, expand to include the entire fold.
-    if let Some(fold) = input.fold_provider {
+    if let Some(fold) = word_fold {
+        include_hidden_lines(text, cursor.get(), &mut range_result, fold);
+    } else if let Some(fold) = input.fold_provider {
         use crate::commands::helpers::fold_snap;
         use crate::primitives::Direction;
         let start = fold_snap(
@@ -521,6 +643,16 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
             .set_mark(crate::primitives::MarkName::VISUAL_END, mark_end, None);
         mark_effects.extend(result.effects);
         result.effects = mark_effects;
+    }
+
+    // An operator over nothing resets curswant too (ops.c
+    // `do_pending_operator()`).
+    if final_range.is_empty() && !motion.is_vertical() {
+        result.effects.push(crate::dispatch::reset_curswant(
+            text,
+            cursor,
+            options.tabstop(),
+        ));
     }
 
     result

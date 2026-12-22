@@ -1326,6 +1326,11 @@ fn set_error(message: &str, argument: &str) -> VimError {
     VimError::OptionValue(format!("{message}: {argument}").into())
 }
 
+/// Whether `name` is 'startofline', which is always off here.
+fn is_startofline(name: &str) -> bool {
+    matches!(name, "startofline" | "sol")
+}
+
 impl SetLayers<'_> {
     /// Apply one argument, without what the host owns.
     fn apply(
@@ -1337,6 +1342,10 @@ impl SetLayers<'_> {
         if let A::Query(name) = assignment {
             if let Some(full) = self.owned_without_value(name) {
                 messages.push(format!("{full}: owned by the editor"));
+                return Ok(());
+            }
+            if is_startofline(strip_set_prefix(name).unwrap_or(name)) {
+                messages.push("nostartofline".to_owned());
                 return Ok(());
             }
         }
@@ -1497,13 +1506,28 @@ impl SetLayers<'_> {
         };
         let sets = matches!(next, Some('=' | ':' | '!' | '&' | '<'))
             || (kind == SetKind::Bool && next != Some('?'));
-        Some(if sets {
+        Some(if sets && !self.asks_for_startofline(assignment) {
             Ok(())
         } else {
             Err(VimError::OptionNotSupported(
                 set_argument(assignment).into(),
             ))
         })
+    }
+
+    /// Whether `assignment` would turn on 'startofline', which the motions
+    /// and operators here never follow: they keep the column, as Neovim's
+    /// default does.
+    fn asks_for_startofline(&self, assignment: &crate::grammar::types::SetAssignment) -> bool {
+        use crate::grammar::types::SetAssignment as A;
+        match assignment {
+            A::SetBool(name) => is_startofline(name),
+            A::InvertBool(name) => is_startofline(name),
+            A::ToggleBool(name) => {
+                is_startofline(name) || strip_set_prefix(name).is_some_and(is_startofline)
+            }
+            _ => false,
+        }
     }
 
     /// The full name of an option the host owns and vim-core does not

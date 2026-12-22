@@ -133,6 +133,9 @@ bitflags! {
         const FORMATTED  = 0b1_0000_0000;
         /// A key the host could not type: the engine types it.
         const ENGINE_TYPES = 0b10_0000_0000;
+        /// A key the user typed that was put back: without `TYPED`, so it
+        /// is not recorded twice.
+        const BY_USER    = 0b100_0000_0000;
     }
 }
 
@@ -145,6 +148,25 @@ impl TypeaheadFlags {
     #[must_use]
     pub(in crate::execution::engine) const fn user_typed() -> Self {
         Self::REMAPPABLE.union(Self::TYPED)
+    }
+
+    /// Whether the user typed the key, also when it was put back since.
+    #[inline]
+    #[must_use]
+    pub(in crate::execution::engine) const fn by_user(self) -> bool {
+        self.intersects(Self::TYPED.union(Self::BY_USER))
+    }
+
+    /// The flags of the key put back: no longer `TYPED`.
+    #[inline]
+    #[must_use]
+    pub(in crate::execution::engine) const fn put_back(self) -> Self {
+        let rest = self.difference(Self::TYPED);
+        if self.by_user() {
+            rest.union(Self::BY_USER)
+        } else {
+            rest
+        }
     }
 
     /// Macro replay key: remappable but not typed.
@@ -297,6 +319,8 @@ pub(in crate::execution::engine) struct TypeaheadBuffer {
     buf: VecDeque<TypeaheadEntry>,
     /// Multi-key LHS prefix accumulator for mapping expansion.
     pending: ArrayVec<KeyEvent, MAX_PENDING>,
+    /// Whether the user typed each key of `pending`.
+    pending_by_user: ArrayVec<bool, MAX_PENDING>,
     /// How many leading keys of `pending` the host typed itself: their
     /// text is in the document, so a flush never types them again.
     host_typed: usize,
@@ -324,6 +348,7 @@ impl TypeaheadBuffer {
         Self {
             buf: VecDeque::new(),
             pending: ArrayVec::new(),
+            pending_by_user: ArrayVec::new(),
             host_typed: 0,
             mapping_recursion_depth: 0,
             pending_tags: Tags::new(),
@@ -425,6 +450,11 @@ impl TypeaheadBuffer {
         Some(entry)
     }
 
+    /// Take the entries of the main buffer out.
+    pub(in crate::execution::engine) fn take_entries(&mut self) -> Vec<TypeaheadEntry> {
+        self.buf.drain(..).collect()
+    }
+
     /// Whether the main buffer is empty.
     ///
     /// Note: this does NOT consider the pending sub-buffer. Use
@@ -489,6 +519,7 @@ impl TypeaheadBuffer {
             return;
         }
         self.pending.push(key);
+        self.pending_by_user.push(false);
     }
 
     /// Number of keys in the pending mapping prefix buffer.
@@ -523,6 +554,7 @@ impl TypeaheadBuffer {
     /// front of the main buffer ready for dispatch.
     #[cfg(test)]
     pub(in crate::execution::engine) fn flush_pending_to_front(&mut self) {
+        self.pending_by_user.clear();
         // Insert in reverse order so the first pending key ends up at the front.
         for key in self.pending.drain(..).rev() {
             self.buf
@@ -561,6 +593,7 @@ impl TypeaheadBuffer {
     /// Empty the pending prefix.
     fn clear_pending_keys(&mut self) {
         self.pending.clear();
+        self.pending_by_user.clear();
         self.host_typed = 0;
     }
 
@@ -592,6 +625,7 @@ impl TypeaheadBuffer {
             return false;
         }
         self.pending = keys;
+        self.pending_by_user.push(true);
         self.host_typed += 1;
         true
     }
@@ -613,6 +647,7 @@ impl TypeaheadBuffer {
     fn drop_host_typed(&mut self) {
         let n = self.host_typed.min(self.pending.len());
         self.pending.drain(..n);
+        self.pending_by_user.drain(..n);
         self.host_typed = 0;
     }
 
@@ -714,9 +749,10 @@ impl TypeaheadBuffer {
         self.pending_tags.extend(&tags);
         if self.pending.is_full() {
             // Buffer full — flush everything as literals, including the new key.
-            return self.flush_pending_with_new_key(key);
+            return self.flush_pending_with_new_key(key, flags);
         }
         self.pending.push(key);
+        self.pending_by_user.push(flags.by_user());
 
         // Step 4: Trie lookup against the full pending buffer.
         let lookup = keymap.lookup(mm, self.pending.as_slice());
@@ -847,6 +883,15 @@ impl TypeaheadBuffer {
         let mut tags = std::mem::take(&mut self.pending_tags);
         tags.insert(trust);
         self.resolved_tags = tags;
+    }
+
+    /// `flags` for the pending key at `i` when a flush puts it back.
+    fn flushed_flags(&self, i: usize, flags: TypeaheadFlags) -> TypeaheadFlags {
+        if self.pending_by_user.get(i) == Some(&true) {
+            flags | TypeaheadFlags::BY_USER
+        } else {
+            flags
+        }
     }
 
     /// The pending keys flushed as literals all carry the tags of any.
@@ -991,11 +1036,16 @@ impl TypeaheadBuffer {
             let remaining: Vec<TypeaheadEntry> = self
                 .pending
                 .iter()
+                .enumerate()
                 .skip(1)
-                .map(|k| TypeaheadEntry::tagged(*k, TypeaheadFlags::REMAPPABLE, tags.clone()))
+                .map(|(i, k)| {
+                    let flags = self.flushed_flags(i, TypeaheadFlags::REMAPPABLE);
+                    TypeaheadEntry::tagged(*k, flags, tags.clone())
+                })
                 .collect();
             self.inject_front(remaining);
         }
+        let first_flags = self.flushed_flags(0, TypeaheadFlags::NOREMAP);
         self.clear_pending_keys();
 
         // Dispatch the first key with NOREMAP to prevent re-capture.
@@ -1003,7 +1053,7 @@ impl TypeaheadBuffer {
         // prefix, dispatching it with REMAPPABLE would just re-enter pending
         // state (e.g., 'j' re-entering prefix for 'jk').
         let _ = original_flags; // acknowledged but not used — always NOREMAP for safety
-        ResolveResult::Dispatch(first, TypeaheadFlags::NOREMAP)
+        ResolveResult::Dispatch(first, first_flags)
     }
 
     /// Flush pending buffer plus a new key that caused a full-buffer overflow.
@@ -1011,8 +1061,14 @@ impl TypeaheadBuffer {
     /// First pending key is dispatched with NOREMAP (prevent re-capture).
     /// Remaining pending keys + new key go to buffer front as REMAPPABLE
     /// (fresh keys eligible for their own mappings).
-    fn flush_pending_with_new_key(&mut self, new_key: KeyEvent) -> ResolveResult {
+    fn flush_pending_with_new_key(
+        &mut self,
+        new_key: KeyEvent,
+        flags: TypeaheadFlags,
+    ) -> ResolveResult {
         self.drop_host_typed();
+        let new_flags = (flags.put_back() & TypeaheadFlags::BY_USER) | TypeaheadFlags::NOREMAP;
+        let mut first_flags = new_flags;
         let tags = self.take_literal_tags();
         let first = if self.pending.is_empty() {
             new_key
@@ -1020,24 +1076,25 @@ impl TypeaheadBuffer {
             // First pending key dispatched with NOREMAP (prevent re-capture).
             // Remaining + new_key use NOREMAP (prevent trie re-entry).
             let Some(first) = self.pending.first().copied() else {
-                return ResolveResult::Dispatch(new_key, TypeaheadFlags::NOREMAP);
+                return ResolveResult::Dispatch(new_key, new_flags);
             };
             let mut remaining: Vec<TypeaheadEntry> = self
                 .pending
                 .iter()
+                .enumerate()
                 .skip(1)
-                .map(|k| TypeaheadEntry::tagged(*k, TypeaheadFlags::NOREMAP, tags.clone()))
+                .map(|(i, k)| {
+                    let flags = self.flushed_flags(i, TypeaheadFlags::NOREMAP);
+                    TypeaheadEntry::tagged(*k, flags, tags.clone())
+                })
                 .collect();
-            remaining.push(TypeaheadEntry::tagged(
-                new_key,
-                TypeaheadFlags::NOREMAP,
-                tags,
-            ));
+            remaining.push(TypeaheadEntry::tagged(new_key, new_flags, tags));
             self.inject_front(remaining);
+            first_flags = self.flushed_flags(0, TypeaheadFlags::NOREMAP);
             self.clear_pending_keys();
             first
         };
-        ResolveResult::Dispatch(first, TypeaheadFlags::NOREMAP)
+        ResolveResult::Dispatch(first, first_flags)
     }
 
     /// Flush all pending keys for force_resolve: first dispatched, rest queued.
@@ -1059,14 +1116,19 @@ impl TypeaheadBuffer {
             let remaining: Vec<TypeaheadEntry> = self
                 .pending
                 .iter()
+                .enumerate()
                 .skip(1)
-                .map(|k| TypeaheadEntry::tagged(*k, TypeaheadFlags::REMAPPABLE, tags.clone()))
+                .map(|(i, k)| {
+                    let flags = self.flushed_flags(i, TypeaheadFlags::REMAPPABLE);
+                    TypeaheadEntry::tagged(*k, flags, tags.clone())
+                })
                 .collect();
             self.inject_front(remaining);
         }
+        let first_flags = self.flushed_flags(0, TypeaheadFlags::NOREMAP);
         self.clear_pending_keys();
 
-        ResolveResult::Dispatch(first, TypeaheadFlags::NOREMAP)
+        ResolveResult::Dispatch(first, first_flags)
     }
 }
 
@@ -1834,13 +1896,20 @@ mod tests {
             &km,
             Mode::Normal,
         );
-        assert_dispatch(&r2, KeyEvent::char('j'), TypeaheadFlags::NOREMAP);
+        assert_dispatch(
+            &r2,
+            KeyEvent::char('j'),
+            TypeaheadFlags::NOREMAP | TypeaheadFlags::BY_USER,
+        );
         assert!(!buf.has_pending());
 
         assert_eq!(buf.len(), 1);
         let x_entry = buf.pop_front().unwrap();
         assert_eq!(x_entry.key, KeyEvent::char('x'));
-        assert_eq!(x_entry.flags, TypeaheadFlags::REMAPPABLE);
+        assert_eq!(
+            x_entry.flags,
+            TypeaheadFlags::REMAPPABLE | TypeaheadFlags::BY_USER
+        );
     }
 
     // ─── resolve_key: NOREMAP bypass ────────────────────────────────────
@@ -2205,7 +2274,11 @@ mod tests {
         // Force resolve → no exact match → flush 'j' as NOREMAP literal.
         let r2 = buf.force_resolve(&km, Mode::Normal);
         let r2 = r2.expect("force_resolve should return Some");
-        assert_dispatch(&r2, KeyEvent::char('j'), TypeaheadFlags::NOREMAP);
+        assert_dispatch(
+            &r2,
+            KeyEvent::char('j'),
+            TypeaheadFlags::NOREMAP | TypeaheadFlags::BY_USER,
+        );
         assert!(!buf.has_pending());
         assert!(buf.is_empty()); // only 1 pending key, nothing else to flush
     }
@@ -2259,14 +2332,21 @@ mod tests {
         // Force resolve: no exact match for 'jk', 'j' goes as a literal.
         let r3 = buf.force_resolve(&km, Mode::Normal);
         let r3 = r3.expect("force_resolve should return Some");
-        assert_dispatch(&r3, KeyEvent::char('j'), TypeaheadFlags::NOREMAP);
+        assert_dispatch(
+            &r3,
+            KeyEvent::char('j'),
+            TypeaheadFlags::NOREMAP | TypeaheadFlags::BY_USER,
+        );
         assert!(!buf.has_pending());
 
         // 'k' is looked up again (getchar.c handle_mapping()).
         assert_eq!(buf.len(), 1);
         let k_entry = buf.pop_front().unwrap();
         assert_eq!(k_entry.key, KeyEvent::char('k'));
-        assert_eq!(k_entry.flags, TypeaheadFlags::REMAPPABLE);
+        assert_eq!(
+            k_entry.flags,
+            TypeaheadFlags::REMAPPABLE | TypeaheadFlags::BY_USER
+        );
     }
 
     // ─── resolve_key: jj mapping (same-key multi-key mapping) ───────────
@@ -2327,11 +2407,18 @@ mod tests {
             &km,
             Mode::Insert,
         );
-        assert_dispatch(&r2, KeyEvent::char('j'), TypeaheadFlags::NOREMAP);
+        assert_dispatch(
+            &r2,
+            KeyEvent::char('j'),
+            TypeaheadFlags::NOREMAP | TypeaheadFlags::BY_USER,
+        );
         assert_eq!(buf.len(), 1);
         let p_entry = buf.pop_front().unwrap();
         assert_eq!(p_entry.key, KeyEvent::char('p'));
-        assert_eq!(p_entry.flags, TypeaheadFlags::REMAPPABLE);
+        assert_eq!(
+            p_entry.flags,
+            TypeaheadFlags::REMAPPABLE | TypeaheadFlags::BY_USER
+        );
     }
 
     #[test]
@@ -2355,7 +2442,11 @@ mod tests {
         // Timeout → force_resolve → no exact match for 'j' → flush as literal.
         let r2 = buf.force_resolve(&km, Mode::Insert);
         let r2 = r2.expect("should resolve");
-        assert_dispatch(&r2, KeyEvent::char('j'), TypeaheadFlags::NOREMAP);
+        assert_dispatch(
+            &r2,
+            KeyEvent::char('j'),
+            TypeaheadFlags::NOREMAP | TypeaheadFlags::BY_USER,
+        );
         assert!(!buf.has_pending());
         assert!(buf.is_empty());
     }
@@ -2385,7 +2476,11 @@ mod tests {
         // Timeout fires → force_resolve flushes 'j' as NOREMAP literal.
         let r2 = buf.force_resolve(&km, Mode::Insert);
         let r2 = r2.unwrap();
-        assert_dispatch(&r2, KeyEvent::char('j'), TypeaheadFlags::NOREMAP);
+        assert_dispatch(
+            &r2,
+            KeyEvent::char('j'),
+            TypeaheadFlags::NOREMAP | TypeaheadFlags::BY_USER,
+        );
 
         // Simulate what the engine does: re-process the dispatched key.
         // The NOREMAP flag means it bypasses mapping lookup entirely.

@@ -220,6 +220,11 @@ pub fn underscore(ctx: &MotionContext<'_>) -> MotionResult {
     let current_line = line_of(ctx.text, cursor);
     let total_lines = line_count(ctx.text);
 
+    // normal.c nv_lineop(): edit.c cursor_down() fails on the last line.
+    if ctx.count_usize() > 1 && current_line + 1 >= total_lines {
+        return MotionResult::Error;
+    }
+
     // _ with count N goes to line current + (N-1)
     let lines_down = (ctx.count_usize()).saturating_sub(1);
     let target_line = if total_lines == 0 {

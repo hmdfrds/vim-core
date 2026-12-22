@@ -420,6 +420,238 @@ mod fold_aware_operator {
             "Yank should include fold-expanded range (L1 through L4)"
         );
     }
+
+    /// The text a yank with `motion` takes, and whether it is linewise.
+    fn yanked(motion: Motion, from: usize, count: u32) -> (String, bool) {
+        run(Operator::Yank, motion, from, count)
+            .effects
+            .iter()
+            .find_map(|e| match e {
+                crate::effects::Effect::SetRegister {
+                    text, motion_type, ..
+                } => Some((text.to_string(), motion_type.is_line_wise())),
+                _ => None,
+            })
+            .expect("a yank")
+    }
+
+    /// The text a delete or change leaves.
+    fn left(operator: Operator, motion: Motion, from: usize, count: u32) -> String {
+        apply(FOLDED, &run(operator, motion, from, count))
+    }
+
+    fn apply(text: &str, result: &crate::commands::CommandResult) -> String {
+        let mut text = text.to_owned();
+        for effect in &result.effects {
+            match effect {
+                crate::effects::Effect::Delete { range } => {
+                    text.drain(range.start().get()..range.end().get());
+                }
+                crate::effects::Effect::Replace { range, text: with } => {
+                    text.replace_range(range.start().get()..range.end().get(), with);
+                }
+                crate::effects::Effect::Insert { offset, text: with } => {
+                    text.insert_str(offset.get(), with);
+                }
+                _ => {}
+            }
+        }
+        text
+    }
+
+    /// Lines 2-4 are hidden below line 1.
+    const FOLDED: &str = "aa bb\nL1 x\nL2\nL3\nL4\nL5 y\n";
+
+    fn run(
+        operator: Operator,
+        motion: Motion,
+        from: usize,
+        count: u32,
+    ) -> crate::commands::CommandResult {
+        run_on(FOLDED, operator, motion, from, count, Some(&FoldLines2To4))
+    }
+
+    fn run_on(
+        text: &str,
+        operator: Operator,
+        motion: Motion,
+        from: usize,
+        count: u32,
+        fold_provider: Option<&dyn FoldProvider>,
+    ) -> crate::commands::CommandResult {
+        dispatch_operator_with_motion(&OperatorMotionInput {
+            operator,
+            motion,
+            count,
+            register: None,
+            text,
+            cursor: Offset::new(from),
+            search: None,
+            last_find: None,
+            shiftwidth: 4,
+            textwidth: 80,
+            options: &VimOptions::default(),
+            force_type: None,
+            custom_operators: None,
+            viewport: None,
+            sticky_column: None,
+            fold_provider,
+        })
+    }
+
+    /// The line shown for a fold is text a host lets the user edit, so an
+    /// operator that stays on it takes that text only. The last `w` stops at
+    /// its end (textobject.c `fwd_word()` with `eol`).
+    #[test]
+    fn a_word_operator_on_the_shown_line_takes_its_text_only() {
+        for motion in [Motion::WordForward, Motion::WORDForward] {
+            let without = |gone: &str, with: &str| FOLDED.replacen(gone, with, 1);
+            assert_eq!(left(Operator::Delete, motion, 6, 1), without("L1 ", ""));
+            assert_eq!(left(Operator::Change, motion, 6, 1), without("L1", ""));
+            assert_eq!(left(Operator::Change, motion, 6, 2), without("L1 x", ""));
+            assert_eq!(left(Operator::Delete, motion, 9, 1), without("x", ""));
+            assert_eq!(left(Operator::Change, motion, 9, 1), without("x", ""));
+            assert_eq!(yanked(motion, 9, 1), ("x".to_owned(), false));
+            assert_eq!(left(Operator::Uppercase, motion, 9, 1), without("x", "X"));
+            // Up to and from the line above.
+            assert_eq!(left(Operator::Delete, motion, 3, 1), without("bb", ""));
+            assert_eq!(left(Operator::Delete, motion, 3, 2), without("bb\nL1 ", ""));
+        }
+        for motion in [Motion::WordEnd, Motion::WORDEnd] {
+            assert_eq!(yanked(motion, 6, 1), ("L1".to_owned(), false));
+            assert_eq!(yanked(motion, 6, 2), ("L1 x".to_owned(), false));
+        }
+    }
+
+    /// A closed fold changes nothing while the motion stays on the line shown
+    /// for it, its indent included.
+    #[test]
+    fn a_word_operator_on_the_shown_line_is_as_with_the_fold_open() {
+        use crate::commands::helpers::line_of;
+        use crate::commands::motions::{MotionContext, MotionResult};
+        let options = VimOptions::default();
+        let mut compared = 0;
+        for header in ["\telse:", "\tpass_it", "func f():", "  a b"] {
+            let text = format!("x\n{header}\n\t\tpass\n\n\t\ty\n\tnext()\n");
+            for (motion, count) in [
+                Motion::WordForward,
+                Motion::WORDForward,
+                Motion::WordEnd,
+                Motion::WORDEnd,
+            ]
+            .into_iter()
+            .flat_map(|motion| (1..=5).map(move |count| (motion, count)))
+            {
+                for from in 2..2 + header.len() {
+                    // The last `w` stops at the line end, so only the steps
+                    // before it have to stay.
+                    let is_w = matches!(motion, Motion::WordForward | Motion::WORDForward);
+                    let steps = if is_w { count - 1 } else { count };
+                    let ctx = MotionContext::new(&text, Offset::new(from), steps, &options);
+                    let stays = steps == 0
+                        || matches!(
+                            crate::dispatch::dispatch_motion(motion, &ctx),
+                            MotionResult::Position(to) if line_of(&text, to.get()) == 1
+                        );
+                    if !stays {
+                        continue;
+                    }
+                    for operator in [
+                        Operator::Delete,
+                        Operator::Change,
+                        Operator::Yank,
+                        Operator::Indent,
+                    ] {
+                        let run = |fold| run_on(&text, operator, motion, from, count, fold);
+                        let (open, closed) = (run(None), run(Some(&FoldLines2To4)));
+                        let tag = format!("{header:?} {operator:?} {count} {motion:?} at {from}");
+                        assert_eq!(closed.effects, open.effects, "{tag}");
+                        assert_eq!(closed.cursor, open.cursor, "{tag}");
+                        compared += 1;
+                    }
+                }
+            }
+        }
+        assert!(compared > 500, "{compared}");
+    }
+
+    /// One that goes past the hidden lines takes all of them, from the
+    /// cursor on.
+    #[test]
+    fn a_word_operator_past_a_closed_fold_takes_the_hidden_lines() {
+        for motion in [Motion::WordForward, Motion::WORDForward] {
+            assert_eq!(
+                yanked(motion, 9, 2),
+                ("x\nL2\nL3\nL4\nL5 ".to_owned(), false)
+            );
+            assert_eq!(left(Operator::Change, motion, 9, 2), "aa bb\nL1  y\n");
+        }
+        for motion in [Motion::WordEnd, Motion::WORDEnd] {
+            assert_eq!(
+                yanked(motion, 9, 1),
+                ("x\nL2\nL3\nL4\nL5".to_owned(), false)
+            );
+        }
+    }
+
+    /// An empty shown line, and a fold at the end of the text.
+    #[test]
+    fn a_word_operator_at_the_edges_of_a_closed_fold() {
+        let text = "aa\n\nL2\nL3\nL4\nL5\n";
+        let plain = run_on(text, Operator::Delete, Motion::WordForward, 3, 1, None);
+        let folded = run_on(
+            text,
+            Operator::Delete,
+            Motion::WordForward,
+            3,
+            1,
+            Some(&FoldLines2To4),
+        );
+        assert_eq!(
+            apply(text, &folded),
+            apply(text, &plain),
+            "as on any empty line"
+        );
+
+        let text = "aa\nL1 x\nL2\nL3\nL4";
+        let to_end = |motion, count| {
+            let result = run_on(
+                text,
+                Operator::Delete,
+                motion,
+                6,
+                count,
+                Some(&FoldLines2To4),
+            );
+            apply(text, &result)
+        };
+        assert_eq!(to_end(Motion::WordForward, 1), "aa\nL1 \nL2\nL3\nL4");
+        assert_eq!(to_end(Motion::WordForward, 2), "aa\nL1 ");
+        assert_eq!(to_end(Motion::WordEnd, 1), "aa\nL1 ");
+    }
+
+    /// A backward charwise motion takes the words only: the other branch of
+    /// ops.c `do_pending_operator()` asks for `MLINE`.
+    #[test]
+    fn a_word_operator_back_into_a_closed_fold_takes_the_words() {
+        assert_eq!(
+            yanked(Motion::WordBackward, 20, 1),
+            ("L4\n".to_owned(), true),
+            "`:help exclusive-linewise`"
+        );
+        assert_eq!(
+            yanked(Motion::WordBackward, 23, 2),
+            ("L4\nL5 ".to_owned(), false)
+        );
+        assert_eq!(
+            yanked(Motion::WordBackward, 9, 1),
+            ("L1 ".to_owned(), false)
+        );
+        assert_eq!(
+            yanked(Motion::WordEndBackward, 23, 2),
+            ("4\nL5 y".to_owned(), false)
+        );
+    }
 }
 
 // ── Ctrl-V force operator block path tests ─────────────────────────

@@ -1478,11 +1478,8 @@ impl VimEngine {
             return None;
         }
         // Priority 1: Typeahead buffer (mapping expansion RHS, feedkeys)
-        if let Some(entry) = self.typeahead.buffer.pop_front() {
-            self.typeahead.last_drained_flags = entry.flags;
-            self.typeahead.last_drained_tags = entry.tags;
-            self.typeahead.last_drained_stroke = entry.stroke;
-            return Some(MacroOutput::Key(entry.key));
+        if let Some(key) = self.pop_typeahead_key() {
+            return Some(MacroOutput::Key(key));
         }
         // Priority 2: Macro frame stack
         if let Some(output) = self.pump_macro_key() {
@@ -1498,14 +1495,14 @@ impl VimEngine {
             self.typeahead.last_drained_flags = super::typeahead::TypeaheadFlags::macro_key();
             return Some(output);
         }
+        // The keys that waited behind the macro that just ended.
+        if let Some(key) = self.pop_typeahead_key() {
+            return Some(MacroOutput::Key(key));
+        }
         self.typeahead.macro_effect_counter = 0;
         // Macro replay finished — commit the merged undo group so the
         // entire N@a produces a single undo entry (Vim behavior).
-        let cursor = self.state.undo_cursor_hint();
-        let timestamp = self.state.undo_timestamp_hint();
-        self.state
-            .undo_tree_mut()
-            .end_merge(cursor, timestamp, None);
+        self.end_undo_merge();
         trace_event!(self, TraceEvent::UndoMergeEnd);
         // Priority 3: keys typed behind a file request, run as typed.
         if !self.fork_active {
@@ -1515,6 +1512,14 @@ impl VimEngine {
             }
         }
         None
+    }
+
+    fn pop_typeahead_key(&mut self) -> Option<crate::keymap::KeyEvent> {
+        let entry = self.typeahead.buffer.pop_front()?;
+        self.typeahead.last_drained_flags = entry.flags;
+        self.typeahead.last_drained_tags = entry.tags;
+        self.typeahead.last_drained_stroke = entry.stroke;
+        Some(entry.key)
     }
 
     /// Whether there are keys waiting to be processed.
@@ -1550,7 +1555,11 @@ impl VimEngine {
     /// Space: O(1)
     pub fn abort_replay(&mut self) {
         self.drop_pending_keys();
-        // Commit merged undo group if macro replay was active.
+        self.end_undo_merge();
+    }
+
+    /// Commit the undo group a replay merged its changes into, if one runs.
+    pub(crate) fn end_undo_merge(&mut self) {
         let cursor = self.state.undo_cursor_hint();
         let timestamp = self.state.undo_timestamp_hint();
         self.state
@@ -1965,6 +1974,17 @@ impl VimEngine {
         std::mem::replace(&mut self.replayed, false)
     }
 
+    pub(crate) const fn set_typed(&mut self, typed: bool) {
+        self.typed = typed;
+    }
+
+    /// Whether the user typed the last key processed since the last call,
+    /// also when an abbreviation, a `'textwidth'` break or a mapping prefix
+    /// put it back first.
+    pub(crate) const fn take_typed(&mut self) -> bool {
+        std::mem::replace(&mut self.typed, false)
+    }
+
     // ─── Native Insert API ────────────────────────────────────────────
 
     /// Whether the host types in Insert mode.
@@ -2166,7 +2186,9 @@ impl VimEngine {
         self.fork_active = false;
         self.pending_host_type = None;
         self.macro_anchor = None;
+        self.macro_jump_due = false;
         self.replayed = false;
+        self.typed = false;
         self.external_edit_undo = None;
         self.shadow_generation = None;
         self.state.syntax_selection_mut().clear();
@@ -2722,8 +2744,10 @@ impl From<VimState> for VimEngine {
             last_external_edit_node: None,
             last_force_committed_node: None,
             macro_anchor: None,
+            macro_jump_due: false,
             whole_text_copies: 0,
             replayed: false,
+            typed: false,
             external_edit_undo: None,
             native_insert: false,
             host_typing: false,

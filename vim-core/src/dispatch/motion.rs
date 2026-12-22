@@ -330,6 +330,49 @@ fn past_end_in_normal(
     }
 }
 
+/// curswant reset to the column of `cursor`.
+pub(crate) fn reset_curswant(
+    text: &str,
+    cursor: crate::primitives::Offset,
+    tabstop: usize,
+) -> crate::effects::Effect {
+    let column = crate::commands::helpers::curswant_of(text, cursor.get(), tabstop);
+    crate::effects::Effect::SetStickyColumn {
+        column: Some(crate::primitives::VirtualColumn::new(column)),
+    }
+}
+
+/// What a motion that failed, alone or with an operator, does to curswant.
+pub(crate) fn curswant_after_failure(
+    motion: Motion,
+    ctx: &MotionContext<'_>,
+) -> Option<crate::effects::Effect> {
+    let is_star = matches!(
+        motion,
+        Motion::WordSearchForward
+            | Motion::WordSearchBackward
+            | Motion::PartialWordSearchForward
+            | Motion::PartialWordSearchBackward
+    );
+    // Without a word there, nv_ident() returns before the search.
+    let resets = motion.resets_curswant_on_failure()
+        && !(is_star
+            && crate::commands::motions::word_boundary::word_under_cursor_or_next(
+                ctx.text,
+                ctx.cursor.get(),
+                ctx.options.word_char_set(),
+            )
+            .0
+            .is_empty());
+    if motion == Motion::LastNonBlank {
+        // nv_g_underscore_cmd() sets MAXCOL before cursor_down().
+        return Some(crate::effects::Effect::SetStickyColumn {
+            column: Some(crate::primitives::VirtualColumn::END_OF_LINE),
+        });
+    }
+    resets.then(|| reset_curswant(ctx.text, ctx.cursor, ctx.options.tabstop()))
+}
+
 /// Dispatch a motion and produce the full `CommandResult` with all side effects.
 ///
 /// This is the enterprise-grade motion dispatch that owns the complete lifecycle:
@@ -659,12 +702,18 @@ pub fn dispatch_motion_with_effects(
             }
 
             // 7. Sticky column (curswant) — vertical motions preserve, horizontal update
-            //    Only update on horizontal motions when the cursor actually moved.
-            //    In Vim, a failed `l` at end-of-line does NOT reset curswant.
+            //    A failed `l` at the line end stays in place and keeps
+            //    curswant; `0` in column 0 succeeds and resets it. In Insert
+            //    only <Home> does (edit.c `ins_home()`).
             //    Exception: `$`/`g$` ALWAYS set END_OF_LINE even when cursor is
             //    already at EOL (Neovim always sets curswant=MAXCOL for `$`).
             if !ctx.motion.is_vertical()
                 && (new_offset != ctx.cursor_offset
+                    || if ctx.mode.is_insert() || ctx.mode.is_replace() {
+                        ctx.motion == Motion::LineStart
+                    } else {
+                        ctx.motion.resets_curswant_in_place()
+                    }
                     || is_eol_motion(ctx.motion)
                     || ctx.motion == Motion::GoToColumn)
             {
@@ -709,6 +758,13 @@ pub fn dispatch_motion_with_effects(
                     ))
                 };
                 effects.push(crate::effects::Effect::SetStickyColumn { column });
+            } else if is_visual {
+                // The selection effect would have curswant follow the cursor.
+                if let Some(column) = ctx.motion_ctx.sticky_column {
+                    effects.push(crate::effects::Effect::SetStickyColumn {
+                        column: Some(column),
+                    });
+                }
             }
 
             CommandResult::effects_only(effects)
@@ -791,23 +847,12 @@ pub fn dispatch_motion_with_effects(
         }
         MotionResult::NeedsViewport | MotionResult::NoMotion => {
             // On failure, still return pre-effects (star search pattern)
+            effects.extend(curswant_after_failure(ctx.motion, &ctx.motion_ctx));
             CommandResult::effects_only(effects)
         }
         MotionResult::Error => {
-            // nv_findpar() asks for a new curswant before it searches, so
-            // one that fails still sets it from the cursor.
-            if matches!(
-                ctx.motion,
-                Motion::ParagraphForward | Motion::ParagraphBackward
-            ) {
-                let column = crate::commands::helpers::curswant_of(
-                    ctx.motion_ctx.text,
-                    ctx.cursor_offset.get(),
-                    ctx.motion_ctx.options.tabstop(),
-                );
-                effects.push(crate::effects::Effect::SetStickyColumn {
-                    column: Some(crate::primitives::VirtualColumn::new(column)),
-                });
+            if !(ctx.mode.is_insert() || ctx.mode.is_replace()) {
+                effects.extend(curswant_after_failure(ctx.motion, &ctx.motion_ctx));
             }
             // Emit specific error messages for search motions.
             // In Vim, failed motions produce error messages that are visible

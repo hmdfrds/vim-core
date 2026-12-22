@@ -172,6 +172,7 @@ impl super::VimEngine {
     /// `:vim9script` gives E319 and ends the file. A Vim option vim-core
     /// lacks acts as one the build lacks: setting it does nothing, asking
     /// for its value gives E519, and `&name` reads 0 or an empty String.
+    /// `:set startofline` gives E519 too, as vim-core keeps the column.
     ///
     /// `:if`, `:elseif`, `:else` and `:endif` choose the lines that run, as
     /// in Vim. A `:while`, `:for` or `:try` block gives E319 and the lines

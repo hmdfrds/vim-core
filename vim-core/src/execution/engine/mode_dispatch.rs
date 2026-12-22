@@ -142,13 +142,19 @@ impl VimEngine {
                             || *k == crate::keymap::KeyEvent::ctrl('[')
                     );
                     if is_escape_class {
-                        self.state.take_return_to();
+                        let restarts = self.state.take_return_to().target_mode();
                         // `<C-o>` ended the Insert's redo record (edit.c
                         // `ins_esc()`): `.` repeats it.
                         self.state.set_dot_reads_old_record(false);
                         self.parser.restore_previous_command();
-                        return self
-                            .handle_insert_exit(ctx.cursor_offset().get(), ctx.doc().text());
+                        let (text, cursor) = (ctx.doc().text(), ctx.cursor_offset().get());
+                        let mut response = Response::consumed_empty();
+                        self.state.set_mode(restarts.unwrap_or(mode));
+                        self.begin_restarted_insert(&mut response, Some(text.len()), cursor);
+                        self.state.set_mode(mode);
+                        let mut exit = self.handle_insert_exit(cursor, text);
+                        exit.effects.insert_many(0, response.effects);
+                        return exit;
                     }
                 }
                 return self.handle_pipeline_error(err);
@@ -284,6 +290,9 @@ impl VimEngine {
             // `R` does not delete characters on entry and count controls repeat on exit.
             use crate::primitives::InsertEntryType;
             use crate::state::InsertState;
+            // After Insert `<C-o>` this session takes the place of the one
+            // to restart (edit.c `edit()` clears `restart_edit`).
+            self.state.set_return_to(crate::primitives::ReturnTo::None);
             let repeat_count = count
                 .and_then(std::num::NonZeroU32::new)
                 .unwrap_or(std::num::NonZeroU32::MIN);
@@ -347,8 +356,19 @@ impl VimEngine {
     /// Before a `:normal`: its keys run in Normal mode without restarting a
     /// `<C-o>` Insert (ex_docmd.c `save_current_state()`). Give the result
     /// back to [`Self::restart_after_normal`].
-    pub(crate) const fn hold_return_for_normal(&mut self) -> crate::primitives::ReturnTo {
-        self.state.take_return_to()
+    ///
+    /// A `<Cmd>` mapping can run one in Insert or Replace, which go on after
+    /// it too (`restore_current_state()` sets `State`).
+    pub(crate) fn hold_return_for_normal(&mut self) -> super::ex_line::HeldReturn {
+        let mode = self.state.mode();
+        super::ex_line::HeldReturn {
+            to: self.state.take_return_to(),
+            eol_line: self
+                .state
+                .insert_state_mut()
+                .and_then(|is| is.ctrl_o_eol_line()),
+            insert: (mode.is_insert() || mode.is_replace()).then_some(mode),
+        }
     }
 
     /// After a `:normal`: the `<C-o>` return goes back
@@ -356,17 +376,26 @@ impl VimEngine {
     /// line, with `text` and `cursor` the host's now.
     pub(crate) fn restart_after_normal(
         &mut self,
-        held: crate::primitives::ReturnTo,
+        held: &super::ex_line::HeldReturn,
         text: &str,
         cursor: usize,
     ) -> Response {
         let mut response = Response::consumed_empty();
-        if held.is_none() {
-            return response;
-        }
-        self.state.set_return_to(held);
-        if self.state.mode() == Mode::Normal {
-            self.maybe_return_to_mode(&mut response, Some((text, cursor)));
+        let normal = self.state.mode().is_normal();
+        if let Some(mode) = held.insert.filter(|_| normal) {
+            self.state.set_mode(mode);
+            response.extend_effects(action_effects::switch_mode(mode));
+            self.begin_restarted_insert(&mut response, Some(text.len()), cursor);
+        } else if !held.to.is_none() {
+            self.state.set_return_to(held.to);
+            if normal {
+                self.maybe_return_to_mode(&mut response, Some((text, cursor)));
+                // An Insert the `:normal` ran took its state; edit.c
+                // `edit()` keeps `ins_at_eol` and `o_lnum`.
+                let offset = Self::last_cursor_in_effects(&response.effects)
+                    .map_or(cursor, crate::primitives::Offset::get);
+                self.restart_past_eol(&mut response, text, offset, held.eol_line);
+            }
         }
         response
     }
@@ -427,6 +456,50 @@ impl VimEngine {
             }
 
             response.extend_effects(action_effects::switch_mode(target_mode));
+            let (len, cursor) = match text {
+                Some((text, cursor)) => (
+                    super::edited_text::EditedText::new(text, &response.effects, true)
+                        .map(|post| post.len()),
+                    cursor,
+                ),
+                None => (None, self.state.undo_cursor_hint().get()),
+            };
+            self.begin_restarted_insert(response, len, cursor);
+        }
+    }
+
+    /// Open the undo group of an Insert or Replace that restarts after its
+    /// `<C-o>` command. `<C-o>` closed the one before: Vim syncs undo at the
+    /// key after `<C-o>`, typed in Normal mode, and again at the first key
+    /// after the restart, as edit.c `edit()` sets `arrow_used` there
+    /// (getchar.c `may_sync_undo()`). `text_len` is the length of the text
+    /// after the command, `cursor` the cursor when `response` moves none.
+    pub(super) fn begin_restarted_insert(
+        &mut self,
+        response: &mut Response,
+        text_len: Option<usize>,
+        cursor: usize,
+    ) {
+        if self.state.undo_tree().in_group() {
+            return;
+        }
+        let cursor =
+            Self::last_cursor_in_effects(&response.effects).unwrap_or_else(|| Offset::new(cursor));
+        self.state.set_undo_cursor_hint(cursor);
+        let mut begin = crate::effects::Effects::new()
+            .begin_undo()
+            .into_raw_closed();
+        super::super::effect_processor::sync_effects(
+            &mut self.state,
+            &mut self.parser,
+            begin.as_mut_slice(),
+        );
+        if let Some(len) = text_len {
+            self.state.undo_tree_mut().set_pending_text_len(len);
+        }
+        // A replay's keys have one group around them.
+        if !self.state.undo_tree().is_merging() {
+            response.extend_effects(begin);
         }
     }
 
@@ -2554,7 +2627,13 @@ impl VimEngine {
                 PrefixCommand::UndoLater => UndoNavigation::Later(TimeAmount::Changes(count.get())),
                 _ => unreachable!(),
             };
-            let effects = self.apply_undo_navigation(&nav);
+            let mut effects = self.apply_undo_navigation(&nav);
+            // Move the tree and name the steps, as `:earlier` does.
+            super::super::effect_processor::sync_effects(
+                &mut self.state,
+                &mut self.parser,
+                effects.as_mut_slice(),
+            );
             return Ok(Response::with_effects(effects));
         }
 
@@ -3316,7 +3395,7 @@ impl VimEngine {
         macro_plays: SmallVec<[(RegisterName, u32); 2]>,
         response: &mut Response,
     ) {
-        let was_empty = self.typeahead.macro_stack.is_empty();
+        let frames = self.typeahead.macro_stack.len();
         #[cfg(feature = "engine-tracing")]
         let first_register = macro_plays.first().map(|(r, _)| r.char());
         let converted: SmallVec<[(RegisterName, std::num::NonZeroU32); 2]> = macro_plays
@@ -3336,9 +3415,15 @@ impl VimEngine {
             &self.options,
             &self.run_tags.command,
         );
+        if let Some(first) = self.typeahead.macro_stack.get_mut(frames) {
+            first.after = self.typeahead.buffer.take_entries();
+        }
         // When macro replay starts, enable undo group merging so the entire
         // N@a produces a single undo entry (Vim behavior).
-        if was_empty && !self.typeahead.macro_stack.is_empty() {
+        if frames == 0
+            && !self.typeahead.macro_stack.is_empty()
+            && !self.state.undo_tree().is_merging()
+        {
             self.state.undo_tree_mut().begin_merge();
             trace_event!(
                 self,

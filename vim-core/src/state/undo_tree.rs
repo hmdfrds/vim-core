@@ -485,6 +485,17 @@ struct PendingGroup {
 // UndoTree
 // ---------------------------------------------------------------------------
 
+/// How far the replay a merge is for goes.
+#[derive(Debug, Clone, Default)]
+struct ReplayScope {
+    /// The merge goes on when the replay runs out of keys: a `:normal`
+    /// runs its keys once per line. See `hold_merge`.
+    held: bool,
+    /// The session has a group open at the host around a replay, which
+    /// closes with the replay's node: a replay inside it opens none.
+    host_group_open: bool,
+}
+
 /// Branch-aware undo tree.
 ///
 /// Starts with a single root node representing the initial document state.
@@ -555,6 +566,13 @@ pub struct UndoTree {
     /// Only the transition from 0→1 creates a real group; only the
     /// transition to 0 after `end_merge()` commits it.
     merge_depth: u32,
+    /// The replay the merge is for.
+    replay: ReplayScope,
+    /// The node the last merge committed, until `take_merged_node`.
+    merged_node: Option<NodeId>,
+    /// The node an undo or redo inside a merge committed first, until
+    /// `take_split_node`.
+    split_node: Option<NodeId>,
     /// Set after undo/redo, cleared on begin_group. Used by `:undojoin`
     /// to reject E790 ("undojoin is not allowed after undo").
     last_was_undo: bool,
@@ -609,6 +627,9 @@ impl UndoTree {
             free_list: Vec::new(),
             merging: false,
             merge_depth: 0,
+            replay: ReplayScope::default(),
+            merged_node: None,
+            split_node: None,
             last_was_undo: false,
             last_was_undo_before_pending: false,
         }
@@ -655,12 +676,41 @@ impl UndoTree {
         self.merge_depth = 0;
     }
 
+    /// Merge into the group that is open, of an Insert a replay runs in,
+    /// which [`Self::end_merge`] leaves open. Whether one is.
+    pub(crate) const fn begin_merge_in_group(&mut self) -> bool {
+        if self.merging || self.pending.is_none() {
+            return false;
+        }
+        self.merging = true;
+        self.merge_depth = 1;
+        true
+    }
+
     /// Disable undo group merging and commit the merged pending group.
     ///
     /// Called when macro replay ends. Commits the pending group that was
     /// kept open during the merge, producing a single undo entry for
-    /// the entire macro replay.
+    /// the entire macro replay. A held merge goes on. When the replay left
+    /// an Insert open, so stays its group: what is typed next joins it.
     pub(crate) fn end_merge(
+        &mut self,
+        cursor_after: Offset,
+        timestamp: u64,
+        text: Option<&str>,
+    ) -> Option<NodeId> {
+        if self.replay.held {
+            return None;
+        }
+        if self.merging && self.merge_depth > 0 && self.pending.is_some() {
+            self.merging = false;
+            self.merge_depth = 0;
+            return None;
+        }
+        self.commit_merge(cursor_after, timestamp, text)
+    }
+
+    fn commit_merge(
         &mut self,
         cursor_after: Offset,
         timestamp: u64,
@@ -672,10 +722,60 @@ impl UndoTree {
         // Only commit the pending group if we were actually merging.
         // Normal (non-macro) calls to end_merge are no-ops.
         if was_merging && self.pending.is_some() {
-            self.end_group(cursor_after, timestamp, text)
+            self.merged_node = self.end_group(cursor_after, timestamp, text);
+            self.merged_node
         } else {
             None
         }
+    }
+
+    /// Keep the merge going until [`Self::set_merge_held`] gives back the
+    /// value returned here, whatever [`Self::end_merge`] is called for.
+    pub(crate) const fn hold_merge(&mut self) -> bool {
+        std::mem::replace(&mut self.replay.held, true)
+    }
+
+    pub(crate) const fn is_merge_held(&self) -> bool {
+        self.replay.held
+    }
+
+    pub(crate) const fn set_merge_held(&mut self, held: bool) {
+        self.replay.held = held;
+    }
+
+    /// The node the last merge committed since this was asked, for the
+    /// host's group around the replay.
+    pub(crate) const fn take_merged_node(&mut self) -> Option<NodeId> {
+        self.merged_node.take()
+    }
+
+    /// Set whether the session has a group open at the host around a
+    /// replay, and return what it was.
+    pub(crate) const fn set_host_group_open(&mut self, open: bool) -> bool {
+        std::mem::replace(&mut self.replay.host_group_open, open)
+    }
+
+    /// Before an undo or redo inside a merge: commit the changes the merge
+    /// holds, which the undo undoes first (undo.c `undo_time()` and
+    /// `u_undo()` call `u_sync(TRUE)`). The merge goes on with a new group.
+    pub(crate) fn split_merge(&mut self, cursor_after: Offset, timestamp: u64) {
+        if !self.merging {
+            return;
+        }
+        if self.pending_has_edits() {
+            self.merging = false;
+            self.split_node = self.end_group(cursor_after, timestamp, None);
+            self.merging = true;
+        } else {
+            // It describes the text before the undo.
+            self.pending = None;
+        }
+        self.merge_depth = 0;
+    }
+
+    /// The node [`Self::split_merge`] committed since this was asked.
+    pub(crate) const fn take_split_node(&mut self) -> Option<NodeId> {
+        self.split_node.take()
     }
 
     // ═══════════════════════════════════════════════════════════════════════
@@ -714,7 +814,7 @@ impl UndoTree {
                 .pending
                 .as_ref()
                 .map_or(cursor_before, |p| p.cursors_before[0]);
-            self.end_merge(commit_cursor, timestamp, None);
+            self.commit_merge(commit_cursor, timestamp, None);
 
             self.begin_group(
                 cursor_before,
@@ -810,7 +910,7 @@ impl UndoTree {
 
         if self.merging {
             self.merge_depth += 1;
-            if self.merge_depth > 1 {
+            if self.merge_depth > 1 || self.pending.is_some() {
                 return;
             }
         }
@@ -1071,12 +1171,43 @@ impl UndoTree {
         self.pending.is_some()
     }
 
+    /// Whether a `begin_group` waits for its `end_group`. In a merge the
+    /// pending group stays open between such pairs.
+    pub(crate) const fn in_group(&self) -> bool {
+        if self.merging {
+            self.merge_depth > 0
+        } else {
+            self.pending.is_some()
+        }
+    }
+
+    /// Whether the pending group was opened with Insert or Replace on: by an
+    /// undo break, or by a restart after `<C-o>`.
+    pub(crate) fn pending_began_in_insert(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|p| p.mode.is_insert() || p.mode.is_replace())
+    }
+
+    /// Set the length of the text the pending group began on.
+    pub(crate) const fn set_pending_text_len(&mut self, len: usize) {
+        if let Some(p) = self.pending.as_mut() {
+            p.t0_text_len = Some(len);
+        }
+    }
+
     /// Discard any in-flight undo group without committing it.
     ///
     /// Used by [`crate::execution::VimEngine::emergency_reset()`] to clean up orphaned metadata
     /// after a panic. The next `begin_group()` will start fresh.
     pub fn abandon_pending(&mut self) {
         self.pending = None;
+        if self.replay.held {
+            self.replay.held = false;
+            self.merging = false;
+            self.merge_depth = 0;
+        }
+        self.replay.host_group_open = false;
     }
 
     /// Whether the pending group has recorded an edit.

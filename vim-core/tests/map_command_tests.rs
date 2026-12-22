@@ -581,3 +581,24 @@ fn ctrl_v_in_host_and_expr_mappings_makes_the_next_character_a_key() {
     });
     assert_eq!(session.text(), "<CR>");
 }
+
+#[test]
+fn an_expr_mapping_a_timeout_resolves_is_a_request() {
+    // A host that answers later gets it from resolve_timeout().
+    use vim_core::execution::HostResult;
+
+    let mut session = HostSession::new("");
+    let _ = session.source_config("inoremap <expr> j Keys()\ninoremap jk Z\n");
+    let _ = session.process_key_host(KeyEvent::char('i'));
+    let _ = session.process_key_host(KeyEvent::char('j'));
+    let response = session.resolve_timeout();
+    let [request] = response.host_requests.as_slice() else {
+        panic!("{:?}", response.host_requests);
+    };
+    let _ = session.complete_request_host(&HostResult::Data {
+        id: request.id(),
+        data: "ab".into(),
+        offset: None,
+    });
+    assert_eq!(session.text(), "ab");
+}

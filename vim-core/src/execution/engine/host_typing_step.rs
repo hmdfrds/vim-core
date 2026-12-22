@@ -232,7 +232,7 @@ impl VimEngine {
                 self.apply_typed_edit(&edit, Some(key), true, record, None)
             }
             HostTypeOutcome::Unsupported => {
-                let flags = (pending.flags - TypeaheadFlags::TYPED - TypeaheadFlags::REMAPPABLE)
+                let flags = (pending.flags.put_back() - TypeaheadFlags::REMAPPABLE)
                     | TypeaheadFlags::NOREMAP
                     | TypeaheadFlags::ENGINE_TYPES;
                 let entry = match pending.request {
@@ -242,7 +242,10 @@ impl VimEngine {
                             key,
                             beyond: pending.beyond,
                         },
-                        flags & (TypeaheadFlags::REDO | TypeaheadFlags::ENGINE_TYPES),
+                        flags
+                            & (TypeaheadFlags::REDO
+                                | TypeaheadFlags::ENGINE_TYPES
+                                | TypeaheadFlags::BY_USER),
                     ),
                     HostTypeRequest::Key(_) => {
                         TypeaheadEntry::tagged(pending.key, flags, pending.tags)
@@ -425,8 +428,7 @@ impl VimEngine {
     /// Put `key` back at the front of the typeahead, not remapped and not
     /// typed again.
     fn put_back(&mut self, key: KeyEvent, flags: TypeaheadFlags) {
-        let flags =
-            (flags - TypeaheadFlags::TYPED - TypeaheadFlags::REMAPPABLE) | TypeaheadFlags::NOREMAP;
+        let flags = (flags.put_back() - TypeaheadFlags::REMAPPABLE) | TypeaheadFlags::NOREMAP;
         let tags = self.run_tags.key.clone();
         self.typeahead
             .buffer

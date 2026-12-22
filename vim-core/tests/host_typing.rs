@@ -14,7 +14,9 @@ use vim_core::execution::{
     InputContext, MacroOutput, RequestDisposition, TrustAll, VimEngine, VimHost, VimSession,
 };
 use vim_core::keymap::{Key, KeyEvent, Modifiers};
-use vim_core::primitives::{LineNumber, Mode, NodeId, Offset, Position, Range, SelectionRange};
+use vim_core::primitives::{
+    LineNumber, Mode, NodeId, Offset, Position, Range, RegisterName, SelectionRange,
+};
 use vim_core::state::{InsertStroke, SelectionEnd};
 
 /// How the model host answers a request.
@@ -1428,6 +1430,42 @@ fn undo_nodes(s: &VimSession<Editor>) -> usize {
     s.engine().state().undo_tree().node_count()
 }
 
+/// The keys a host types after Insert `<C-o>` and its command are one undo
+/// step (edit.c `edit()` restarting the Insert), apart from the command's
+/// and from what was typed before.
+#[test]
+fn host_typed_keys_after_ctrl_o_are_one_undo_step() {
+    let mut s = editor("abc\n", 1);
+    feed(&mut s, "i");
+    type_live(&mut s, "foo");
+    feed(&mut s, "<C-o>x");
+    let nodes = undo_nodes(&s);
+    type_live(&mut s, "bar");
+    feed(&mut s, "<Esc>");
+    assert_eq!(text(&s), "afoobarc\n");
+    assert_eq!(undo_nodes(&s), nodes + 1);
+    for want in ["afooc\n", "afoobc\n", "abc\n"] {
+        feed(&mut s, "u");
+        assert_eq!(text(&s), want);
+        assert_eq!(s.engine().shadow_text(), Some(want));
+    }
+}
+
+/// A key the host typed itself is the user's; an edit it made for no key
+/// is not.
+#[test]
+fn a_result_says_the_user_typed_a_live_key() {
+    let mut s = editor("abc\n", 1);
+    feed(&mut s, "i");
+    let key = KeyEvent::char('x');
+    let edit = s.host_mut().type_one(key);
+    let result = s.reconcile_typed_edit(edit, key);
+    assert!(result.typed && !result.replayed);
+    let edit = s.host_mut().type_one(key);
+    let result = s.notify_external_edit(edit);
+    assert!(!result.typed && !result.replayed);
+}
+
 /// A macro the host rejects leaves the Insert it opened, at its first, a
 /// middle and its last key: one warning, and what it typed is one undo
 /// step.
@@ -1677,4 +1715,317 @@ fn ctrl_d_stays_in_the_insert() {
     feed(&mut s, "jfx.");
     assert_eq!(text(&s), "    abcx\n    abcx\n");
     assert_eq!(requested(&s), ["a", "b", "c"]);
+}
+
+/// The host acts on a caret key and reports it: an arrow moves one
+/// character or drops the selection at one of its ends, as code editors
+/// do.
+fn caret_key(s: &mut VimSession<Editor>, name: &str) {
+    let key = parse_keys_from_string(name)[0];
+    let host = s.host_mut();
+    let (at, text) = (host.cursor, host.text.clone());
+    let (start, end) = line_bounds(&text, at);
+    let on_line = |line: usize| {
+        let (from, to) = line_bounds(&text, line);
+        (from + (at - start)).min(to)
+    };
+    let selection = host.selection.take().map(|s| {
+        let (a, b) = (s.anchor().get(), s.head().get());
+        (a, a.min(b), a.max(b))
+    });
+    let ctrl = key.modifiers().contains(Modifiers::CTRL);
+    let shift = key.modifiers().contains(Modifiers::SHIFT);
+    let to = match (key.key(), selection) {
+        (Key::Left, Some((_, from, _))) if !ctrl && !shift => from,
+        (Key::Right, Some((_, _, to))) if !ctrl && !shift => to,
+        (Key::Left, _) if ctrl => text[..at]
+            .trim_end()
+            .rfind([' ', '\t', '\n'])
+            .map_or(0, |i| i + 1),
+        (Key::Right, _) if ctrl => text[at..].find(' ').map_or(end, |i| at + i + 1),
+        (Key::Left, _) => at.saturating_sub(1),
+        (Key::Right, _) => (at + 1).min(text.len()),
+        (Key::Home, _) => start,
+        (Key::End, _) => end,
+        (Key::Up | Key::PageUp, _) if start > 0 => on_line(start - 1),
+        (Key::Down | Key::PageDown, _) if end + 1 < text.len() => on_line(end + 1),
+        _ => at,
+    };
+    host.cursor = to;
+    if shift {
+        let from = selection.map_or(at, |(a, _, _)| a);
+        host.selection = Some(SelectionRange::new(Offset::new(from), Offset::new(to)));
+    }
+    let _ = s.apply_host_cursor(Offset::new(to), HostCursorCause::Key(key));
+}
+
+/// Type `keys` as the host acts on them in Insert: a caret key through
+/// [`caret_key`], any other through [`type_live`].
+/// The Insert of a `:normal` ends when its keys run out (getchar.c
+/// `vgetorpeek()` returns `<Esc>`), also where the host types the keys.
+#[test]
+fn a_normal_ends_its_insert_where_the_host_types() {
+    for answer in [Answer::Type, Answer::Unsupported] {
+        for (keys, want, nodes) in [
+            (":norm A(x<CR>", "foo(x)\nbar", 1),
+            (":norm A(x<CR>j.", "foo(x)\nbar(x)", 2),
+            (":%norm A;<CR>", "foo;\nbar;", 1),
+            ("ia<C-o>:norm A;<CR>b<Esc>", "afoob;\nbar", 3),
+            ("qq:norm A;<CR>jq@q", "foo;\nbar;", 2),
+        ] {
+            let mut s = editor("foo\nbar", 0);
+            s.host_mut().answer = answer;
+            let before = undo_nodes(&s);
+            feed_in_step(&mut s, keys);
+            // Only a host that types adds its closer.
+            let want = match answer {
+                Answer::Type => want.to_owned(),
+                _ => want.replace(')', ""),
+            };
+            assert_eq!(text(&s), want, "{keys}");
+            assert_eq!(undo_nodes(&s) - before, nodes, "{keys}");
+            assert_eq!(s.engine().mode(), Mode::Normal, "{keys}");
+            feed_in_step(&mut s, "9u");
+            assert_eq!(text(&s), "foo\nbar", "{keys}9u");
+        }
+    }
+}
+
+fn insert_live(s: &mut VimSession<Editor>, keys: &str) {
+    for key in parse_keys_from_string(keys) {
+        let name = key.to_vim_notation().into_owned();
+        if matches!(key.key(), Key::Char(_)) {
+            type_live(s, &name);
+        } else {
+            caret_key(s, &name);
+        }
+    }
+}
+
+fn register(s: &VimSession<Editor>, name: char) -> String {
+    let name = RegisterName::new(name).unwrap();
+    s.engine()
+        .state()
+        .registers()
+        .get(name)
+        .map_or_else(String::new, |r| r.text().to_string())
+}
+
+/// A caret key the host moved the caret for is in the register once, and a
+/// replay on another line types where the live keys did, as a register
+/// holds every typed key (getchar.c `gotchars()`). The host types the
+/// replayed characters, or the engine does.
+#[test]
+fn a_macro_keeps_the_caret_keys_the_host_moved() {
+    let lines = "aa bb\ncc dd\nee ff\ngg hh\n";
+    for (enter, keys, live, replayed) in [
+        ("A", "<Left>x", "aa bxb\ncc dd\n", "aa bxb\ncc dxd\n"),
+        ("I", "<Right>x", "axa bb\ncc dd\n", "axa bb\ncxc dd\n"),
+        (
+            "A",
+            "y<Left><Left>x",
+            "aa bxby\ncc dd\n",
+            "aa bxby\ncc dxdy\n",
+        ),
+        ("A", "<Home>x", "xaa bb\ncc dd\n", "xaa bb\nxcc dd\n"),
+        ("I", "<End>x", "aa bbx\ncc dd\n", "aa bbx\ncc ddx\n"),
+        ("A", "<C-Left>x", "aa xbb\ncc dd\n", "aa xbb\ncc xdd\n"),
+        ("I", "<C-Right>x", "aa xbb\ncc dd\n", "aa xbb\ncc xdd\n"),
+        (
+            "I",
+            "p<Right>q<End>r",
+            "paqa bbr\ncc dd\n",
+            "paqa bbr\npcqc ddr\n",
+        ),
+    ] {
+        for answer in [Answer::Type, Answer::Unsupported] {
+            let mut s = editor(lines, 0);
+            feed(&mut s, &format!("qq{enter}"));
+            insert_live(&mut s, keys);
+            feed(&mut s, "<Esc>q");
+            assert_eq!(register(&s, 'q'), format!("{enter}{keys}\x1b"));
+            assert!(text(&s).starts_with(live), "{keys}: {:?}", text(&s));
+            s.host_mut().answer = answer;
+            feed(&mut s, "j@q");
+            assert!(text(&s).starts_with(replayed), "{keys}: {:?}", text(&s));
+            feed(&mut s, "u");
+            assert!(text(&s).starts_with(live), "{keys} undone");
+        }
+    }
+    // Vertical keys, and a count.
+    let mut s = editor(lines, 0);
+    feed(&mut s, "qqI");
+    insert_live(&mut s, "x<Down>y");
+    feed(&mut s, "<Esc>q");
+    assert_eq!(register(&s, 'q'), "Ix<Down>y\x1b");
+    assert_eq!(text(&s), "xaa bb\ncyc dd\nee ff\ngg hh\n");
+    feed(&mut s, "2@q");
+    assert_eq!(text(&s), "xaa bb\nxcyc dd\nxeye ff\ngyg hh\n");
+    let mut s = editor(lines, 12);
+    feed(&mut s, "qqA");
+    insert_live(&mut s, "<Up>x");
+    feed(&mut s, "<Esc>q");
+    assert_eq!(register(&s, 'q'), "A<Up>x\x1b");
+    feed(&mut s, "@q");
+    assert_eq!(text(&s), "aa bbx\ncc ddx\nee ff\ngg hh\n");
+    for key in ["<PageUp>", "<PageDown>"] {
+        let mut s = editor(lines, 6);
+        feed(&mut s, "qqI");
+        insert_live(&mut s, key);
+        feed(&mut s, "<Esc>q");
+        assert_eq!(register(&s, 'q'), format!("I{key}\x1b"));
+    }
+}
+
+/// A key that moved nothing can be reported too, with the caret where it
+/// is: it is recorded, and moves in a replay that has room.
+#[test]
+fn a_macro_keeps_a_caret_key_that_moved_nothing() {
+    let mut s = editor("aa\nbb\ncc\n", 0);
+    feed(&mut s, "qqI");
+    insert_live(&mut s, "<Up>x");
+    feed(&mut s, "<Esc>q");
+    assert_eq!(register(&s, 'q'), "I<Up>x\x1b");
+    assert_eq!(text(&s), "xaa\nbb\ncc\n");
+    feed(&mut s, "jj@q");
+    assert_eq!(text(&s), "xaa\nxbb\ncc\n");
+}
+
+/// A Shift move is a selection in the host and a word or page move in Vim,
+/// so the register holds no `<S-Left>`: the macro jumps to where the keys
+/// left the caret before what is typed next, also when an arrow only
+/// dropped the selection.
+#[test]
+fn a_shift_move_with_nothing_typed_over_it_is_a_jump() {
+    for (enter, keys, entry, live, replayed) in [
+        (
+            "A",
+            "<S-Left><S-Left><Left>x",
+            "\x16\x16e-2:0:0:0:0:x",
+            "abxcd",
+            "efgxhi",
+        ),
+        (
+            "A",
+            "<S-Left><S-Left><Left><Left>x",
+            "\x16\x16e-2:0:0:0:0:<Left>x",
+            "axbcd",
+            "efxghi",
+        ),
+        ("A", "<S-Left><S-Left><Right>x", "x", "abcdx", "efghix"),
+        (
+            "A",
+            "<S-Left><S-Left><Home>x",
+            "\x16\x16e-2:0:0:0:0:<Home>x",
+            "xabcd",
+            "xefghi",
+        ),
+        (
+            "A",
+            "<S-Left><S-Left><End>x",
+            "\x16\x16e-2:0:0:0:0:<End>x",
+            "abcdx",
+            "efghix",
+        ),
+        (
+            "I",
+            "<S-Right><S-Right><Right>x",
+            "\x16\x16e2:0:0:0:0:x",
+            "abxcd",
+            "efxghi",
+        ),
+        ("A", "<S-Left><S-Right>x", "x", "abcdx", "efghix"),
+        (
+            "A",
+            "y<S-Left><S-Left><Left>x",
+            "y\x16\x16e-2:0:0:0:0:x",
+            "abcxdy",
+            "efghxiy",
+        ),
+    ] {
+        for answer in [Answer::Type, Answer::Unsupported] {
+            let mut s = editor("abcd\nefghi\n", 0);
+            feed(&mut s, &format!("qq{enter}"));
+            insert_live(&mut s, keys);
+            feed(&mut s, "<Esc>q");
+            assert_eq!(register(&s, 'q'), format!("{enter}{entry}\x1b"), "{keys}");
+            assert_eq!(text(&s), format!("{live}\nefghi\n"), "{keys}");
+            s.host_mut().answer = answer;
+            feed(&mut s, "j@q");
+            assert_eq!(text(&s), format!("{live}\n{replayed}\n"), "{keys}");
+            feed(&mut s, "u");
+            assert_eq!(text(&s), format!("{live}\nefghi\n"), "{keys} undone");
+        }
+    }
+    // `<Esc>` right after the move: the replay's cursor ends there too.
+    let mut s = editor("abcd\nefghi\n", 0);
+    feed(&mut s, "qqA");
+    insert_live(&mut s, "<S-Left><S-Left>");
+    feed(&mut s, "<Esc>xqj@q");
+    assert_eq!(text(&s), "acd\nefhi\n");
+}
+
+/// A character with Ctrl, Alt or Meta that moved the host's caret is no
+/// text: a replay of the key would delete (`<C-u>`, `<C-w>`) or insert
+/// (`<C-a>`). It is a jump, as other host moves are.
+#[test]
+fn a_chord_that_moved_the_caret_is_a_jump() {
+    for name in [
+        "<C-u>", "<C-w>", "<C-a>", "<C-y>", "<C-b>", "<C-l>", "<M-x>", "<D-x>",
+    ] {
+        let mut s = editor("abcd\nefghi\n", 0);
+        feed(&mut s, "qqA");
+        type_live(&mut s, "y");
+        let to = s.host().cursor - 3;
+        s.host_mut().cursor = to;
+        let key = parse_keys_from_string(name)[0];
+        let _ = s.apply_host_cursor(Offset::new(to), HostCursorCause::Key(key));
+        type_live(&mut s, "x");
+        feed(&mut s, "<Esc>q");
+        assert_eq!(register(&s, 'q'), "Ay\x16\x16e-3:0:0:0:0:x\x1b", "{name}");
+        assert_eq!(text(&s), "abxcdy\nefghi\n", "{name}");
+        feed(&mut s, "j@q");
+        assert_eq!(text(&s), "abxcdy\nefgxhiy\n", "{name}");
+    }
+}
+
+/// One entry for each typed key: `<C-g>U<Left>`, a step over a closer
+/// reported either way, a mapping's keys and the keys of a replay.
+#[test]
+fn a_caret_key_is_recorded_once() {
+    let mut s = editor("ab\ncd\n", 0);
+    feed(&mut s, "qqA<C-g>U");
+    insert_live(&mut s, "<Left>x");
+    feed(&mut s, "<Esc>q");
+    assert_eq!(register(&s, 'q'), "A\x07U<Left>x\x1b");
+
+    // The host steps over its closer, reported as an edit or as a move.
+    for as_edit in [true, false] {
+        let mut s = editor("ab\ncd\n", 0);
+        feed(&mut s, "qqA");
+        type_live(&mut s, "(x");
+        if as_edit {
+            type_live(&mut s, ")");
+        } else {
+            let to = s.host().cursor + 1;
+            s.host_mut().cursor = to;
+            let cause = HostCursorCause::Key(KeyEvent::char(')'));
+            let _ = s.apply_host_cursor(Offset::new(to), cause);
+        }
+        type_live(&mut s, "y");
+        feed(&mut s, "<Esc>q");
+        assert_eq!(register(&s, 'q'), "A(x)y\x1b", "as edit {as_edit}");
+        feed(&mut s, "j@q");
+        assert_eq!(text(&s), "ab(x)y\ncd(x)y\n", "as edit {as_edit}");
+    }
+
+    let mut s = editor("ab\ncd\n", 0);
+    config(&mut s, "inoremap <F2> <Left>\n");
+    feed(&mut s, "qqA<F2>");
+    type_live(&mut s, "x");
+    feed(&mut s, "<Esc>q");
+    assert_eq!(register(&s, 'q'), "A<F2>x\x1b");
+    feed(&mut s, "qwj@qq");
+    assert_eq!(register(&s, 'w'), "j@q");
+    assert_eq!(text(&s), "axb\ncxd\n");
 }

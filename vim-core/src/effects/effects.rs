@@ -323,6 +323,7 @@ impl<S: undo_state::EffectState> Effects<S> {
         self.inner.push(Effect::NormCommand {
             start_line,
             end_line,
+            at_cursor: false,
             keys: keys.into(),
             remap,
         });

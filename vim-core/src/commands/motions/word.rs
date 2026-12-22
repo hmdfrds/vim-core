@@ -66,6 +66,46 @@ pub fn gE(ctx: &MotionContext<'_>) -> MotionResult {
 // Internal Implementations
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// Where a step of `w` or `e` from `from` ends, given `step` for plain
+/// text. A step that starts in hidden lines, or would end there, starts at
+/// the last character of the fold (textobject.c `fwd_word()`,
+/// `end_word()`). The line shown for the fold is text like any other.
+fn step_past_fold(ctx: &MotionContext<'_>, from: usize, step: impl Fn(usize) -> usize) -> usize {
+    use crate::commands::helpers::{fold_snap, line_start};
+    use crate::primitives::Direction;
+    let Some(fold) = ctx.providers.fold else {
+        return step(from);
+    };
+    let last_of_fold = |pos| {
+        let line = crate::commands::helpers::line_of(ctx.text, pos);
+        let (_, last) = fold.enclosing_fold(crate::primitives::LineNumber::new(line))?;
+        let end = fold_snap(ctx.text, pos, Direction::Forward, fold);
+        Some(match line_start(ctx.text, last.get()) {
+            Some(start) if end > start => prev_char_boundary(ctx.text, end),
+            _ => end,
+        })
+    };
+    if let Some(last) = last_of_fold(from) {
+        return step(last);
+    }
+    let to = step(from);
+    last_of_fold(to).map_or(to, step)
+}
+
+/// The first character of the hidden lines `pos` is in, where a step of `b`
+/// starts (textobject.c `bck_word()`), or `pos`. `ge` has no such rule
+/// (`bckend_word()`).
+fn first_of_fold(ctx: &MotionContext<'_>, pos: usize) -> usize {
+    ctx.providers.fold.map_or(pos, |fold| {
+        crate::commands::helpers::fold_snap(
+            ctx.text,
+            pos,
+            crate::primitives::Direction::Backward,
+            fold,
+        )
+    })
+}
+
 fn compute_word_forward(ctx: &MotionContext<'_>, kind: WordKind) -> MotionResult {
     let text = ctx.text;
     if text.is_empty() {
@@ -75,7 +115,7 @@ fn compute_word_forward(ctx: &MotionContext<'_>, kind: WordKind) -> MotionResult
     let wc_at = |pos| ctx.word_char_set_at(pos);
     let mut pos = ctx.cursor.get();
     for _ in 0..ctx.count {
-        pos = find_next_word_start(text, pos, kind, &wc_at);
+        pos = step_past_fold(ctx, pos, |at| find_next_word_start(text, at, kind, &wc_at));
         if pos >= text.len() {
             // In visual/operator mode (inclusive_end), allow cursor at text.len()
             // as an exclusive endpoint. In normal mode, clamp to last valid pos.
@@ -93,18 +133,7 @@ fn compute_word_forward(ctx: &MotionContext<'_>, kind: WordKind) -> MotionResult
     } else {
         max_normal_cursor(text)
     };
-    let mut result = pos.min(max_pos);
-    // Fold-aware: if result lands inside a closed fold, snap forward.
-    if let Some(fold) = ctx.providers.fold {
-        result = crate::commands::helpers::fold_snap(
-            text,
-            result,
-            crate::primitives::Direction::Forward,
-            fold,
-        );
-        result = result.min(max_pos);
-    }
-    MotionResult::Position(Offset::new(result))
+    MotionResult::Position(Offset::new(pos.min(max_pos)))
 }
 
 fn compute_word_end(ctx: &MotionContext<'_>, kind: WordKind) -> MotionResult {
@@ -116,7 +145,7 @@ fn compute_word_end(ctx: &MotionContext<'_>, kind: WordKind) -> MotionResult {
     let wc_at = |pos| ctx.word_char_set_at(pos);
     let mut pos = ctx.cursor.get();
     for _ in 0..ctx.count {
-        let new_pos = find_word_end(text, pos, kind, &wc_at);
+        let new_pos = step_past_fold(ctx, pos, |at| find_word_end(text, at, kind, &wc_at));
         if new_pos == pos && new_pos < max_normal_cursor(text) {
             // `e` couldn't find a word end (only whitespace/newlines ahead).
             // Vim still advances to the end of the buffer in this case.
@@ -129,18 +158,7 @@ fn compute_word_end(ctx: &MotionContext<'_>, kind: WordKind) -> MotionResult {
         }
     }
 
-    let mut result = pos.min(max_normal_cursor(text));
-    // Fold-aware: if result lands inside a closed fold, snap forward.
-    if let Some(fold) = ctx.providers.fold {
-        result = crate::commands::helpers::fold_snap(
-            text,
-            result,
-            crate::primitives::Direction::Forward,
-            fold,
-        );
-        result = result.min(max_normal_cursor(text));
-    }
-    MotionResult::Position(Offset::new(result))
+    MotionResult::Position(Offset::new(pos.min(max_normal_cursor(text))))
 }
 
 fn compute_word_backward(ctx: &MotionContext<'_>, kind: WordKind) -> MotionResult {
@@ -153,7 +171,7 @@ fn compute_word_backward(ctx: &MotionContext<'_>, kind: WordKind) -> MotionResul
     let start = ctx.cursor.get();
     let mut pos = start;
     for _ in 0..ctx.count {
-        pos = find_prev_word_start(text, pos, kind, &wc_at);
+        pos = find_prev_word_start(text, first_of_fold(ctx, pos), kind, &wc_at);
     }
 
     // In Neovim, `b` at the start of the buffer is an error (beep).
@@ -164,15 +182,6 @@ fn compute_word_backward(ctx: &MotionContext<'_>, kind: WordKind) -> MotionResul
         return MotionResult::Error;
     }
 
-    // Fold-aware: if result lands inside a closed fold, snap backward.
-    if let Some(fold) = ctx.providers.fold {
-        pos = crate::commands::helpers::fold_snap(
-            text,
-            pos,
-            crate::primitives::Direction::Backward,
-            fold,
-        );
-    }
     MotionResult::Position(Offset::new(pos))
 }
 
@@ -192,15 +201,6 @@ fn compute_word_end_backward(ctx: &MotionContext<'_>, kind: WordKind) -> MotionR
         pos = new_pos;
     }
 
-    // Fold-aware: if result lands inside a closed fold, snap backward.
-    if let Some(fold) = ctx.providers.fold {
-        pos = crate::commands::helpers::fold_snap(
-            text,
-            pos,
-            crate::primitives::Direction::Backward,
-            fold,
-        );
-    }
     MotionResult::Position(Offset::new(pos))
 }
 
@@ -1391,56 +1391,70 @@ mod tests {
             }
         }
 
-        #[test]
-        fn w_snaps_forward_past_fold() {
-            // "aaa\nbbb\nccc\nddd\neee\n"
-            //  0    4    8    12   16
-            // Lines 2-3 are folded. `w` from line 1 offset 4 ("bbb")
-            // would normally land on line 2 offset 8, but fold snaps forward
-            // to end of line 3 (offset 11, end of "ddd").
-            let text = "aaa\nbbb\nccc\nddd\neee\n";
+        /// Lines 2-3 are hidden below line 1.
+        const TEXT: &str = "aaa\nbbb xx\nccc\nddd yy\neee ff\n";
+
+        fn run(motion: fn(&MotionContext<'_>) -> MotionResult, from: usize, count: u32) -> usize {
             let opts = VimOptions::default();
             let fold = FoldLines2To3;
-            let providers = Providers::new().with_fold(&fold);
-            let ctx = MotionContext::new(text, Offset::new(4), 1, &opts).with_providers(providers);
-            let result = w(&ctx);
-            // Word motion from "bbb" lands on "ccc" which is folded.
-            // fold_snap(Forward) snaps to end of fold line 3 = line_end(3).
-            if let MotionResult::Position(pos) = result {
-                let line = crate::commands::helpers::line_of(text, pos.get());
-                // Result should be past the fold (line 4 or at end of fold)
-                assert!(
-                    line >= 3,
-                    "w should snap forward past fold, got line {line} offset {}",
-                    pos.get()
-                );
-            } else {
-                panic!("Expected Position, got {result:?}");
+            let ctx = MotionContext::new(TEXT, Offset::new(from), count, &opts)
+                .with_providers(Providers::new().with_fold(&fold));
+            match motion(&ctx) {
+                MotionResult::Position(pos) => pos.get(),
+                other => panic!("Expected Position, got {other:?}"),
             }
         }
 
+        /// textobject.c `fwd_word()`: a step into a closed fold starts at the
+        /// last character of its last line. The shown line is text.
         #[test]
-        fn b_snaps_backward_before_fold() {
-            // "aaa\nbbb\nccc\nddd\neee\n"
-            //  0    4    8    12   16
-            // Lines 2-3 folded. `b` from "eee" (line 4, offset 16)
-            // would normally land in "ddd" (line 3, folded).
-            // fold_snap(Backward) snaps to start of fold (line 2, offset 8).
-            let text = "aaa\nbbb\nccc\nddd\neee\n";
-            let opts = VimOptions::default();
-            let fold = FoldLines2To3;
-            let providers = Providers::new().with_fold(&fold);
-            let ctx = MotionContext::new(text, Offset::new(16), 1, &opts).with_providers(providers);
-            let result = b(&ctx);
-            if let MotionResult::Position(pos) = result {
-                // Should snap backward to start of fold (line 2)
-                assert!(
-                    pos.get() <= 8,
-                    "b should snap backward before fold, got offset {}",
-                    pos.get()
-                );
-            } else {
-                panic!("Expected Position, got {result:?}");
+        fn w_walks_the_shown_line_and_skips_the_hidden_ones() {
+            for motion in [w, W] {
+                assert_eq!(run(motion, 0, 1), 4, "onto the shown line");
+                assert_eq!(run(motion, 4, 1), 8, "along it");
+                assert_eq!(run(motion, 8, 1), 22, "from its last word");
+                assert_eq!(run(motion, 9, 1), 22, "from its last character");
+                assert_eq!(run(motion, 11, 1), 22, "from a hidden line");
+                assert_eq!(run(motion, 0, 2), 8, "a count");
+                assert_eq!(run(motion, 0, 3), 22);
+                assert_eq!(run(motion, 4, 3), 26);
+            }
+        }
+
+        /// textobject.c `end_word()`: the same.
+        #[test]
+        fn e_walks_the_shown_line_and_skips_the_hidden_ones() {
+            for motion in [e, E] {
+                assert_eq!(run(motion, 0, 1), 2);
+                assert_eq!(run(motion, 0, 2), 6, "onto the shown line");
+                assert_eq!(run(motion, 6, 1), 9, "along it");
+                assert_eq!(run(motion, 9, 1), 24, "from its last word");
+                assert_eq!(run(motion, 11, 1), 24, "from a hidden line");
+                assert_eq!(run(motion, 0, 4), 24, "a count");
+            }
+        }
+
+        /// textobject.c `bck_word()`: a step from a hidden line starts at
+        /// the first of them; one from below lands in the last, where
+        /// 'foldopen' has the fold open.
+        #[test]
+        fn b_walks_the_shown_line_and_skips_the_hidden_ones() {
+            for motion in [b, B] {
+                assert_eq!(run(motion, 8, 1), 4, "along the shown line");
+                assert_eq!(run(motion, 4, 1), 0, "off it");
+                assert_eq!(run(motion, 17, 1), 8, "from a hidden line");
+                assert_eq!(run(motion, 22, 1), 19, "into the fold");
+                assert_eq!(run(motion, 22, 2), 8);
+            }
+        }
+
+        /// textobject.c `bckend_word()` does not look at folds.
+        #[test]
+        fn ge_ignores_folds() {
+            for motion in [ge, gE] {
+                assert_eq!(run(motion, 22, 1), 20);
+                assert_eq!(run(motion, 22, 2), 17);
+                assert_eq!(run(motion, 8, 1), 6);
             }
         }
     }

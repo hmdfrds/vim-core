@@ -148,31 +148,26 @@ pub fn dispatch_char_command(input: &CharCommandInput<'_>) -> crate::commands::C
             // f/F/t/T are horizontal motions — update sticky column (curswant)
             // so that subsequent operators using coladvance get the correct column.
             // Without this, the sticky column stays stale from the previous motion.
-            if new_offset.get() != cursor {
-                let tabstop = options.tabstop();
-                let column = Some(crate::primitives::VirtualColumn::new(
-                    crate::commands::helpers::curswant_of(text, new_offset.get(), tabstop),
-                ));
-                effects.push(crate::effects::Effect::SetStickyColumn { column });
-            }
+            effects.push(crate::dispatch::reset_curswant(
+                text,
+                new_offset,
+                options.tabstop(),
+            ));
             return crate::commands::CommandResult::effects_only(effects);
         }
     }
 
     let mut result = find_with_tracking_with_case(direction, ch, motion_result.as_ref(), ic, sc);
-    // f/F/t/T are horizontal motions — update sticky column (curswant).
+    // f/F/t/T reset curswant when they find the character, also in place
+    // (normal.c `nv_csearch()`).
     // The CharCommand path bypasses the motion dispatcher's sticky_column
     // logic, so we must emit SetStickyColumn here.
     if let Some(MotionResult::Position(new_offset)) = motion_result {
-        if new_offset.get() != cursor {
-            let tabstop = options.tabstop();
-            let column = Some(crate::primitives::VirtualColumn::new(
-                crate::commands::helpers::curswant_of(text, new_offset.get(), tabstop),
-            ));
-            result
-                .effects
-                .push(crate::effects::Effect::SetStickyColumn { column });
-        }
+        result.effects.push(crate::dispatch::reset_curswant(
+            text,
+            new_offset,
+            options.tabstop(),
+        ));
     }
     result
 }

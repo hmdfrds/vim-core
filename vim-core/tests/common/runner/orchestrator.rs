@@ -346,7 +346,9 @@ pub fn run_vim_commands(
         while let Some(pending_output) = engine.drain_next_key() {
             use vim_core::execution::MacroOutput;
 
-            let MacroOutput::Key(pending_key) = pending_output;
+            let MacroOutput::Key(pending_key) = pending_output else {
+                panic!("unknown macro output {pending_output:?}");
+            };
             let mut pending_ctx = InputContext::new(&doc, doc.cursor_offset()).validate_clamped();
             if let Some(selection) = doc.selection() {
                 pending_ctx = pending_ctx.with_selection(selection);
@@ -491,6 +493,7 @@ fn apply_response(
             Effect::NormCommand {
                 start_line,
                 end_line,
+                at_cursor,
                 keys,
                 ..
             } => {
@@ -519,7 +522,9 @@ fn apply_response(
                         break;
                     }
 
-                    doc.set_cursor_offset(line_offset);
+                    if !at_cursor {
+                        doc.set_cursor_offset(line_offset);
+                    }
 
                     for key in &norm_keys {
                         let ctx = InputContext::new(&*doc, doc.cursor_offset()).validate_clamped();
@@ -546,6 +551,7 @@ fn apply_response(
             meta,
             start_line,
             end_line,
+            at_cursor,
             keys,
             ..
         } = &request
@@ -573,7 +579,9 @@ fn apply_response(
                     break;
                 }
 
-                doc.set_cursor_offset(line_offset);
+                if !*at_cursor {
+                    doc.set_cursor_offset(line_offset);
+                }
 
                 for key in &norm_keys {
                     let ctx = InputContext::new(&*doc, doc.cursor_offset()).validate_clamped();

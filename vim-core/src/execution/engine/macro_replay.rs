@@ -96,7 +96,11 @@ impl MacroEdit {
 
 /// Output from draining the macro replay / typeahead system: a key to
 /// feed through `process()`.
+///
+/// Variants may be added: a host that drains the engine itself matches with
+/// a wildcard arm, or drains with `while let Some(output)` and `if let`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MacroOutput {
     /// A keystroke for the engine to process normally. A text block of a
     /// macro comes as [`Key::Insert`](crate::keymap::Key::Insert), which
@@ -119,6 +123,10 @@ pub(super) struct MacroFrame {
     pub remaining_repeats: NonZeroU32,
     /// The tags of the keys that ran it.
     pub tags: crate::primitives::Tags,
+    /// The keys that waited in the typeahead when the macro started, which
+    /// run after it (register.c `do_execreg()` inserts the register before
+    /// them).
+    pub after: Vec<super::typeahead::TypeaheadEntry>,
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -146,6 +154,7 @@ pub(super) fn process_macro_plays(
                     cursor: 0,
                     remaining_repeats: count,
                     tags: tags.clone(),
+                    after: Vec::new(),
                 });
             }
             Ok(None) => {
@@ -435,7 +444,8 @@ impl super::VimEngine {
     /// handles repeat counts by resetting the cursor, and pops exhausted
     /// frames (decrementing replay depth in `MacroState`).
     ///
-    /// Returns `None` when all frames are exhausted (replay complete).
+    /// Returns `None` when all frames are exhausted (replay complete), or
+    /// when a frame that ends gives the typeahead back its waiting keys.
     ///
     /// Used by [`drain_next_key()`](Self::drain_next_key).
     pub(in crate::execution::engine) fn pump_macro_key(&mut self) -> Option<MacroOutput> {
@@ -495,8 +505,12 @@ impl super::VimEngine {
             }
 
             // Frame complete — pop it and decrement depth
-            self.typeahead.macro_stack.pop();
+            let frame = self.typeahead.macro_stack.pop();
             self.state.macros_mut().end_replay();
+            if let Some(frame) = frame.filter(|frame| !frame.after.is_empty()) {
+                self.typeahead.buffer.inject_front(frame.after);
+                return None;
+            }
             // Continue loop to try parent frame (if nested)
         }
     }
@@ -597,6 +611,7 @@ mod tests {
             cursor: 0,
             remaining_repeats: NonZeroU32::new(3).unwrap(),
             tags: crate::primitives::Tags::new(),
+            after: Vec::new(),
         };
 
         let mut collected = Vec::new();
@@ -919,6 +934,7 @@ mod tests {
             cursor: 0,
             remaining_repeats: NonZeroU32::new(repeats).unwrap(),
             tags: crate::primitives::Tags::new(),
+            after: Vec::new(),
         });
         engine
     }

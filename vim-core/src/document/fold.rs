@@ -8,8 +8,14 @@ use crate::primitives::{Direction, LineNumber};
 /// Provider for fold-aware navigation.
 ///
 /// Shells implement this to expose their folding state to the engine.
-/// The engine uses this for fold-aware `j`/`k` motions, `zj`/`zk` and the
-/// viewport motions.
+/// The engine uses this for fold-aware `j`/`k` motions, `zj`/`zk`, the word
+/// motions and the viewport motions.
+///
+/// The hidden lines are the fold. The line shown for it, the visible one
+/// above them, is text the user reads and edits, and motions and operators
+/// take it as such: `w` walks its words and `dw` deletes one. Vim, which
+/// draws a closed fold as a summary, takes that line and the hidden ones as
+/// one item.
 ///
 /// If no `FoldProvider` is supplied, the engine treats all lines as visible.
 ///

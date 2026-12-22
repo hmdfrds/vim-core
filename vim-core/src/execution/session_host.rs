@@ -867,8 +867,10 @@ impl VimSession<SessionHost> {
         self.host_mut().frame_id += 1;
         self.host_mut().clipboard_dirty = false;
 
-        self.engine_mut().resolve_timeout();
-        let host_requests = self.drain_pending();
+        let response = self.engine_mut().resolve_timeout();
+        let mut host_requests = Vec::new();
+        self.handle_sync_requests(response.host_requests(), &mut host_requests, 0);
+        host_requests.extend(self.drain_pending());
         self.unfold_hidden_cursor();
 
         let (engine, host) = self.engine_and_host_mut();
@@ -1535,12 +1537,7 @@ impl VimSession<SessionHost> {
             self.unfold_hidden_cursor();
         }
 
-        crate::execution::host_api::ProcessResult {
-            consumed,
-            host_requests,
-            deferred_actions: std::mem::take(&mut self.pending_deferred),
-            replayed: self.engine_mut().take_replayed(),
-        }
+        self.pass_result(consumed, host_requests)
     }
 
     // ─────────────────────────────────────────────────────────────────────

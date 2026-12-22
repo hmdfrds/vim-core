@@ -481,6 +481,13 @@ enum EffectDisposition {
     InterceptStopRecording,
 }
 
+/// An undo or redo in a replay undoes from the replay's own changes.
+pub(crate) fn split_merge_before_undo(state: &mut VimState) {
+    let cursor = state.undo_cursor_hint();
+    let timestamp = state.undo_timestamp_hint();
+    state.undo_tree_mut().split_merge(cursor, timestamp);
+}
+
 /// Classify AND sync a single effect in one exhaustive match.
 ///
 /// This is the single source of truth: every `Effect` variant is handled
@@ -697,7 +704,9 @@ fn process_one_effect(
             // Vim saves for undo only when Insert changes text (edit.c
             // stop_arrow()), so an unchanged Insert or Replace leaves no node.
             let mode = state.mode();
-            if (mode.is_insert() || mode.is_replace())
+            if (mode.is_insert()
+                || mode.is_replace()
+                || state.undo_tree().pending_began_in_insert())
                 && state.undo_tree_mut().discard_pending_if_unchanged()
             {
                 *node_id = None;
@@ -981,6 +990,7 @@ fn process_one_effect(
             count,
             ref mut steps,
         } => {
+            split_merge_before_undo(state);
             let mut last_change_marks: Option<(Option<Offset>, Option<Offset>)> = None;
             let mut last_mark_dot: Option<Offset> = None;
             for _ in 0..*count {
@@ -1062,6 +1072,7 @@ fn process_one_effect(
             count,
             ref mut steps,
         } => {
+            split_merge_before_undo(state);
             let mut last_change_marks: Option<(Option<Offset>, Option<Offset>)> = None;
             let mut last_mark_dot: Option<Offset> = None;
             for _ in 0..*count {

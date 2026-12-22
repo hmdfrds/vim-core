@@ -920,10 +920,11 @@ pub enum Effect {
     /// `FirstEdit` uses the first text-edit offset, `EntryPosition` uses
     /// the pre-command cursor position (for `o`/`O`, `p`/`P`).
     ///
-    /// Groups can nest: a shadow replay can emit a group inside one that is
-    /// open. A host keeps one undo step for the outermost group: it takes
-    /// its text before at the outermost `BeginUndoGroup` and ignores the
-    /// inner ones.
+    /// Every `BeginUndoGroup` a [`VimSession`](crate::execution::VimSession)
+    /// delivers has its `EndUndoGroup`, in the same call or, for an Insert,
+    /// when it ends or `<C-o>` interrupts it. Groups can nest. A host keeps
+    /// one undo step for the outermost group: it takes its text before at
+    /// the outermost `BeginUndoGroup` and ignores the inner ones.
     BeginUndoGroup {
         /// Strategy for cursor placement after undoing this group.
         cursor_strategy: UndoCursorStrategy,
@@ -932,7 +933,8 @@ pub enum Effect {
     ///
     /// Closes the group started by the matching `BeginUndoGroup`. A host
     /// counts the open groups and commits its undo step at the outermost
-    /// `EndUndoGroup`; an inner one closes an inner group only.
+    /// `EndUndoGroup`; an inner one closes an inner group only and carries
+    /// no node.
     EndUndoGroup {
         /// Engine-assigned NodeId for this undo group.
         /// `Some(id)` = node created, host stores ops under this id.
@@ -1027,12 +1029,15 @@ pub enum Effect {
     /// Execute normal-mode keystrokes on each line in range.
     ///
     /// Emitted by `:norm` command. The orchestrator feeds each key through
-    /// the engine with cursor positioned at the start of each line.
+    /// the engine with cursor positioned at the start of each line, or once
+    /// where the cursor is when `at_cursor` is set.
     NormCommand {
         /// Start line (0-indexed).
         start_line: LineNumber,
         /// End line (0-indexed, inclusive).
         end_line: LineNumber,
+        /// The command had no range: its keys run once from the cursor.
+        at_cursor: bool,
         /// Normal-mode keystrokes to execute.
         keys: VimString,
         /// Whether mappings should be expanded while replaying keys.
@@ -2287,6 +2292,7 @@ mod effect_kind_guard_tests {
             Effect::NormCommand {
                 start_line: LineNumber::new(0),
                 end_line: LineNumber::new(0),
+                at_cursor: false,
                 keys: VimString::new(""),
                 remap: false,
             },

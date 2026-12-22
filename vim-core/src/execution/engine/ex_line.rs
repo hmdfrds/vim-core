@@ -230,6 +230,25 @@ fn moves_in_undo(piece: &str, depth: u8) -> bool {
     )
 }
 
+/// What a `:normal` goes back to.
+pub(crate) struct HeldReturn {
+    /// The return of a `<C-o>`.
+    pub(super) to: crate::primitives::ReturnTo,
+    /// The line whose end that `<C-o>` left from.
+    pub(super) eol_line: Option<usize>,
+    /// The Insert or Replace it runs in.
+    pub(super) insert: Option<Mode>,
+}
+
+/// The keys that wait behind a `:normal` while it runs.
+pub(crate) struct SavedTypeahead {
+    entries: Vec<super::typeahead::TypeaheadEntry>,
+    macro_stack: Vec<super::macro_replay::MacroFrame>,
+    macro_effect_counter: usize,
+    replay_depth: u32,
+    held_keys: std::collections::VecDeque<crate::keymap::KeyEvent>,
+}
+
 /// A command line run at the top level, kept until it and the `:normal`
 /// commands it left for the host have run: then it becomes the last
 /// command line, unless it ran the last one with `@:` or `:@:`
@@ -266,6 +285,61 @@ impl VimEngine {
     /// Leave the `:normal` [`Self::enter_normal`] entered.
     pub(crate) const fn leave_normal(&mut self) {
         self.nesting = self.nesting.saturating_sub(1);
+    }
+
+    /// Take the keys that wait behind a `:normal` out of the way of its own
+    /// (getchar.c `save_typebuf()`), until [`Self::restore_typeahead`].
+    pub(crate) fn save_typeahead(&mut self) -> SavedTypeahead {
+        SavedTypeahead {
+            entries: self.typeahead.buffer.take_entries(),
+            macro_stack: std::mem::take(&mut self.typeahead.macro_stack),
+            macro_effect_counter: std::mem::take(&mut self.typeahead.macro_effect_counter),
+            replay_depth: self.state.macros().replay_depth(),
+            held_keys: std::mem::take(&mut self.host.held_keys),
+        }
+    }
+
+    /// Put `saved` back. The keys of the `:normal` that wait for a file
+    /// request run before them.
+    pub(crate) fn restore_typeahead(&mut self, mut saved: SavedTypeahead) {
+        let left = u32::try_from(self.typeahead.macro_stack.len()).unwrap_or(u32::MAX);
+        self.state
+            .macros_mut()
+            .set_replay_depth(saved.replay_depth.saturating_add(left));
+        if let Some(first) = self.typeahead.macro_stack.first_mut() {
+            first.after.append(&mut saved.entries);
+        }
+        self.typeahead.buffer.inject_back(saved.entries);
+        saved.macro_stack.append(&mut self.typeahead.macro_stack);
+        self.typeahead.macro_stack = saved.macro_stack;
+        self.typeahead.macro_effect_counter = saved.macro_effect_counter;
+        saved.held_keys.append(&mut self.host.held_keys);
+        self.host.held_keys = saved.held_keys;
+    }
+
+    /// The key Vim gives a `:normal` that ran out of keys inside a command
+    /// (getchar.c `vgetorpeek()`): `<C-c>` on a command line, or else
+    /// `<Esc>`. `None` once no command waits; Visual mode stays.
+    pub(crate) fn unfinished_normal_key(&self) -> Option<&'static str> {
+        let mode = self.state.mode();
+        if mode.is_command_line() {
+            return Some("<C-c>");
+        }
+        let waits = mode.is_insert()
+            || mode.is_replace()
+            || self.state.substitute_confirm().is_some()
+            || (mode.is_normal()
+                && (super::key_claim::parser_holds(self.parser.state())
+                    || self.state.return_to().target_mode().is_some()));
+        waits.then_some("<Esc>")
+    }
+
+    /// Drop what a `:normal` that ends in Visual mode left unfinished.
+    pub(crate) fn drop_unfinished_normal(&mut self) {
+        self.parser.reset();
+        self.cmd_buffer = None;
+        self.run_tags.cmd = Tags::new();
+        let _ = self.state.take_return_to();
     }
 
     /// Start the command line `line`. Only a line run at the top level is
@@ -477,6 +551,14 @@ impl VimEngine {
             None => self.execute_piece_on(piece, run.host(), run),
         };
         crate::execution::modifier_filter::apply_modifiers(&mut output.effects, run.modifiers);
+        if run.global_depth > 0 {
+            // The host's cursor is not on the line `:g` is at.
+            for effect in output.effects.as_mut_slice() {
+                if let Effect::NormCommand { at_cursor, .. } = effect {
+                    *at_cursor = false;
+                }
+            }
+        }
         if run.global_depth > 0 && output.last_ex_for_dot.is_some() {
             Self::quiet_in_global(&mut output.effects, run);
         }

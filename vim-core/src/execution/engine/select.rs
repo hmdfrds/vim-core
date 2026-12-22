@@ -3,7 +3,7 @@
 //! Handles select-mode replace (type-to-replace) and operator (delete/change)
 //! by routing through the visual operator-selection pipeline.
 
-use super::typeahead::{TypeaheadEntry, TypeaheadFlags};
+use super::typeahead::TypeaheadEntry;
 use super::VimEngine;
 use crate::document::Document;
 use crate::execution::response::Response;
@@ -64,7 +64,7 @@ impl VimEngine {
             ctx,
         );
         if self.state.mode().is_insert() {
-            let flags = self.typeahead.key_flags - TypeaheadFlags::TYPED;
+            let flags = self.typeahead.key_flags.put_back();
             let tags = self.run_tags.key.clone();
             self.typeahead
                 .buffer

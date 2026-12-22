@@ -19,6 +19,9 @@ impl super::VimEngine {
     /// position.
     pub(super) fn apply_undo_navigation(&mut self, nav: &UndoNavigation) -> Effects {
         debug!(target: "vim::engine::undo", "undo navigation: {nav:?}");
+        if !matches!(nav, UndoNavigation::UndoList | UndoNavigation::UndoTree) {
+            super::super::effect_processor::split_merge_before_undo(&mut self.state);
+        }
         match nav {
             UndoNavigation::Earlier(amount) => self.navigate_earlier(*amount),
             UndoNavigation::Later(amount) => self.navigate_later(*amount),

@@ -337,18 +337,27 @@ pub struct ProcessResult {
     /// Whether the call ran keys it did not get from the host: a macro, a
     /// mapping's right-hand side, `.` or keys fed without the typed flag.
     /// A host that follows the engine's typing (a completion popup) skips
-    /// such a pass.
+    /// such a pass, unless `typed` is set too.
     pub replayed: bool,
+    /// Whether the user typed the last key the call ran, or left to the
+    /// host. It stays set when the engine put the key back and ran it after
+    /// something else: after an abbreviation or a `'textwidth'` break it
+    /// caused (`replayed` is set too), or after a mapping prefix it did not
+    /// complete. It is not set when a mapping's right-hand side, a macro or
+    /// the text of `.` ran last, or when no key ran, as when a mapping
+    /// waits for its next key.
+    pub typed: bool,
 }
 
 impl ProcessResult {
-    /// A result with no requests, no deferred actions and nothing replayed.
+    /// A result with no requests, no deferred actions and no key run.
     pub const fn new(consumed: bool) -> Self {
         Self {
             consumed,
             host_requests: Vec::new(),
             deferred_actions: Vec::new(),
             replayed: false,
+            typed: false,
         }
     }
 
@@ -367,6 +376,12 @@ impl ProcessResult {
     /// With `replayed` set as given.
     pub const fn with_replayed(mut self, replayed: bool) -> Self {
         self.replayed = replayed;
+        self
+    }
+
+    /// With `typed` set as given.
+    pub const fn with_typed(mut self, typed: bool) -> Self {
+        self.typed = typed;
         self
     }
 }
@@ -492,7 +507,7 @@ impl<H: VimHost> VimSession<H> {
     /// Returns a [`ProcessResult`] with the consumed flag and any async
     /// host requests the caller must complete via `complete_request()`.
     pub fn process_key(&mut self, key: KeyEvent) -> ProcessResult {
-        let _ = self.engine.take_replayed();
+        self.start_pass();
         let ctx = Self::build_context(&self.host, &self.safety);
         let response = self.engine.process(key, ctx);
         let consumed = response.consumed();
@@ -510,11 +525,45 @@ impl<H: VimHost> VimSession<H> {
         host_requests.extend(drain_requests);
         self.unfold_hidden_cursor();
 
+        self.pass_result(consumed, host_requests)
+    }
+
+    /// End the wait for a longer mapping, `'timeoutlen'` after its last key:
+    /// the mapping the keys complete runs, or the keys run as typed.
+    ///
+    /// Returns what [`process_key`](Self::process_key) returns, with the
+    /// requests of the keys that ran. `replayed` is set when any ran, and
+    /// `typed` when the last was one the user typed. `consumed` tells
+    /// whether a mapping was waiting.
+    pub fn process_timeout(&mut self) -> ProcessResult {
+        self.start_pass();
+        let waited = self.engine.has_pending_mapping();
+        let response = self.engine.resolve_timeout();
+        let mut host_requests = Vec::new();
+        self.handle_sync_requests(response.host_requests(), &mut host_requests, 0);
+        host_requests.extend(self.drain_pending());
+        self.unfold_hidden_cursor();
+        self.pass_result(waited, host_requests)
+    }
+
+    /// Forget which keys ran before the call.
+    const fn start_pass(&mut self) {
+        let _ = self.engine.take_replayed();
+        let _ = self.engine.take_typed();
+    }
+
+    /// The result of a call that ends here.
+    pub(crate) fn pass_result(
+        &mut self,
+        consumed: bool,
+        host_requests: Vec<HostRequest>,
+    ) -> ProcessResult {
         ProcessResult {
             consumed,
             host_requests,
             deferred_actions: std::mem::take(&mut self.pending_deferred),
             replayed: self.engine.take_replayed(),
+            typed: self.engine.take_typed(),
         }
     }
 
@@ -578,6 +627,7 @@ impl<H: VimHost> VimSession<H> {
     ///
     /// Returns a [`ProcessResult`] with any new async host requests.
     pub fn complete_request(&mut self, result: &HostResult) -> ProcessResult {
+        self.start_pass();
         let response = self.engine.complete_host_request(result);
         let consumed = response.consumed();
         self.deliver_effects(response.effects());
@@ -589,12 +639,7 @@ impl<H: VimHost> VimSession<H> {
         host_requests.extend(drain_requests);
         self.unfold_hidden_cursor();
 
-        ProcessResult {
-            consumed,
-            host_requests,
-            deferred_actions: std::mem::take(&mut self.pending_deferred),
-            replayed: self.engine.take_replayed(),
-        }
+        self.pass_result(consumed, host_requests)
     }
 
     /// Cancel a pending async request.
@@ -632,12 +677,7 @@ impl<H: VimHost> VimSession<H> {
         host_requests.extend(self.drain_pending());
         self.unfold_hidden_cursor();
 
-        Some(ProcessResult {
-            consumed: pending.is_some(),
-            host_requests,
-            deferred_actions: std::mem::take(&mut self.pending_deferred),
-            replayed: self.engine.take_replayed(),
-        })
+        Some(self.pass_result(pending.is_some(), host_requests))
     }
 
     /// Number of pending (unfulfilled) async requests.
@@ -805,11 +845,12 @@ impl<H: VimHost> VimSession<H> {
         edit: crate::execution::ExternalEdit,
         typed_key: Option<KeyEvent>,
     ) -> ProcessResult {
-        let _ = self.engine.take_replayed();
+        self.start_pass();
         let response = match typed_key {
             Some(key) => self.engine.reconcile_typed_edit(edit, key),
             None => self.engine.apply_external_edit(edit),
         };
+        self.engine.set_typed(typed_key.is_some());
         let consumed = response.consumed();
         let pre_text = self.text_before_internal_nodes();
         self.deliver_effects(response.effects());
@@ -822,12 +863,7 @@ impl<H: VimHost> VimSession<H> {
             self.unfold_hidden_cursor();
         }
 
-        ProcessResult {
-            consumed,
-            host_requests,
-            deferred_actions: std::mem::take(&mut self.pending_deferred),
-            replayed: self.engine.take_replayed(),
-        }
+        self.pass_result(consumed, host_requests)
     }
 
     /// Save per-buffer state before leaving a buffer.
@@ -871,12 +907,7 @@ impl<H: VimHost> VimSession<H> {
         let drain_requests = self.drain_pending();
         host_requests.extend(drain_requests);
 
-        ProcessResult {
-            consumed,
-            host_requests,
-            deferred_actions: std::mem::take(&mut self.pending_deferred),
-            replayed: self.engine.take_replayed(),
-        }
+        self.pass_result(consumed, host_requests)
     }
 
     /// Tell the engine the host moved its caret to `pos` itself, and why.
@@ -898,12 +929,7 @@ impl<H: VimHost> VimSession<H> {
         let mut host_requests = Vec::new();
         self.handle_sync_requests(response.host_requests(), &mut host_requests, 0);
 
-        ProcessResult {
-            consumed,
-            host_requests,
-            deferred_actions: std::mem::take(&mut self.pending_deferred),
-            replayed: self.engine.take_replayed(),
-        }
+        self.pass_result(consumed, host_requests)
     }
 
     /// Process a mouse selection (drag) at the given anchor and head byte offsets.
@@ -932,12 +958,7 @@ impl<H: VimHost> VimSession<H> {
         let drain_requests = self.drain_pending();
         host_requests.extend(drain_requests);
 
-        ProcessResult {
-            consumed,
-            host_requests,
-            deferred_actions: std::mem::take(&mut self.pending_deferred),
-            replayed: self.engine.take_replayed(),
-        }
+        self.pass_result(consumed, host_requests)
     }
 
     // ── Internal ─────────────────────────────────────────────────────────
@@ -978,6 +999,12 @@ impl<H: VimHost> VimSession<H> {
         // Noted after the loop: the rest of the batch (`:w | normal x`) runs
         // before the deferred file requests hold keys.
         let mut deferred = Vec::new();
+        // The `:normal` commands of one command line, as `:g` leaves one for
+        // each line, are one undo step: no key is typed between them.
+        let is_norm = |r: &&HostRequest| matches!(r, HostRequest::ExecuteNorm { .. });
+        let scope = (requests.iter().filter(is_norm).count() > 1)
+            .then(|| self.begin_normal().ok())
+            .flatten();
         for request in requests {
             // Intercept window navigation requests → DeferredAction.
             // These are handled by the caller via ProcessResult::deferred_actions
@@ -1001,11 +1028,17 @@ impl<H: VimHost> VimSession<H> {
                 meta,
                 start_line,
                 end_line,
+                at_cursor,
                 ref keys,
                 remap,
             } = *request
             {
-                self.execute_norm_command(start_line, end_line, keys, remap);
+                let lines = (!at_cursor).then_some(start_line..=end_line);
+                if scope.is_some() {
+                    self.run_norm_keys(lines, keys, remap);
+                } else {
+                    self.execute_norm_command(lines, keys, remap);
+                }
                 // Auto-complete the request so the engine doesn't wait forever.
                 let success = HostResult::Success {
                     id: meta.id,
@@ -1050,6 +1083,9 @@ impl<H: VimHost> VimSession<H> {
                     }
                 }
             }
+        }
+        if let Some(scope) = scope {
+            self.end_normal(scope);
         }
         for id in deferred {
             self.engine.note_deferred(id);
@@ -1171,17 +1207,18 @@ impl<H: VimHost> VimSession<H> {
             self.host.on_before_drain();
         }
 
-        let merging = self.engine.undo_tree().is_merging();
-        if merging {
-            self.host.apply_effects(&[Effect::BeginUndoGroup {
-                cursor_strategy: crate::primitives::UndoCursorStrategy::FirstEdit,
-            }]);
-        }
+        // One group around a macro replay, whose keys' own groups the engine
+        // leaves out, unless a `:normal` or a macro has it open already.
+        let mut wrap = self.open_replay_group();
 
         let mut host_requests = Vec::new();
         let mut iterations: u32 = 0;
 
         while let Some(output) = self.engine.drain_next_key() {
+            if wrap && !self.engine.undo_tree().is_merging() {
+                self.close_replay_group();
+                wrap = false;
+            }
             iterations += 1;
             if iterations > MAX_DRAIN_ITERATIONS {
                 self.engine.abort_replay();
@@ -1209,6 +1246,8 @@ impl<H: VimHost> VimSession<H> {
             self.sync_internal_undo_nodes(pre_text.as_deref());
             self.handle_sync_requests(response.host_requests(), &mut host_requests, 0);
             self.type_by_host(response.host_type_request(), &mut host_requests);
+            // A key of a mapping can start a macro.
+            wrap |= self.open_replay_group();
 
             // Typed keys held behind a file request survive the
             // flush and run next (getchar.c `flush_buffers()` with
@@ -1221,20 +1260,37 @@ impl<H: VimHost> VimSession<H> {
             }
         }
 
-        if merging {
-            // Pass the current undo tree node so the host's UndoStore can
-            // associate the drain's text mutations with a real undo group.
-            // `None` would discard the group, losing undo-ability for macro
-            // replay and mapping expansion.
-            let node_id = if iterations > 0 {
-                Some(self.engine.undo_tree().current())
-            } else {
-                None
-            };
-            self.host.apply_effects(&[Effect::EndUndoGroup { node_id }]);
+        if wrap {
+            self.close_replay_group();
         }
 
         host_requests
+    }
+
+    /// Open the host's group around a replay when the engine merges the
+    /// replay's changes and the host has none open. Whether it did.
+    fn open_replay_group(&mut self) -> bool {
+        let open = self.engine.undo_tree().is_merging()
+            && !self.engine.undo_tree_mut().set_host_group_open(true);
+        if open {
+            let _ = self.engine.undo_tree_mut().take_merged_node();
+            self.host.apply_effects(&[Effect::BeginUndoGroup {
+                cursor_strategy: crate::primitives::UndoCursorStrategy::FirstEdit,
+            }]);
+        }
+        open
+    }
+
+    /// Close the host's group around a replay under the node its merge
+    /// committed, `None` when it changed nothing. A replay that ends in
+    /// Insert leaves the group open for the Insert to close.
+    fn close_replay_group(&mut self) {
+        let _ = self.engine.undo_tree_mut().set_host_group_open(false);
+        if self.engine.undo_tree().has_pending_group() {
+            return;
+        }
+        let node_id = self.engine.undo_tree_mut().take_merged_node();
+        self.host.apply_effects(&[Effect::EndUndoGroup { node_id }]);
     }
 
     /// Filter effects by capability and deliver to host.
@@ -1411,78 +1467,145 @@ impl<H: VimHost> VimSession<H> {
             self.host.apply_effects(&owned);
         }
     }
+
     /// Execute `:norm` command internally: feed keys to each line in range.
     ///
-    /// For each line in `[start_line, end_line]`, positions the cursor at
-    /// line start, ensures Normal mode, feeds keys into the engine, and
-    /// drains all pending keys. The whole operation is wrapped in a single
-    /// undo group for single-step undo.
+    /// For each of `lines`, positions the cursor at line start, ensures
+    /// Normal mode, feeds keys into the engine, and drains all pending keys.
+    /// Without `lines` the keys run once from the cursor (ex_docmd.c
+    /// `ex_normal()`). The whole operation is wrapped in a single undo group
+    /// for single-step undo.
     ///
     /// Called from `handle_sync_requests` when a `HostRequest::ExecuteNorm`
     /// is intercepted. The engine routes `Effect::NormCommand` to
     /// `HostRequest::ExecuteNorm` via `host_completion.rs`, so interception
     /// happens at the request level, not the effect level.
-    fn execute_norm_command(&mut self, start_line: u32, end_line: u32, keys: &str, remap: bool) {
+    fn execute_norm_command(
+        &mut self,
+        lines: Option<std::ops::RangeInclusive<u32>>,
+        keys: &str,
+        remap: bool,
+    ) {
         if keys.is_empty() {
             return;
         }
-        if let Err(err) = self.engine.enter_normal() {
-            self.deliver_effects(crate::commands::ex::effects::show_error(err).as_slice());
-            return;
+        match self.begin_normal() {
+            Ok(scope) => {
+                self.run_norm_keys(lines, keys, remap);
+                self.end_normal(scope);
+            }
+            Err(err) => {
+                self.deliver_effects(crate::commands::ex::effects::show_error(err).as_slice());
+            }
         }
+    }
+
+    /// Put away what waits behind the `:normal` commands of a command line,
+    /// and open one undo step for all their keys: they are not typed, so
+    /// Vim's u_sync() does not run between them (getchar.c
+    /// `may_sync_undo()`). In a macro they join the macro's step.
+    fn begin_normal(&mut self) -> Result<NormalScope, crate::errors::VimError> {
+        self.engine.enter_normal()?;
         let held = self.engine.hold_return_for_normal();
-        self.run_norm_keys(start_line, end_line, keys, remap);
+        let typeahead = self.engine.save_typeahead();
+        let wrap = if self.engine.undo_tree_mut().begin_merge_in_group() {
+            // The host has the group of an Insert open.
+            let _ = self.engine.undo_tree_mut().take_merged_node();
+            let _ = self.engine.undo_tree_mut().set_host_group_open(true);
+            true
+        } else {
+            if !self.engine.undo_tree().is_merging() {
+                self.engine.undo_tree_mut().begin_merge();
+            }
+            self.open_replay_group()
+        };
+        Ok(NormalScope {
+            held,
+            typeahead,
+            wrap,
+            merge_held: self.engine.undo_tree_mut().hold_merge(),
+        })
+    }
+
+    fn end_normal(&mut self, scope: NormalScope) {
+        self.engine.undo_tree_mut().set_merge_held(scope.merge_held);
+        if scope.wrap {
+            self.engine.end_undo_merge();
+            self.close_replay_group();
+        }
+        self.engine.restore_typeahead(scope.typeahead);
         self.engine.leave_normal();
         let cursor = self.host.cursor_offset();
         let response = self
             .engine
-            .restart_after_normal(held, self.host.text(), cursor);
+            .restart_after_normal(&scope.held, self.host.text(), cursor);
         self.deliver_effects(response.effects());
     }
 
-    /// The keys of a `:normal` on each line of `start_line..=end_line`.
-    fn run_norm_keys(&mut self, start_line: u32, end_line: u32, keys: &str, remap: bool) {
-        // Wrap in undo group for single undo step.
-        self.host.apply_effects(&[Effect::BeginUndoGroup {
-            cursor_strategy: crate::primitives::UndoCursorStrategy::FirstEdit,
-        }]);
+    /// The keys of a `:normal` once, and the end of the command they leave
+    /// unfinished: getchar.c `vgetorpeek()` gives `<Esc>` or `<C-c>` until it
+    /// ends, after a mapping prefix that waits timed out, and an operator
+    /// without a motion goes with the `oparg` of ex_docmd.c `exec_normal()`.
+    fn run_norm_keys_once(&mut self, keys: &str, remap: bool) {
+        /// More than any command takes to end.
+        const MAX_END_KEYS: u32 = 16;
 
-        let start = start_line as usize;
-        let end = end_line as usize;
-
-        for line_idx in start..=end {
-            // Recompute line start from CURRENT document state (prior lines
-            // may have changed text/line count).
-            let line_start = self
-                .host
-                .pos_to_offset(crate::primitives::Position::from_raw(line_idx, 0));
-
-            if let Some(offset) = line_start {
-                // Position cursor at line start.
-                self.host.apply_effects(&[Effect::set_cursor(offset)]);
+        let mode = self.engine.mode();
+        if !mode.is_normal() && !mode.is_visual() {
+            self.engine.set_mode(crate::primitives::Mode::Normal);
+        }
+        self.engine.feed_keys(keys, remap);
+        let _ = self.drain_pending();
+        for _ in 0..MAX_END_KEYS {
+            // Keys are left only while a file request holds them.
+            if self.engine.has_pending_keys() {
+                return;
+            }
+            if self.engine.has_pending_mapping() {
+                let response = self.engine.resolve_timeout();
+                self.handle_sync_requests(response.host_requests(), &mut Vec::new(), 0);
+            } else if let Some(key) = self.engine.unfinished_normal_key() {
+                self.engine.feed_keys(key, false);
             } else {
-                // Line no longer exists (prior :norm operations may have
-                // deleted lines). Stop processing.
                 break;
             }
-
-            // Reset to Normal mode if not already.
-            if !self.engine.mode().is_normal() {
-                self.engine.set_mode(crate::primitives::Mode::Normal);
-            }
-
-            // Feed keys into typeahead.
-            self.engine.feed_keys(keys, remap);
-
-            // Drain all pending keys (full pipeline for each key).
             let _ = self.drain_pending();
         }
-
-        // End undo group with real node_id so the host's UndoStore
-        // associates text mutations with a proper undo group.
-        let node_id = Some(self.engine.undo_tree().current());
-        self.host.apply_effects(&[Effect::EndUndoGroup { node_id }]);
+        self.engine.drop_unfinished_normal();
     }
+
+    /// The keys of a `:normal` on each of `lines`, or once at the cursor.
+    fn run_norm_keys(
+        &mut self,
+        lines: Option<std::ops::RangeInclusive<u32>>,
+        keys: &str,
+        remap: bool,
+    ) {
+        if let Some(lines) = lines {
+            for line in lines {
+                // The lines before may have changed the text and line count.
+                let line_start = self
+                    .host
+                    .pos_to_offset(crate::primitives::Position::from_raw(line as usize, 0));
+                let Some(offset) = line_start else {
+                    break;
+                };
+                self.host.apply_effects(&[Effect::set_cursor(offset)]);
+                self.run_norm_keys_once(keys, remap);
+            }
+        } else {
+            self.run_norm_keys_once(keys, remap);
+        }
+    }
+}
+
+/// What [`VimSession::end_normal`] puts back.
+struct NormalScope {
+    held: crate::execution::engine::HeldReturn,
+    typeahead: crate::execution::engine::SavedTypeahead,
+    /// Whether the merge and the host's group are its own.
+    wrap: bool,
+    merge_held: bool,
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

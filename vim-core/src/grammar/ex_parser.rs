@@ -582,7 +582,7 @@ fn parse_named_command(
             return Err(VimError::ArgumentRequired);
         }
         Ok(ExCommand::Norm {
-            range: line_range,
+            range: has_range.then_some(line_range),
             keys: VimString::from(raw_tail),
             remap,
         })

@@ -667,8 +667,9 @@ pub enum ExCommand {
     },
     /// Normal command: `:[range]norm[al] {keys}`
     Norm {
-        /// Range of lines to execute on.
-        range: ExRange,
+        /// Range of lines to execute on, or `None` to execute once at the
+        /// cursor.
+        range: Option<ExRange>,
         /// Normal-mode keystrokes to execute on each line.
         keys: VimString,
         /// Whether mappings should be applied during replay.

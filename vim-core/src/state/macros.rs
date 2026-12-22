@@ -191,6 +191,11 @@ impl MacroState {
         self.replay_depth > 0
     }
 
+    /// Set how many macros replay, at most the depth limit.
+    pub(crate) fn set_replay_depth(&mut self, depth: u32) {
+        self.replay_depth = depth.min(MAX_MACRO_DEPTH);
+    }
+
     /// Reset the replay depth to zero without affecting other state.
     ///
     /// Used by [`VimEngine::abort_replay()`](crate::execution::VimEngine::abort_replay)

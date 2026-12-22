@@ -184,6 +184,7 @@ impl super::VimEngine {
                 Effect::NormCommand {
                     start_line,
                     end_line,
+                    at_cursor,
                     keys,
                     remap,
                 } => {
@@ -196,6 +197,7 @@ impl super::VimEngine {
                         meta,
                         start_line: byte_delta::to_u32(start_line.get()),
                         end_line: byte_delta::to_u32(end_line.get()),
+                        at_cursor: *at_cursor,
                         keys: keys.clone(),
                         remap: *remap,
                     })

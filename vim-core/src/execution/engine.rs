@@ -25,6 +25,7 @@ mod command_line_exec;
 mod conditionals;
 mod coordinators;
 mod ex_line;
+pub(crate) use ex_line::{HeldReturn, SavedTypeahead};
 mod external_edit;
 pub(crate) mod hooks;
 mod host_completion;
@@ -252,11 +253,17 @@ pub struct VimEngine {
     /// after the last recorded input. A caret move nothing recorded leaves
     /// it.
     macro_anchor: Option<usize>,
+    /// A Shift move or another caret key no macro records moved the caret
+    /// away from `macro_anchor`: the next recorded key is preceded by the
+    /// jump between them.
+    macro_jump_due: bool,
 
     /// Copies of the whole document text made so far.
     whole_text_copies: u64,
     /// A replayed key was processed since the session last asked.
     replayed: bool,
+    /// The user typed the last key that ran, or that was left to the host.
+    typed: bool,
     /// What the last external edit that made an undo node of its own
     /// replaced: its offset, the text it deleted and the length it put in.
     external_edit_undo: Option<(usize, String, usize)>,
@@ -672,6 +679,7 @@ impl VimEngine {
             self.replayed = true;
         }
         self.typeahead.key_flags = drained_flags.unwrap_or_else(TypeaheadFlags::user_typed);
+        let typed_before = std::mem::replace(&mut self.typed, self.typeahead.key_flags.by_user());
         self.typeahead.stroke_note = None;
         self.typeahead.skip_stroke = false;
         self.typeahead.key_drained = drained_flags.is_some();
@@ -718,7 +726,14 @@ impl VimEngine {
             let caret = insert_redo::jump_chars(text, ctx.cursor_offset().get(), drained_jump);
             // A macro's text block is made in any mode; a stroke of the
             // Insert record only in Insert or Replace.
-            let response = if mode.is_insert() || mode.is_replace() {
+            let only_moves = matches!(
+                &*stroke,
+                crate::state::InsertStroke::Edit { back: 0, forward: 0, text, .. }
+                    if text.is_empty() && drained_jump != 0
+            );
+            let response = if only_moves && (mode.is_insert() || mode.is_replace()) {
+                self.replay_caret_jump(caret, &ctx)
+            } else if mode.is_insert() || mode.is_replace() {
                 self.replay_stroke(*stroke, flags, text, caret)
             } else if flags.contains(TypeaheadFlags::STUFFED) {
                 Response::consumed_empty()
@@ -743,6 +758,10 @@ impl VimEngine {
             && self.next_key_handler(key) == Some(crate::keymap::Handler::Host)
         {
             return Response::ignored();
+        }
+
+        if is_typed_key {
+            self.record_due_jump(ctx.doc().text(), ctx.cursor_offset().get());
         }
 
         // ── Layout normalization ────────────────────────────────────
@@ -892,6 +911,7 @@ impl VimEngine {
                 ResolveResult::Pending => {
                     // Vim getchar.c `handle_mapping()` records every typed
                     // key of a left-hand side, this one too.
+                    self.typed = typed_before;
                     let mut response = Response::pending_response();
                     if !self.fork_active
                         && was_recording
@@ -902,13 +922,17 @@ impl VimEngine {
                     }
                     return response;
                 }
-                ResolveResult::Consumed => return Response::consumed_empty(),
+                ResolveResult::Consumed => {
+                    self.typed = false;
+                    return Response::consumed_empty();
+                }
                 ResolveResult::ExprMapping {
                     expression,
                     kind,
                     mode: mapping_mode,
                     silent,
                 } => {
+                    self.typed = false;
                     let tags = self.typeahead.buffer.resolved_tags().clone();
                     return self.handle_expr_mapping(expression, mapping_mode, kind, silent, tags);
                 }
@@ -932,6 +956,8 @@ impl VimEngine {
         }
 
         self.note_key_tags();
+        self.typed = resolved_flags.by_user();
+        self.replayed |= !self.typed;
         // A key a mapping gave is replayed, like a drained one.
         self.typeahead.key_drained |=
             resolved_key != key || !resolved_flags.contains(TypeaheadFlags::TYPED);
@@ -1207,6 +1233,8 @@ impl VimEngine {
                     Effect::BeginUndoGroup { .. } | Effect::EndUndoGroup { .. }
                 )
             });
+            let split = self.state.undo_tree_mut().take_split_node();
+            close_group_around_undo(&mut response.effects, split);
         }
 
         if !self.fork_active {
@@ -1392,8 +1420,11 @@ impl VimEngine {
         // Skip shadow during macro replay when drain_pending_keys is managing
         // the undo merge. Shadow would consume all remaining macro keys and
         // call end_merge(), corrupting the UndoStore group that
-        // drain_pending_keys opened. Let the host drain handle it.
-        if self.state.undo_tree().is_merging() {
+        // drain_pending_keys opened. Let the host drain handle it. A held
+        // merge (`:normal`) ends with neither.
+        if self.state.undo_tree().is_merging()
+            && !(self.state.undo_tree().is_merge_held() && self.typeahead.macro_stack.is_empty())
+        {
             return;
         }
         // Skip shadow when the current key already produced text mutations
@@ -1434,6 +1465,7 @@ impl VimEngine {
             }
         );
 
+        let merging = self.state.undo_tree().is_merging();
         let node_before_shadow = self.state.undo_tree().current();
         self.whole_text_copies += 1;
         let result =
@@ -1462,15 +1494,26 @@ impl VimEngine {
             allow(unused_variables, reason = "read by the trace")
         )]
         let shadow_text_changed = !result.text_effects.is_empty();
-        response.effects.extend(host_undo_groups(
-            &markers,
-            result.text_effects,
-            fallback_node,
-        ));
+        if merging {
+            // The host has one group open around the `:normal`.
+            response.effects.extend(result.text_effects);
+        } else {
+            response.effects.extend(host_undo_groups(
+                &markers,
+                result.text_effects,
+                fallback_node,
+            ));
+        }
         if let Some(cursor) = result.final_cursor {
             response
                 .effects
                 .push(Effect::set_cursor(Offset::new(cursor)));
+        }
+        response.effects.extend(result.selection);
+        if let Some(handoff) = result.handoff {
+            let mut handoff = self.register_pending_host_requests(handoff);
+            response.effects.append(&mut handoff.effects);
+            response.host_requests.append(&mut handoff.host_requests);
         }
 
         trace_event!(
@@ -1786,6 +1829,42 @@ impl VimEngine {
 #[path = "engine_tests.rs"]
 mod tests;
 
+/// Put each undo and redo of a replay outside the host's group around it:
+/// the group closes before it, under the node of the replay's changes so far
+/// (`split`, `None` when there are none), and opens again after it.
+fn close_group_around_undo(
+    effects: &mut smallvec::SmallVec<[Effect; 4]>,
+    split: Option<crate::primitives::NodeId>,
+) {
+    let is_undo = |e: &Effect| matches!(e, Effect::Undo { .. } | Effect::Redo { .. });
+    let mut node_id = split;
+    if !effects.iter().any(is_undo) {
+        // The undo found no change to go to.
+        if node_id.is_some() {
+            effects.push(Effect::EndUndoGroup { node_id });
+            effects.push(Effect::BeginUndoGroup {
+                cursor_strategy: crate::primitives::UndoCursorStrategy::FirstEdit,
+            });
+        }
+        return;
+    }
+    let mut out = smallvec::SmallVec::with_capacity(effects.len() + 2);
+    for effect in std::mem::take(effects) {
+        if is_undo(&effect) {
+            out.push(Effect::EndUndoGroup {
+                node_id: node_id.take(),
+            });
+            out.push(effect);
+            out.push(Effect::BeginUndoGroup {
+                cursor_strategy: crate::primitives::UndoCursorStrategy::FirstEdit,
+            });
+        } else {
+            out.push(effect);
+        }
+    }
+    *effects = out;
+}
+
 /// The undo markers and text a host gets for a shadow replay: `markers`
 /// are the fork's `BeginUndoGroup` and `EndUndoGroup` in order, `text` the
 /// coalesced diff. A group the host had open when the fork began is closed
@@ -1838,9 +1917,18 @@ fn host_undo_groups(
     };
     let mut out = Vec::new();
     if text.is_empty() {
-        if open_at_start {
+        if !open_at_start && last_node.is_some() {
+            // A command that changed nothing has a node as well.
+            out.push(Effect::BeginUndoGroup {
+                cursor_strategy: first_strategy
+                    .unwrap_or(crate::primitives::UndoCursorStrategy::FirstEdit),
+            });
+        }
+        if open_at_start || last_node.is_some() {
             if let Some(node_id) = first_close {
-                out.push(Effect::EndUndoGroup { node_id });
+                out.push(Effect::EndUndoGroup {
+                    node_id: node_id.or(last_node),
+                });
             }
         }
         if open_at_end && (closed || !open_at_start) {

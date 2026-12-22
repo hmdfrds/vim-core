@@ -33,6 +33,10 @@ neovim_test!(operators, dd_with_count, "l1\nl2\nl3\nl4", "2dd");
 
 // d with count
 neovim_test!(operators, d2w_two_words, "one two three", "d2w");
+// textobject.c fwd_word(): only the last step stops at a line end.
+neovim_test!(operators, d2w_across_a_line_end, "one\ntwo three", "d2w");
+neovim_test!(operators, d2w_to_a_later_line_end, "one\ntwo\nthree", "d2w");
+neovim_test!(operators, y2w_across_a_line_end, "one\ntwo three", "y2w");
 neovim_test!(operators, d3l_three_right, "hello world", "d3l");
 
 // d with find
@@ -581,3 +585,15 @@ neovim_test!(operators, yj_blank_to_empty_last_line_paste, "a\n\n\n", cursor(2, 
 neovim_test!(operators, dd2_blank_to_empty_last_line_paste, "a\n\n\n", cursor(2, 0), "2ddP");
 neovim_test!(operators, yG_blank_to_empty_last_line_paste, "a\n\n\n", cursor(2, 0), "yGP");
 neovim_test!(operators, dG_blank_to_empty_last_line_paste, "a\n\n\n", cursor(2, 0), "dGP");
+
+// textobject.c fwd_word() with `eol`: the last step stays on its line.
+neovim_test!(operators, shift_w_on_the_last_word, "one two\n\tthree", "w<w");
+neovim_test!(operators, shift_2w_to_the_next_line, "\tone\n\ttwo\n\tthree", "w<2w");
+neovim_test!(operators, c2w_on_a_blank_at_the_last_word, "a one\n\ttwo", "lc2wX<Esc>");
+neovim_test!(operators, cw_on_trailing_blanks, "ab  \n\tc", "llcwX<Esc>");
+
+// ops.c do_join(): the cursor stays on its line.
+neovim_test!(operators, join_two_empty_lines, "a\n\n\nb", "jJ");
+neovim_test!(operators, join_empty_into_the_last_line, "x\n\n", "jJ");
+neovim_test!(operators, gJ_empty_into_the_last_line, "x\n\n", "jgJ");
+neovim_test!(operators, visual_join_empty_into_the_last_line, "x\n\n", "jVjJ");

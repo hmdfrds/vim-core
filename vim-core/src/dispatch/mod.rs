@@ -47,6 +47,7 @@ pub use insert::{
     ReplaceRestoreAction,
 };
 pub use mark::{dispatch_mark, MarkContext};
+pub(crate) use motion::{curswant_after_failure, reset_curswant};
 pub use motion::{
     dispatch_motion, dispatch_motion_with_effects, MotionContext, MotionEffectsContext,
     ViewportInfo,
