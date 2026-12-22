@@ -538,8 +538,10 @@ impl<H: VimHost> VimSession<H> {
     pub fn process_timeout(&mut self) -> ProcessResult {
         self.start_pass();
         let waited = self.engine.has_pending_mapping();
-        self.engine.resolve_timeout();
-        let host_requests = self.drain_pending();
+        let response = self.engine.resolve_timeout();
+        let mut host_requests = Vec::new();
+        self.handle_sync_requests(response.host_requests(), &mut host_requests, 0);
+        host_requests.extend(self.drain_pending());
         self.unfold_hidden_cursor();
         self.pass_result(waited, host_requests)
     }

@@ -11,7 +11,7 @@ use vim_core::document::{Document, IndentProvider, IndentResult, Providers, Rule
 use vim_core::effects::Effect;
 use vim_core::execution::{
     parse_keys_from_string, ConfigText, ExternalEdit, ExternalEditKind, HostCapability,
-    HostCapabilitySet, HostRequest, HostTypeOutcome, HostTypeRequest, ProcessResult,
+    HostCapabilitySet, HostRequest, HostResult, HostTypeOutcome, HostTypeRequest, ProcessResult,
     RequestDisposition, TrustAll, VimHost, VimSession,
 };
 use vim_core::keymap::{Key, KeyEvent, Modifiers};
@@ -198,7 +198,14 @@ impl VimHost for Pad {
             .or_insert_with(|| text_before.to_owned());
     }
 
-    fn handle_request(&mut self, _request: &HostRequest) -> RequestDisposition {
+    fn handle_request(&mut self, request: &HostRequest) -> RequestDisposition {
+        if let HostRequest::EvaluateMapping { expression, .. } = request {
+            return RequestDisposition::Completed(HostResult::Data {
+                id: request.id(),
+                data: expression.clone(),
+                offset: None,
+            });
+        }
         RequestDisposition::Deferred
     }
 
@@ -663,4 +670,25 @@ fn a_shadow_replay_that_stops_keeps_the_undo_groups() {
         }
         assert_eq!(texts[0], texts[1], "{map}");
     }
+}
+
+/// getchar.c `vgetorpeek()`: after 'timeoutlen' the mapping the keys complete
+/// runs, an `<expr>` one like any other. This host answers an expression
+/// with its text.
+#[test]
+fn an_expr_mapping_runs_after_a_timeout() {
+    let mut s = session("\n", 0, HostCapabilitySet::CORE);
+    config(&mut s, "inoremap <expr> j XY\ninoremap jk Z\n");
+    for key in parse_keys_from_string("ij") {
+        let _ = s.process_key(key);
+    }
+    assert_eq!(text(&s), "\n");
+    let result = s.process_timeout();
+    assert!(result.consumed && result.replayed && !result.typed);
+    assert!(result.host_requests.is_empty());
+    assert_eq!(text(&s), "XY\n");
+    for key in parse_keys_from_string("jk<Esc>") {
+        let _ = s.process_key(key);
+    }
+    assert_eq!(text(&s), "XYZ\n");
 }

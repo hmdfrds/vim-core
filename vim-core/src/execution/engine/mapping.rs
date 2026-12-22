@@ -6,7 +6,7 @@
 //!
 //! Extracted from `engine.rs` for single-responsibility decomposition.
 
-use super::VimEngine;
+use super::{Response, VimEngine};
 use crate::execution::executor_ex::LeaderChange;
 use crate::execution::script_expr::Value;
 use crate::keymap::{
@@ -105,7 +105,12 @@ impl VimEngine {
     /// to the caller) so the shell can drain all resolved keys uniformly via
     /// [`Self::drain_next_key()`]. The first key is NOREMAP, so the prefix
     /// that timed out does not capture it again.
-    pub fn resolve_timeout(&mut self) {
+    ///
+    /// An `<expr>` mapping comes back as the response's
+    /// [`HostRequest::EvaluateMapping`](crate::execution::HostRequest::EvaluateMapping),
+    /// to answer like one of [`process`](Self::process). Any other response
+    /// is empty.
+    pub fn resolve_timeout(&mut self) -> Response {
         use crate::execution::engine::typeahead::{ResolveResult, TypeaheadEntry};
         self.settle_host_prefix_for_timeout();
         let mode = self
@@ -134,22 +139,15 @@ impl VimEngine {
                 mode: mapping_mode,
                 silent,
             }) => {
-                // Timeout resolved to an <expr> mapping — inject the
-                // evaluation request as a pending host request. The host
-                // will evaluate the expression and inject the result keys.
                 let tags = self.typeahead.buffer.resolved_tags().clone();
-                let response =
-                    self.handle_expr_mapping(expression, mapping_mode, kind, silent, tags);
-                // Store effects/requests for the next drain cycle.
-                // (handle_expr_mapping produces a HostRequest that the
-                // shell will pick up via drain_next_key → process.)
-                let _ = response;
+                return self.handle_expr_mapping(expression, mapping_mode, kind, silent, tags);
             }
             Some(ResolveResult::RecursionOverflow) => {
                 self.typeahead.buffer.clear();
             }
             Some(ResolveResult::Pending | ResolveResult::Consumed) | None => {}
         }
+        Response::consumed_empty()
     }
 
     // ═══════════════════════════════════════════════════════════════════════
