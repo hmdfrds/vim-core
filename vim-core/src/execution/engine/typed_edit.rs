@@ -2,13 +2,14 @@
 //! had typed them.
 
 use super::recording::HostRecord;
+use super::text_move::LineEdge;
 use super::{Response, VimEngine};
 use crate::document::Document;
 use crate::effects::Effect;
 use crate::execution::{ExternalEdit, ExternalEditKind};
 use crate::keymap::{Key, KeyEvent, Modifiers};
 use crate::primitives::{Mode, Offset, Range};
-use crate::state::InsertState;
+use crate::state::{InsertState, InsertStroke, SelectionExtent};
 
 /// A host edit inside the Insert session, in pre-edit byte offsets.
 pub(super) struct SessionEdit<'a> {
@@ -121,18 +122,16 @@ impl VimEngine {
         }
         let caret = self.state.insert_state().and_then(session_caret);
         let start = selection.start().get();
-        let selected = self.shadow.as_ref().map_or(0, |shadow| {
+        let extent = self.shadow.as_ref().map(|shadow| {
             let end = selection.end().get().min(shadow.text().len());
-            shadow
-                .text()
-                .get(start.min(end)..end)
-                .map_or(0, |s| u32::try_from(s.chars().count()).unwrap_or(u32::MAX))
+            SelectionExtent::of(
+                shadow.text(),
+                start.min(end),
+                end,
+                caret == Some(end) && self.shift_edge_at(end) == Some(LineEdge::End),
+                caret == Some(start),
+            )
         });
-        let other_end = if caret == Some(start) {
-            crate::state::SelectionEnd::After(selected)
-        } else {
-            crate::state::SelectionEnd::Before(selected)
-        };
         // An indent may report an edit inside the selection (a minimal diff,
         // or whole lines selected): only a Tab that replaced the selection
         // with blanks typed over it.
@@ -146,11 +145,11 @@ impl VimEngine {
         self.record_host_key(
             key,
             &edit,
-            HostRecord::Selected(other_end, beyond),
+            HostRecord::Selected(selection, beyond),
             &mut recorded,
         );
-        self.typeahead.stroke_note = Some(crate::state::InsertStroke::Selected {
-            other_end,
+        self.typeahead.stroke_note = extent.map(|extent| InsertStroke::Selected {
+            extent,
             key,
             beyond,
         });

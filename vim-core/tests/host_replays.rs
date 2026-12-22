@@ -482,3 +482,300 @@ fn curswant_after_a_host_edit_is_that_of_typing_it() {
         }
     }
 }
+
+/// A macro makes a selection again from where its cursor is, in the live
+/// direction and on as many lines: a short line gives what it has, and
+/// `<S-End>` and `<S-Home>` go to the edge of the line they are on.
+#[test]
+fn a_macro_selects_on_its_own_lines() {
+    check(&[
+        (
+            &["abcdefgh", "ab", "0123456789012", "keep me", "last one"],
+            "qaI<S-End>Z<Esc>jq@a@a",
+            &["Z", "Z", "Z", "keep me", "last one"],
+        ),
+        (
+            &["abcdefgh", "ab", "0123456789012", "keep me", "last one"],
+            "qaI<S-End>Z<Esc>jq2@a",
+            &["Z", "Z", "Z", "keep me", "last one"],
+        ),
+        (
+            &["abcdefgh", "ab", "0123456789012", "keep me", "last one"],
+            "qaA<S-Home>Z<Esc>jq@a@a",
+            &["Z", "Z", "Z", "keep me", "last one"],
+        ),
+        (
+            &["abcdefgh", "ab", "0123456789012", "keep me", "last one"],
+            "qaA<S-Home>Z<Esc>jq2@a",
+            &["Z", "Z", "Z", "keep me", "last one"],
+        ),
+        (
+            &[
+                "\tabcdef",
+                "\t\tab",
+                "\t0123456789012",
+                "keep me",
+                "last one",
+            ],
+            "qaA<S-Home>Z<Esc>jq@a@a",
+            &["\tZ", "\t\tZ", "\tZ", "keep me", "last one"],
+        ),
+        (
+            &[
+                "\tabcdef",
+                "\t\tab",
+                "\t0123456789012",
+                "keep me",
+                "last one",
+            ],
+            "qaA<S-Home>Z<Esc>jq2@a",
+            &["\tZ", "\t\tZ", "\tZ", "keep me", "last one"],
+        ),
+        (
+            &[
+                "\tabcdef",
+                "\t\tab",
+                "\t0123456789012",
+                "keep me",
+                "last one",
+            ],
+            "qaA<S-Home><S-Home>Z<Esc>jq@a@a",
+            &["Z", "Z", "Z", "keep me", "last one"],
+        ),
+        (
+            &[
+                "\tabcdef",
+                "\t\tab",
+                "\t0123456789012",
+                "keep me",
+                "last one",
+            ],
+            "qaA<S-Home><S-Home>Z<Esc>jq2@a",
+            &["Z", "Z", "Z", "keep me", "last one"],
+        ),
+        (
+            &["abcdefgh", "ab", "0123456789012", "keep me", "last one"],
+            "qaA<S-Left><S-Left><S-Left>Z<Esc>jq@a@a",
+            &["abcdeZ", "Z", "0123456789Z", "keep me", "last one"],
+        ),
+        (
+            &["abcdefgh", "ab", "0123456789012", "keep me", "last one"],
+            "qaA<S-Left><S-Left><S-Left>Z<Esc>jq2@a",
+            &["abcdeZ", "Z", "0123456789Z", "keep me", "last one"],
+        ),
+        (
+            &["abcdefgh", "ab", "0123456789012", "keep me", "last one"],
+            "qaI<S-Right><S-Right><S-Right>Z<Esc>jq@a@a",
+            &["Zdefgh", "Z", "Z3456789012", "keep me", "last one"],
+        ),
+        (
+            &["abcdefgh", "ab", "0123456789012", "keep me", "last one"],
+            "qaI<S-Right><S-Right><S-Right>Z<Esc>jq2@a",
+            &["Zdefgh", "Z", "Z3456789012", "keep me", "last one"],
+        ),
+        (
+            &["abcdefgh", "ab", "0123456789012", "keep me", "last one"],
+            "qaI<S-Right><S-Right><S-Right><Tab><Esc>jq@a@a",
+            &[
+                "\tabcdefgh",
+                "\tab",
+                "\t0123456789012",
+                "keep me",
+                "last one",
+            ],
+        ),
+        (
+            &["abcdefgh", "ab", "0123456789012", "keep me", "last one"],
+            "qaI<S-Right><S-Right><S-Right><Tab><Esc>jq2@a",
+            &[
+                "\tabcdefgh",
+                "\tab",
+                "\t0123456789012",
+                "keep me",
+                "last one",
+            ],
+        ),
+        (
+            &[
+                "abcdefgh", "ABCDEFGH", "01234567", "x", "keep me", "last one",
+            ],
+            "llqai<S-Down>Z<Esc>q2G0ll@a",
+            &["abZCDEFGH", "01Z", "keep me", "last one"],
+        ),
+        (
+            &[
+                "abcdefgh", "ABCDEFGH", "01234567", "x", "abcdefgh", "ABCDEFGH", "keep me",
+                "last one",
+            ],
+            "llqai<S-Down>Z<Esc>j0llq2@a",
+            &["abZCDEFGH", "01Z", "abZCDEFGH", "keep me", "last one"],
+        ),
+        (
+            &["abcdefgh", "11111111", "ABCDEFGH", "01234567", "abcdefghij"],
+            "llqai<S-Down><S-Down>Z<Esc>q2G0ll@a",
+            &["abZCDEFGH", "01Zcdefghij"],
+        ),
+        (&["abcdefgh", "ab"], "qaI<S-End>Z<Esc>qj0@a", &["Z", "Z"]),
+        (
+            &["ab", "abcdefgh", "keep me", "last one"],
+            "jqaA<S-Left><S-Left><S-Left>Z<Esc>qk0@a",
+            &["Z", "abcdeZ", "keep me", "last one"],
+        ),
+        (
+            &["abcdefgh", "ab"],
+            "qaI<S-Right><S-Right><S-Right>Z<Esc>qj0@a",
+            &["Zdefgh", "Z"],
+        ),
+        (
+            &["abc", "", "abcdef", "keep me", "last one"],
+            "qaI<S-End>Z<Esc>jq@a@a",
+            &["Z", "Z", "Z", "keep me", "last one"],
+        ),
+        (
+            &["abc", "", "abcdef", "keep me", "last one"],
+            "qaI<S-Right><S-Right><Tab><Esc>jq@a@a",
+            &["\tabc", "\t", "\tabcdef", "keep me", "last one"],
+        ),
+        (
+            &["abcdef", "ab", "0123456789012", "keep me", "last one"],
+            "qaI<S-Right><S-Right><S-Right><Del>x<Esc>jq@a@a",
+            &["xdef", "x", "x3456789012", "keep me", "last one"],
+        ),
+        (
+            &["abcdef", "ab", "0123456789012", "keep me", "last one"],
+            "qaA<S-Left><S-Left><S-Left><BS>x<Esc>jq@a@a",
+            &["abcx", "x", "0123456789x", "keep me", "last one"],
+        ),
+        (
+            &["abcdef", "ab", "0123456789012", "keep me", "last one"],
+            "qaA<S-Left><S-Left><S-Left>(<Esc>jq@a@a",
+            &["abc(def)", "(ab)", "0123456789(012)", "keep me", "last one"],
+        ),
+        (
+            &["abcdef", "ab", "0123456789012", "keep me", "last one"],
+            "qaI<S-Right><S-Right><S-Right><C-BS>x<Esc>jq@a@a",
+            &["xdef", "x", "x3456789012", "keep me", "last one"],
+        ),
+        (
+            &["abc def", "a", "def longerword", "keep me", "last one"],
+            "qaA<C-S-Left>Z<Esc>jq@a@a",
+            &["abc Z", "Z", "def longerwZ", "keep me", "last one"],
+        ),
+        (
+            &["abc def", "a", "longerword def", "keep me", "last one"],
+            "qaI<C-S-Right>Z<Esc>jq@a@a",
+            &["Z def", "Z", "Zgerword def", "keep me", "last one"],
+        ),
+    ]);
+}
+
+/// `.` selects forward from the cursor whatever the live direction, as Vim
+/// repeats a Visual operator (ops.c `do_pending_operator()` with
+/// `redo_VIsual`).
+#[test]
+fn dot_selects_forward_on_its_own_lines() {
+    check(&[
+        (
+            &["abcdefgh", "ab", "0123456789012", "keep me", "last one"],
+            "I<S-End>Z<Esc>j0l.j04l.",
+            &["Z", "aZ", "0123Z", "keep me", "last one"],
+        ),
+        (
+            &["abcdefgh", "ab", "0123456789012", "keep me", "last one"],
+            "A<S-Home>Z<Esc>j0l.j04l.",
+            &["Z", "aZ", "0123Z2", "keep me", "last one"],
+        ),
+        (
+            &[
+                "\tabcdef",
+                "\t\tab",
+                "\t0123456789012",
+                "keep me",
+                "last one",
+            ],
+            "A<S-Home>Z<Esc>j$.j05l.",
+            &["\tZ", "\t\taZ", "\t0123Z012", "keep me", "last one"],
+        ),
+        (
+            &[
+                "\tabcdef",
+                "\t\tab",
+                "\t0123456789012",
+                "keep me",
+                "last one",
+            ],
+            "A<S-Home><S-Home>Z<Esc>j$.j08l.",
+            &["Z", "\t\taZ", "\t0123456Z", "keep me", "last one"],
+        ),
+        (
+            &["abcdefgh", "ab", "0123456789012", "keep me", "last one"],
+            "A<S-Left><S-Left><S-Left>Z<Esc>j0l.j04l.",
+            &["abcdeZ", "aZ", "0123Z789012", "keep me", "last one"],
+        ),
+        (
+            &["abcdefgh", "ab", "0123456789012", "keep me", "last one"],
+            "I<S-Right><S-Right><S-Right>Z<Esc>j0l.j04l.",
+            &["Zdefgh", "aZ", "0123Z789012", "keep me", "last one"],
+        ),
+        (
+            &["abcdefgh", "ab", "keep me", "last one"],
+            "I<S-Right><S-Right><S-Right>Z<Esc>j0.",
+            &["Zdefgh", "Z", "keep me", "last one"],
+        ),
+        (
+            &["abcdefgh", "ab", "0123456789012", "keep me", "last one"],
+            "I<S-Right><S-Right><S-Right><Tab><Esc>j0l.j04l.",
+            &[
+                "\tabcdefgh",
+                "\tab",
+                "\t0123456789012",
+                "keep me",
+                "last one",
+            ],
+        ),
+        (
+            &[
+                "abcdefgh", "ABCDEFGH", "01234567", "xyzxyz", "keep me", "last one",
+            ],
+            "jlli<S-Up>Z<Esc>j04l.",
+            &["abZCDEFGH", "0123Zzxyz", "keep me", "last one"],
+        ),
+        (
+            &[
+                "abcdefgh", "ABCDEFGH", "01234567", "x", "keep me", "last one",
+            ],
+            "lli<S-Down>Z<Esc>j04l.",
+            &["abZCDEFGH", "0123Z", "keep me", "last one"],
+        ),
+        (
+            &["abcdef", "ab", "0123456789012", "keep me", "last one"],
+            "I<S-Right><S-Right><S-Right><Del>x<Esc>j0l.j04l.",
+            &["xdef", "ax", "0123x789012", "keep me", "last one"],
+        ),
+        (
+            &["abcdef", "ab", "0123456789012", "keep me", "last one"],
+            "A<S-Left><S-Left><S-Left><BS>x<Esc>j0l.j04l.",
+            &["abcx", "ax", "0123x789012", "keep me", "last one"],
+        ),
+        (
+            &["abcdef", "ab", "0123456789012", "keep me", "last one"],
+            "A<S-Left><S-Left><S-Left>(<Esc>j0l.j04l.",
+            &["abc(def)", "a(b)", "0123(456)789012", "keep me", "last one"],
+        ),
+        (
+            &["abcdef", "ab", "0123456789012", "keep me", "last one"],
+            "I<S-Right><S-Right><S-Right><C-BS>x<Esc>j0l.j04l.",
+            &["xdef", "ax", "0123x789012", "keep me", "last one"],
+        ),
+        (
+            &["abcdef", "ab", "keep me", "last one"],
+            "I<S-Right><S-Right><S-Right><CR>x<Esc>j0l.",
+            &["", "xdef", "a", "x", "keep me", "last one"],
+        ),
+        (
+            &["abc def", "a", "def longerword", "keep me", "last one"],
+            "A<C-S-Left>Z<Esc>j0.j04l.",
+            &["abc Z", "Z", "def Zgerword", "keep me", "last one"],
+        ),
+    ]);
+}

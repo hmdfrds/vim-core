@@ -227,8 +227,8 @@ pub(in crate::execution::engine) struct TypeaheadEntry {
     pub flags: TypeaheadFlags,
     /// The tags of the mappings the key came from.
     pub tags: Tags,
-    /// An Insert record stroke that is not a key, made instead of `key`.
-    pub stroke: Option<Box<crate::state::InsertStroke>>,
+    /// What is replayed instead of `key`.
+    pub stroke: Option<Box<super::insert_redo::ReplayStroke>>,
 }
 
 impl TypeaheadEntry {
@@ -275,7 +275,7 @@ impl TypeaheadEntry {
         };
         let stroke = match stroke {
             crate::state::InsertStroke::Key(_) => None,
-            other => Some(Box::new(other)),
+            other => Some(Box::new(super::insert_redo::ReplayStroke::Record(other))),
         };
         Self {
             key,

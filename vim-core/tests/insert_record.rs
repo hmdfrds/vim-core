@@ -5,7 +5,7 @@
 use vim_core::execution::{parse_keys_from_string, ExternalEdit, ExternalEditKind, HostSession};
 use vim_core::keymap::{Key, KeyEvent, Modifiers};
 use vim_core::primitives::{Mode, Offset, Range};
-use vim_core::state::{InsertStroke, SelectionEnd};
+use vim_core::state::{InsertStroke, SelectionExtent};
 
 fn session(text: &str) -> HostSession {
     let mut s = HostSession::new(text);
@@ -187,6 +187,7 @@ fn host_keys_record_keys_and_edits() {
             InsertStroke::Edit {
                 back: 0,
                 forward: 0,
+                joined: 0,
                 text: "()".into(),
                 cursor: 1
             },
@@ -216,7 +217,12 @@ fn a_key_over_a_selection_repeats() {
     assert_eq!(
         s.engine().state().last_insert_strokes(),
         &[InsertStroke::Selected {
-            other_end: SelectionEnd::After(2),
+            extent: SelectionExtent {
+                lines: 0,
+                columns: 2,
+                to_line_end: false,
+                caret_first: true,
+            },
             key: KeyEvent::char('x'),
             beyond: false,
         }]

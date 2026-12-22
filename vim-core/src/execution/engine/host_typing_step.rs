@@ -3,6 +3,7 @@
 //! abbreviation or a `'textwidth'` break (Vim map.c `check_abbr()` puts the
 //! typed character back with `ins_typebuf()`).
 
+use super::insert_redo::{ReplayStroke, SelectedKey};
 use super::typeahead::{TypeaheadEntry, TypeaheadFlags};
 use super::{Response, VimEngine};
 use crate::document::Document;
@@ -12,7 +13,7 @@ use crate::execution::{ExternalEdit, ExternalEditKind, HostTypeOutcome, HostType
 use crate::grammar::{Command, GrammarResult, InsertKind, Parser};
 use crate::keymap::{Handler, Key, KeyClaim, KeyEvent, MappingMode, Modifiers};
 use crate::primitives::{Mode, Offset, Range};
-use crate::state::{InsertState, InsertStroke};
+use crate::state::{InsertState, InsertStroke, SelectionEnd};
 
 /// A host-typing request waiting for the host's answer.
 #[derive(Debug, Clone)]
@@ -22,8 +23,8 @@ pub(super) struct PendingHostType {
     key: KeyEvent,
     flags: TypeaheadFlags,
     tags: crate::primitives::Tags,
-    /// A selected key whose live edit reached beyond the selection.
-    beyond: bool,
+    /// What a key over a selection records.
+    selected: Option<SelectedKey>,
 }
 
 /// The keys a host that types answers for itself: printable characters,
@@ -124,7 +125,7 @@ impl VimEngine {
             key,
             flags,
             tags: self.run_tags.key.clone(),
-            beyond: false,
+            selected: None,
         });
         let mut response = Response::consumed_empty();
         response.host_type = Some(request);
@@ -157,31 +158,60 @@ impl VimEngine {
         Some(response)
     }
 
+    /// A shadow replay reaching a key over a selection the host would type:
+    /// as [`leave_fork_for_host`](Self::leave_fork_for_host).
+    pub(super) fn leave_fork_for_selected(
+        &mut self,
+        stroke: &ReplayStroke,
+        key: KeyEvent,
+        flags: TypeaheadFlags,
+    ) -> Option<Response> {
+        let selected = matches!(
+            stroke,
+            ReplayStroke::MacroSelected(_) | ReplayStroke::Record(InsertStroke::Selected { .. })
+        );
+        if !selected
+            || flags.contains(TypeaheadFlags::ENGINE_TYPES)
+            || !self.host_would_type(key)
+            || !self.typed_edit_reaches_session()
+        {
+            return None;
+        }
+        self.typeahead.buffer.inject_front([TypeaheadEntry {
+            key,
+            flags,
+            tags: self.run_tags.key.clone(),
+            stroke: Some(Box::new(stroke.clone())),
+        }]);
+        let mut response = Response::consumed_empty();
+        response.host_type = Some(HostTypeRequest::Key(canonical(key)));
+        Some(response)
+    }
+
     /// A key typed over a selection in a replay: the host selects and types
     /// it, when the key's live route is the host's.
     pub(super) fn host_types_selected(
         &mut self,
-        other_end: crate::state::SelectionEnd,
-        key: KeyEvent,
-        beyond: bool,
+        other_end: SelectionEnd,
+        typed: SelectedKey,
         flags: TypeaheadFlags,
     ) -> Option<Response> {
         if flags.contains(TypeaheadFlags::ENGINE_TYPES)
-            || !self.host_types_in_replay(key)
+            || !self.host_types_in_replay(typed.key)
             || !self.typed_edit_reaches_session()
         {
             return None;
         }
         let request = HostTypeRequest::Selected {
             other_end,
-            key: canonical(key),
+            key: canonical(typed.key),
         };
         self.pending_host_type = Some(PendingHostType {
             request: request.clone(),
-            key,
+            key: typed.key,
             flags,
             tags: crate::primitives::Tags::new(),
-            beyond,
+            selected: Some(typed),
         });
         let mut response = Response::consumed_empty();
         response.host_type = Some(request);
@@ -220,14 +250,8 @@ impl VimEngine {
                     return self.apply_external_edit(edit);
                 }
                 let key = pending.request.key();
-                if let HostTypeRequest::Selected { other_end, key } = pending.request {
-                    if record {
-                        self.typeahead.stroke_note = Some(InsertStroke::Selected {
-                            other_end,
-                            key,
-                            beyond: pending.beyond,
-                        });
-                    }
+                if record {
+                    self.typeahead.stroke_note = pending.selected.map(SelectedKey::stroke);
                 }
                 self.apply_typed_edit(&edit, Some(key), true, record, None)
             }
@@ -235,22 +259,12 @@ impl VimEngine {
                 let flags = (pending.flags.put_back() - TypeaheadFlags::REMAPPABLE)
                     | TypeaheadFlags::NOREMAP
                     | TypeaheadFlags::ENGINE_TYPES;
-                let entry = match pending.request {
-                    HostTypeRequest::Selected { other_end, key } => TypeaheadEntry::stroke(
-                        InsertStroke::Selected {
-                            other_end,
-                            key,
-                            beyond: pending.beyond,
-                        },
-                        flags
-                            & (TypeaheadFlags::REDO
-                                | TypeaheadFlags::ENGINE_TYPES
-                                | TypeaheadFlags::BY_USER),
-                    ),
-                    HostTypeRequest::Key(_) => {
-                        TypeaheadEntry::tagged(pending.key, flags, pending.tags)
-                    }
-                };
+                let mut entry = TypeaheadEntry::tagged(pending.key, flags, pending.tags);
+                if let (HostTypeRequest::Selected { other_end, .. }, Some(typed)) =
+                    (pending.request, pending.selected)
+                {
+                    entry.stroke = Some(Box::new(ReplayStroke::HandedBack(other_end, typed)));
+                }
                 self.typeahead.buffer.inject_front([entry]);
                 Response::consumed_empty()
             }
@@ -351,6 +365,7 @@ impl VimEngine {
         self.typeahead.stroke_note = Some(InsertStroke::Edit {
             back,
             forward: 0,
+            joined: 0,
             cursor: char_count(&replacement),
             text: replacement,
         });

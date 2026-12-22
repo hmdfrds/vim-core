@@ -49,6 +49,7 @@ mod source;
 #[cfg(test)]
 mod source_seam_tests;
 mod substitute_confirm;
+mod text_move;
 mod typed_edit;
 mod undo;
 
@@ -257,6 +258,9 @@ pub struct VimEngine {
     /// away from `macro_anchor`: the next recorded key is preceded by the
     /// jump between them.
     macro_jump_due: bool,
+    /// Where `<S-Home>` or `<S-End>` left the caret, and at which edge of
+    /// its line.
+    shift_edge: Option<(usize, text_move::LineEdge)>,
 
     /// Copies of the whole document text made so far.
     whole_text_copies: u64,
@@ -685,7 +689,6 @@ impl VimEngine {
         self.typeahead.skip_stroke = false;
         self.typeahead.key_drained = drained_flags.is_some();
         let drained_stroke = self.typeahead.last_drained_stroke.take();
-        let drained_jump = std::mem::take(&mut self.typeahead.last_drained_jump);
 
         // A key for a mapping prefix the host typed: take the typed text back
         // before the key runs, or keep it.
@@ -720,27 +723,10 @@ impl VimEngine {
 
         let mode = self.state.mode();
 
-        // A stroke of an Insert record that is not a key.
+        // A replayed edit or selection.
         if let Some(stroke) = drained_stroke {
             let flags = self.typeahead.key_flags;
-            let text = ctx.doc().text();
-            let caret = insert_redo::jump_chars(text, ctx.cursor_offset().get(), drained_jump);
-            // A macro's text block is made in any mode; a stroke of the
-            // Insert record only in Insert or Replace.
-            let only_moves = matches!(
-                &*stroke,
-                crate::state::InsertStroke::Edit { back: 0, forward: 0, text, .. }
-                    if text.is_empty() && drained_jump != 0
-            );
-            let response = if only_moves && (mode.is_insert() || mode.is_replace()) {
-                self.replay_caret_jump(caret, &ctx)
-            } else if mode.is_insert() || mode.is_replace() {
-                self.replay_stroke(*stroke, flags, text, caret)
-            } else if flags.contains(TypeaheadFlags::STUFFED) {
-                Response::consumed_empty()
-            } else {
-                self.replay_macro_edit(*stroke, text, caret)
-            };
+            let response = self.replay_drained(*stroke, key, flags, &ctx);
             if !self.fork_active {
                 self.update_shadow_from_effects(&response.effects);
                 self.follow_macro_anchor(&response.effects, None);

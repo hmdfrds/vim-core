@@ -1046,8 +1046,9 @@ fn select_to_and_type(s: &mut VimSession<Editor>, to: usize, key: KeyEvent) {
 
 /// `<Tab>` and `<S-Tab>` over a selection indent or dedent the lines it
 /// covers, an edit beyond the selection: `.` and a macro type the key
-/// through the host over a selection as far from their cursor, so the
-/// lines the replay's selection covers change.
+/// through the host over a selection of as many lines, `.` from the cursor
+/// forward and the macro in the live direction, so the lines the replay's
+/// selection covers change.
 #[test]
 fn tab_over_a_selection_indents_its_lines_again() {
     let tab = KeyEvent::new(Key::Tab, Modifiers::NONE);
@@ -1074,7 +1075,7 @@ fn tab_over_a_selection_indents_its_lines_again() {
             let below = s.host().cursor + 3;
             select_to_and_type(&mut s, below, key);
             assert_eq!(text(&s), live, "{name} live");
-            feed(&mut s, if replay == "." { "<Esc>jj$" } else { "<Esc>jq" });
+            feed(&mut s, if replay == "." { "<Esc>j$" } else { "<Esc>jq" });
             feed(&mut s, replay);
             assert_eq!(text(&s), replayed, "{name} {replay}");
             assert_eq!(requested(&s), [format!("sel:{name}")], "{name} {replay}");
@@ -1121,7 +1122,7 @@ fn an_engine_typed_tab_over_a_selection_shifts_its_lines() {
             feed(&mut s, if replay == "." { "A" } else { "qqA" });
             let below = s.host().cursor + 3;
             select_to_and_type(&mut s, below, key);
-            feed(&mut s, if replay == "." { "<Esc>jj$" } else { "<Esc>jq" });
+            feed(&mut s, if replay == "." { "<Esc>j$" } else { "<Esc>jq" });
             s.host_mut().answer = Answer::Unsupported;
             feed(&mut s, replay);
             assert_eq!(text(&s), replayed, "{name} {replay}");
@@ -1138,7 +1139,7 @@ fn an_engine_typed_tab_over_a_selection_shifts_its_lines() {
         let selection = Range::new(Offset::new(1), Offset::new(2));
         let _ = engine.reconcile_edit_over_selection(edit, KeyEvent::char('x'), selection);
     }
-    feed(&mut s, "<Esc>jjq");
+    feed(&mut s, "<Esc>jj0q");
     s.host_mut().answer = Answer::Unsupported;
     feed(&mut s, "@q");
     assert_eq!(text(&s), "axb\nXd\nef\ngh\n");
