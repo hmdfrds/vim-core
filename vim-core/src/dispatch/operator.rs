@@ -456,7 +456,22 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
                 }
             }
         }
-        Some(force) => force, // V-force or Ctrl-V force: simple override
+        Some(MotionType::LineWise) if !motion_inclusivity(motion).is_linewise() => {
+            // Whole lines, from the cursor's to the motion's.
+            let (at, to) = (cursor.get(), range_result.motion_target.min(text.len()));
+            let start = range_result.range.start().get().min(at).min(to);
+            let (start, end) = crate::commands::operators::range_helpers::extend_to_full_lines(
+                text,
+                start,
+                at.max(to),
+            );
+            // An empty last line has no text to extend over.
+            if at.min(to) < text.len() {
+                range_result.range = crate::primitives::Range::from_raw(start, end);
+            }
+            MotionType::LineWise
+        }
+        Some(force) => force,
         None => range_result.motion_type, // No force: use motion's natural type
     };
 

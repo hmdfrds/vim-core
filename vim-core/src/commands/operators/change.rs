@@ -52,6 +52,13 @@ fn begin_change_undo(
                 .begin_undo_force_entry();
         }
     }
+    // `cV` leaves the cursor at the start of its motion.
+    if ctx.is_linewise() && ctx.origin == super::types::OperatorOrigin::Motion && ctx.force_applied
+    {
+        return Effects::new()
+            .set_cursor(ctx.cursor.min(ctx.motion_target))
+            .begin_undo_force_entry();
+    }
     Effects::new().begin_undo()
 }
 
