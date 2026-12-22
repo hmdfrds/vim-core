@@ -591,3 +591,9 @@ neovim_test!(operators, shift_w_on_the_last_word, "one two\n\tthree", "w<w");
 neovim_test!(operators, shift_2w_to_the_next_line, "\tone\n\ttwo\n\tthree", "w<2w");
 neovim_test!(operators, c2w_on_a_blank_at_the_last_word, "a one\n\ttwo", "lc2wX<Esc>");
 neovim_test!(operators, cw_on_trailing_blanks, "ab  \n\tc", "llcwX<Esc>");
+
+// ops.c do_join(): the cursor stays on its line.
+neovim_test!(operators, join_two_empty_lines, "a\n\n\nb", "jJ");
+neovim_test!(operators, join_empty_into_the_last_line, "x\n\n", "jJ");
+neovim_test!(operators, gJ_empty_into_the_last_line, "x\n\n", "jgJ");
+neovim_test!(operators, visual_join_empty_into_the_last_line, "x\n\n", "jVjJ");

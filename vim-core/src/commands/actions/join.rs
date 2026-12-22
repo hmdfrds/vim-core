@@ -112,11 +112,10 @@ fn join_lines_impl(text: &str, cursor: Offset, count: u32, style: JoinStyle) -> 
     // delete the trailing newline and set marks.
     if first_newline + 1 == text.len() {
         let range = Range::from_raw(first_newline, text.len());
-        // Neovim's J on trailing newline sets cursor to the join point
-        // (end of the first line, which is first_newline - 1 for non-empty
-        // lines, or 0 for empty lines).
-        let cursor_result = if first_newline == 0 {
-            Offset::new(0)
+        // The cursor goes to the last character of the line, if it has one.
+        let line_start = crate::commands::helpers::line_start_for_offset(text, cursor_pos);
+        let cursor_result = if first_newline == line_start {
+            Offset::new(line_start)
         } else {
             Offset::new(first_newline - 1)
         };
@@ -148,6 +147,8 @@ fn join_lines_impl(text: &str, cursor: Offset, count: u32, style: JoinStyle) -> 
     let mut parts: Vec<String> = Vec::new();
     let mut total_consumed = first_newline;
     let mut cursor_in_result = first_newline;
+
+    let line_start = crate::commands::helpers::line_start_for_offset(text, cursor_pos);
 
     for i in 0..num_joins {
         if remaining.is_empty() || !remaining.starts_with('\n') {
@@ -200,7 +201,7 @@ fn join_lines_impl(text: &str, cursor: Offset, count: u32, style: JoinStyle) -> 
 
         // If this join adds nothing (empty line, no separator), cursor should
         // be at the last char before the join, not at the join point itself.
-        if part.is_empty() && cursor_in_result > 0 {
+        if part.is_empty() && cursor_in_result > line_start {
             cursor_in_result -= 1;
         }
 
@@ -226,7 +227,6 @@ fn join_lines_impl(text: &str, cursor: Offset, count: u32, style: JoinStyle) -> 
     // cursor_in_result is a byte offset into the joined result where
     // everything collapses onto the first line. The column is simply
     // the distance from the start of that line.
-    let line_start = crate::commands::helpers::line_start_for_offset(text, cursor_pos);
     let sticky_col = cursor_in_result - line_start;
 
     let mut effects = Effects::new()
