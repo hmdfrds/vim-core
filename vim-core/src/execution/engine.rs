@@ -1207,6 +1207,24 @@ impl VimEngine {
                     Effect::BeginUndoGroup { .. } | Effect::EndUndoGroup { .. }
                 )
             });
+            // An undo committed the replay's changes so far: the host's
+            // group around the replay closes before it and opens again.
+            if let Some(node) = self.state.undo_tree_mut().take_split_node() {
+                let at = response
+                    .effects
+                    .iter()
+                    .position(|e| matches!(e, Effect::Undo { .. } | Effect::Redo { .. }))
+                    .unwrap_or(0);
+                response.effects.insert(
+                    at,
+                    Effect::EndUndoGroup {
+                        node_id: Some(node),
+                    },
+                );
+                response.effects.push(Effect::BeginUndoGroup {
+                    cursor_strategy: crate::primitives::UndoCursorStrategy::FirstEdit,
+                });
+            }
         }
 
         if !self.fork_active {
@@ -1392,8 +1410,11 @@ impl VimEngine {
         // Skip shadow during macro replay when drain_pending_keys is managing
         // the undo merge. Shadow would consume all remaining macro keys and
         // call end_merge(), corrupting the UndoStore group that
-        // drain_pending_keys opened. Let the host drain handle it.
-        if self.state.undo_tree().is_merging() {
+        // drain_pending_keys opened. Let the host drain handle it. A held
+        // merge (`:normal`) ends with neither.
+        if self.state.undo_tree().is_merging()
+            && !(self.state.undo_tree().is_merge_held() && self.typeahead.macro_stack.is_empty())
+        {
             return;
         }
         // Skip shadow when the current key already produced text mutations
@@ -1462,11 +1483,16 @@ impl VimEngine {
             allow(unused_variables, reason = "read by the trace")
         )]
         let shadow_text_changed = !result.text_effects.is_empty();
-        response.effects.extend(host_undo_groups(
-            &markers,
-            result.text_effects,
-            fallback_node,
-        ));
+        if self.state.undo_tree().is_merging() {
+            // The host has one group open around the `:normal`.
+            response.effects.extend(result.text_effects);
+        } else {
+            response.effects.extend(host_undo_groups(
+                &markers,
+                result.text_effects,
+                fallback_node,
+            ));
+        }
         if let Some(cursor) = result.final_cursor {
             response
                 .effects

@@ -1171,8 +1171,12 @@ impl<H: VimHost> VimSession<H> {
             self.host.on_before_drain();
         }
 
-        let merging = self.engine.undo_tree().is_merging();
-        if merging {
+        // One group around a macro replay, whose keys' own groups the engine
+        // leaves out, unless a `:normal` or a macro has it open already.
+        let wrap = self.engine.undo_tree().is_merging()
+            && !self.engine.undo_tree_mut().set_host_group_open(true);
+        if wrap {
+            let _ = self.engine.undo_tree_mut().take_merged_node();
             self.host.apply_effects(&[Effect::BeginUndoGroup {
                 cursor_strategy: crate::primitives::UndoCursorStrategy::FirstEdit,
             }]);
@@ -1221,20 +1225,23 @@ impl<H: VimHost> VimSession<H> {
             }
         }
 
-        if merging {
-            // Pass the current undo tree node so the host's UndoStore can
-            // associate the drain's text mutations with a real undo group.
-            // `None` would discard the group, losing undo-ability for macro
-            // replay and mapping expansion.
-            let node_id = if iterations > 0 {
-                Some(self.engine.undo_tree().current())
-            } else {
-                None
-            };
-            self.host.apply_effects(&[Effect::EndUndoGroup { node_id }]);
+        if wrap {
+            self.close_replay_group();
         }
 
         host_requests
+    }
+
+    /// Close the host's group around a replay under the node its merge
+    /// committed, `None` when it changed nothing. A replay that ends in
+    /// Insert leaves the group open for the Insert to close.
+    fn close_replay_group(&mut self) {
+        let _ = self.engine.undo_tree_mut().set_host_group_open(false);
+        if self.engine.undo_tree().has_pending_group() {
+            return;
+        }
+        let node_id = self.engine.undo_tree_mut().take_merged_node();
+        self.host.apply_effects(&[Effect::EndUndoGroup { node_id }]);
     }
 
     /// Filter effects by capability and deliver to host.
@@ -1442,10 +1449,20 @@ impl<H: VimHost> VimSession<H> {
 
     /// The keys of a `:normal` on each line of `start_line..=end_line`.
     fn run_norm_keys(&mut self, start_line: u32, end_line: u32, keys: &str, remap: bool) {
-        // Wrap in undo group for single undo step.
-        self.host.apply_effects(&[Effect::BeginUndoGroup {
-            cursor_strategy: crate::primitives::UndoCursorStrategy::FirstEdit,
-        }]);
+        // One undo step for all its keys on every line: they are not typed,
+        // so Vim's u_sync() does not run between them (getchar.c
+        // `may_sync_undo()`). In a macro they join the macro's step.
+        let wrap = !self.engine.undo_tree_mut().set_host_group_open(true);
+        if wrap {
+            let _ = self.engine.undo_tree_mut().take_merged_node();
+            if !self.engine.undo_tree().is_merging() {
+                self.engine.undo_tree_mut().begin_merge();
+            }
+            self.host.apply_effects(&[Effect::BeginUndoGroup {
+                cursor_strategy: crate::primitives::UndoCursorStrategy::FirstEdit,
+            }]);
+        }
+        let held = self.engine.undo_tree_mut().hold_merge();
 
         let start = start_line as usize;
         let end = end_line as usize;
@@ -1478,10 +1495,11 @@ impl<H: VimHost> VimSession<H> {
             let _ = self.drain_pending();
         }
 
-        // End undo group with real node_id so the host's UndoStore
-        // associates text mutations with a proper undo group.
-        let node_id = Some(self.engine.undo_tree().current());
-        self.host.apply_effects(&[Effect::EndUndoGroup { node_id }]);
+        self.engine.undo_tree_mut().set_merge_held(held);
+        if wrap {
+            self.engine.end_undo_merge();
+            self.close_replay_group();
+        }
     }
 }
 

@@ -920,10 +920,11 @@ pub enum Effect {
     /// `FirstEdit` uses the first text-edit offset, `EntryPosition` uses
     /// the pre-command cursor position (for `o`/`O`, `p`/`P`).
     ///
-    /// Groups can nest: a shadow replay can emit a group inside one that is
-    /// open. A host keeps one undo step for the outermost group: it takes
-    /// its text before at the outermost `BeginUndoGroup` and ignores the
-    /// inner ones.
+    /// Every `BeginUndoGroup` a [`VimSession`](crate::execution::VimSession)
+    /// delivers has its `EndUndoGroup`, in the same call or, for an Insert,
+    /// when it ends or `<C-o>` interrupts it. Groups can nest. A host keeps
+    /// one undo step for the outermost group: it takes its text before at
+    /// the outermost `BeginUndoGroup` and ignores the inner ones.
     BeginUndoGroup {
         /// Strategy for cursor placement after undoing this group.
         cursor_strategy: UndoCursorStrategy,
@@ -932,7 +933,8 @@ pub enum Effect {
     ///
     /// Closes the group started by the matching `BeginUndoGroup`. A host
     /// counts the open groups and commits its undo step at the outermost
-    /// `EndUndoGroup`; an inner one closes an inner group only.
+    /// `EndUndoGroup`; an inner one closes an inner group only and carries
+    /// no node.
     EndUndoGroup {
         /// Engine-assigned NodeId for this undo group.
         /// `Some(id)` = node created, host stores ops under this id.

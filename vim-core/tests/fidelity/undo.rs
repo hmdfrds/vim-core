@@ -149,6 +149,8 @@ neovim_test!(undo, redo_count_exceeds, "abcd", "xxuu99<C-r>");
 // Undo Edge Cases
 // ─────────────────────────────────────────────────────────────────────────────
 
+// The keys of :normal are not typed: one step
+neovim_test!(undo, undo_normal_is_one_step, "abc def", ":norm xguu<CR>u");
 // Undo after dot repeat
 neovim_test!(undo, undo_after_dot, "aaa bbb ccc", "ciwXX<Esc>w.u");
 // Undo restores correct cursor position

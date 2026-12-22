@@ -1501,11 +1501,7 @@ impl VimEngine {
         self.typeahead.macro_effect_counter = 0;
         // Macro replay finished — commit the merged undo group so the
         // entire N@a produces a single undo entry (Vim behavior).
-        let cursor = self.state.undo_cursor_hint();
-        let timestamp = self.state.undo_timestamp_hint();
-        self.state
-            .undo_tree_mut()
-            .end_merge(cursor, timestamp, None);
+        self.end_undo_merge();
         trace_event!(self, TraceEvent::UndoMergeEnd);
         // Priority 3: keys typed behind a file request, run as typed.
         if !self.fork_active {
@@ -1550,7 +1546,11 @@ impl VimEngine {
     /// Space: O(1)
     pub fn abort_replay(&mut self) {
         self.drop_pending_keys();
-        // Commit merged undo group if macro replay was active.
+        self.end_undo_merge();
+    }
+
+    /// Commit the undo group a replay merged its changes into, if one runs.
+    pub(crate) fn end_undo_merge(&mut self) {
         let cursor = self.state.undo_cursor_hint();
         let timestamp = self.state.undo_timestamp_hint();
         self.state
