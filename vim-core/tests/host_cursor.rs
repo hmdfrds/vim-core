@@ -75,6 +75,21 @@ fn a_vertical_key_keeps_curswant() {
     assert_eq!(s.cursor_offset(), 14);
 }
 
+/// `<Right>` at a line end only beeps in Insert (edit.c `ins_right()`), so a
+/// host that reports it with the caret unmoved keeps curswant.
+#[test]
+fn an_arrow_that_moved_nothing_keeps_curswant() {
+    let mut s = session("abcdef\nab\nabcdef\n");
+    keys(&mut s, "4li");
+    let _ = s.apply_host_cursor_host(9, key(Key::Down));
+    let _ = s.apply_host_cursor_host(9, key(Key::Right));
+    s.process_key_host(KeyEvent::new(Key::Down, Modifiers::NONE));
+    assert_eq!(s.cursor_offset(), 14);
+    let _ = s.apply_host_cursor_host(9, key(Key::Home));
+    s.process_key_host(KeyEvent::new(Key::Down, Modifiers::NONE));
+    assert_eq!(s.cursor_offset(), 12);
+}
+
 #[test]
 fn a_click_sets_curswant() {
     let mut s = session("abcdef\nab\nabcdef\n");

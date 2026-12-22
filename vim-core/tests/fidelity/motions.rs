@@ -173,6 +173,11 @@ neovim_test!(motions, gk_with_count, "l1\nl2\nl3\nl4", cursor(3, 0), "2gk");
 // w - next word start
 neovim_test!(motions, w_basic, "hello world", "w");
 neovim_test!(motions, w_punctuation, "foo.bar baz", "w");
+// edit.c beginline() sets w_set_curswant whether or not the cursor moves;
+// oneright() only when it does; nv_bck_word() before it looks.
+neovim_test!(motions, curswant_zero_in_place, "abcdef\n\nabcdef", "$j0j");
+neovim_test!(motions, curswant_failed_l_in_place, "abcdef\n\nabcdef", "$jlj");
+neovim_test!(motions, curswant_failed_b, "x\nabcdef", "$bj");
 neovim_test!(motions, w_with_count, "one two three", "2w");
 neovim_test!(motions, w_at_end, "hello", cursor(0, 4), "w");
 neovim_test!(motions, w_across_lines, "word\nnext", cursor(0, 2), "w");

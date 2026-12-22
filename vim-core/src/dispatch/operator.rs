@@ -379,7 +379,12 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
         input.viewport,
         input.sticky_column,
     ) else {
-        return CommandResult::effects_only(crate::effects::Effects::new());
+        let ctx = MotionContext::new(text, cursor, count, options);
+        return CommandResult::effects_only(
+            crate::dispatch::curswant_after_failure(motion, &ctx)
+                .into_iter()
+                .collect(),
+        );
     };
 
     // Vim cancels the format operators on a motion that fails, where the
@@ -638,6 +643,16 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
             .set_mark(crate::primitives::MarkName::VISUAL_END, mark_end, None);
         mark_effects.extend(result.effects);
         result.effects = mark_effects;
+    }
+
+    // An operator over nothing resets curswant too (ops.c
+    // `do_pending_operator()`).
+    if final_range.is_empty() && !motion.is_vertical() {
+        result.effects.push(crate::dispatch::reset_curswant(
+            text,
+            cursor,
+            options.tabstop(),
+        ));
     }
 
     result

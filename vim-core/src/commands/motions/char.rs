@@ -244,6 +244,10 @@ pub fn caret(ctx: &MotionContext<'_>) -> MotionResult {
 pub fn g_underscore(ctx: &MotionContext<'_>) -> MotionResult {
     let current_line = line_of(ctx.text, ctx.cursor.get());
     let total = line_count(ctx.text);
+    // edit.c cursor_down() fails on the last line.
+    if ctx.count_usize() > 1 && current_line + 1 >= total {
+        return MotionResult::Error;
+    }
     let line = (current_line + ctx.count_usize() - 1).min(total.saturating_sub(1));
     let content = match line_content(ctx.text, line) {
         Some(c) => c,

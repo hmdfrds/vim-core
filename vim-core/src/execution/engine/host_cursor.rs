@@ -61,7 +61,8 @@ impl VimEngine {
     ///   `stop_arrow()`).
     ///
     /// curswant follows the cause: the column of `pos`, kept by vertical
-    /// keys, the line end after `<End>`. No jumplist entry is made and
+    /// keys and by `<Left>` or `<Right>` that moved nothing in Insert, the
+    /// line end after `<End>`. No jumplist entry is made and
     /// pending keys stay. The returned effects move the caret only when the
     /// engine keeps it elsewhere.
     ///
@@ -86,6 +87,7 @@ impl VimEngine {
         self.resolve_host_prefix_by_caret(pos.get(), cause == HostCursorCause::Other);
         self.state.clear_transient();
         let mut recorded = Response::consumed_empty();
+        let mut keeps_curswant = false;
         if self.state.mode().is_insert() || self.state.mode().is_replace() {
             if let HostCursorCause::Key(key) = cause {
                 let from = self
@@ -93,6 +95,8 @@ impl VimEngine {
                     .insert_state()
                     .and_then(super::typed_edit::session_caret)
                     .map_or_else(|| pos.get(), |at| char_floor(text, at));
+                // `ins_right()` and its neighbours only beep there.
+                keeps_curswant = from == pos.get() && matches!(key.key(), Key::Left | Key::Right);
                 self.record_host_caret_key(key, text, from, pos.get(), &mut recorded);
             } else {
                 self.macro_jump_due = false;
@@ -136,6 +140,7 @@ impl VimEngine {
         };
         let column =
             match cause.curswant() {
+                _ if keeps_curswant => self.state.sticky_column(),
                 Curswant::Keep => self.state.sticky_column(),
                 Curswant::LineEnd => Some(VirtualColumn::END_OF_LINE),
                 Curswant::Column => Some(VirtualColumn::new(

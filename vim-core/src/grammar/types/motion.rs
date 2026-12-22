@@ -399,6 +399,73 @@ impl Motion {
         )
     }
 
+    /// Whether the motion resets curswant to the cursor's column even when
+    /// it succeeds without moving: Vim sets `w_set_curswant` whatever the
+    /// distance (edit.c `beginline()`; normal.c `nv_g_home_m_cmd()`,
+    /// `nv_g_underscore_cmd()`, `nv_csearch()`, `nv_cursormark()`, "gM";
+    /// memline.c `goto_byte()`; and those of
+    /// [`resets_curswant_on_failure`](Self::resets_curswant_on_failure)).
+    ///
+    /// Not here: `h`, `l`, `+` and `-`, which stay in place only when they
+    /// fail; `%` and the bracket motions, which always move when they
+    /// succeed; `$` and `|`, which set a column of their own.
+    #[must_use]
+    pub(crate) const fn resets_curswant_in_place(&self) -> bool {
+        matches!(
+            self,
+            Self::LineStart
+                | Self::FirstNonBlank
+                | Self::LastNonBlank
+                | Self::FirstNonBlankLine
+                | Self::ScreenLineStart
+                | Self::ScreenFirstNonBlank
+                | Self::MiddleOfScreenLine
+                | Self::MiddleOfTextLine
+                | Self::GotoByte
+                | Self::RepeatFind
+                | Self::RepeatFindReverse
+                | Self::SubwordForward
+                | Self::SubwordBackward
+                | Self::SubwordEnd
+                | Self::SubwordEndBackward
+        ) || self.resets_curswant_on_failure()
+    }
+
+    /// Whether the motion resets curswant before it looks for its target, so
+    /// also when it fails (normal.c `nv_wordcmd()`, `nv_bck_word()`, "ge",
+    /// `nv_brace()`, `nv_findpar()`, "[[" in `nv_brackets()`,
+    /// `normal_search()`; `nv_cursormark()` sets it after either).
+    #[must_use]
+    pub(crate) const fn resets_curswant_on_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::WordForward
+                | Self::WordBackward
+                | Self::WordEnd
+                | Self::WordEndBackward
+                | Self::WORDForward
+                | Self::WORDBackward
+                | Self::WORDEnd
+                | Self::WORDEndBackward
+                | Self::SentenceForward
+                | Self::SentenceBackward
+                | Self::ParagraphForward
+                | Self::ParagraphBackward
+                | Self::SectionForwardStart
+                | Self::SectionBackwardStart
+                | Self::SectionForwardEnd
+                | Self::SectionBackwardEnd
+                | Self::SearchNext
+                | Self::SearchPrev
+                | Self::WordSearchForward
+                | Self::WordSearchBackward
+                | Self::PartialWordSearchForward
+                | Self::PartialWordSearchBackward
+                | Self::NextMark
+                | Self::PreviousMark
+        )
+    }
+
     /// Check if this motion is a "jump" motion.
     ///
     /// Jump motions should push to the jump list before executing.
@@ -588,7 +655,6 @@ impl Motion {
             Self::LineStart
                 | Self::LineEnd
                 | Self::FirstNonBlank
-                | Self::FirstNonBlankLine
                 | Self::GotoFirstLine
                 | Self::GotoLine
                 | Self::GoToColumn
@@ -632,8 +698,9 @@ mod tests {
     }
 
     #[test]
-    fn first_non_blank_line_is_infallible() {
-        assert!(Motion::FirstNonBlankLine.is_infallible());
+    fn first_non_blank_line_can_fail() {
+        // `2_` on the last line.
+        assert!(!Motion::FirstNonBlankLine.is_infallible());
     }
 
     #[test]

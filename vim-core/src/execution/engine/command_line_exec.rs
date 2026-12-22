@@ -220,6 +220,12 @@ impl VimEngine {
         self.store_search_pattern(&pattern, direction, offset);
         let mut prefix_effects = ex_effects::set_search_pattern(&pattern, direction);
         let cursor_offset = ctx.cursor_offset_raw();
+        // normal_search() resets curswant before it searches.
+        let reset = crate::dispatch::reset_curswant(
+            ctx.doc().text(),
+            crate::primitives::Offset::new(cursor_offset),
+            self.options.tabstop(),
+        );
 
         // Restore the mode the user was in before entering the command line, so
         // that execute_search_command (and the dispatch chain it triggers) sees
@@ -234,6 +240,7 @@ impl VimEngine {
         if !command_succeeded(&command_response, session.intent.is_some()) {
             self.state.set_mode(Mode::Normal);
             prefix_effects.extend(ex_effects::search_not_found(&pattern));
+            prefix_effects.push(reset);
             crate::execution::effect_processor::sync_effects(
                 &mut self.state,
                 &mut self.parser,
@@ -340,6 +347,11 @@ impl VimEngine {
                 let mut fail_effects =
                     ex_effects::set_search_pattern(&pattern, remembered_direction);
                 fail_effects.extend(ex_effects::search_not_found(&pattern));
+                fail_effects.push(crate::dispatch::reset_curswant(
+                    doc.text(),
+                    crate::primitives::Offset::new(cursor_offset),
+                    self.options.tabstop(),
+                ));
                 crate::execution::effect_processor::sync_effects(
                     &mut self.state,
                     &mut self.parser,

@@ -270,7 +270,7 @@ fn execute_raw<D: Document>(command: Command, ctx: &ExecutionContext<'_, D>) -> 
             }
 
             let Some(mark_val) = ctx.state.marks().get(mark) else {
-                return ex_effects::show_error(VimError::MarkNotSet(mark.char()));
+                return mark_not_set(mark, text, cursor, ctx.options);
             };
             let mark_offset = mark_val.offset().get();
             // In Neovim, operator+mark (y'a, d`b) pushes to jumplist when the
@@ -631,7 +631,7 @@ fn execute_raw<D: Document>(command: Command, ctx: &ExecutionContext<'_, D>) -> 
 
             let target_mark = ctx.state.marks().get(mark);
             if target_mark.is_none() && mark_type != MarkType::Set {
-                return ex_effects::show_error(VimError::MarkNotSet(mark.char()));
+                return mark_not_set(mark, text, cursor, ctx.options);
             }
 
             // In visual mode, mark jumps act as motions — they move the head
@@ -2132,6 +2132,23 @@ fn prepend_visual_exit_marks<D: Document>(
     );
     combined.extend(inner);
     combined
+}
+
+/// E20 for a jump or an operator to an unset mark. normal.c
+/// `nv_cursormark()` resets curswant after the error too.
+fn mark_not_set(
+    mark: MarkName,
+    text: &str,
+    cursor: usize,
+    options: &crate::primitives::VimOptions,
+) -> Effects {
+    let mut effects = ex_effects::show_error(VimError::MarkNotSet(mark.char()));
+    effects.push(crate::dispatch::reset_curswant(
+        text,
+        Offset::new(cursor),
+        options.tabstop(),
+    ));
+    effects
 }
 
 // ═══════════════════════════════════════════════════════════════════════
