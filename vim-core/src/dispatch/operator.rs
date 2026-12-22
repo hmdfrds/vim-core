@@ -277,6 +277,20 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
         ..
     } = *input;
 
+    // Where the last of `count` steps of `w` starts.
+    let last_step_from = |count: u32| {
+        NonZeroU32::new(count.saturating_sub(1)).map_or_else(
+            || cursor.get(),
+            |before| {
+                let ctx = MotionContext::new(text, cursor, before.get(), options);
+                match dispatch_motion(motion, &ctx) {
+                    MotionResult::Position(at) => at.get(),
+                    _ => cursor.get(),
+                }
+            },
+        )
+    };
+
     let Some(mut range_result) = compute_motion_range_with_sticky(
         text,
         cursor.get(),
@@ -360,19 +374,32 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
         && matches!(motion, Motion::WordForward | Motion::WORDForward)
     {
         let old_range = range_result.range;
-        let from = NonZeroU32::new(count.saturating_sub(1)).map_or_else(
-            || cursor.get(),
-            |before| {
-                let ctx = MotionContext::new(text, cursor, before.get(), options);
-                match dispatch_motion(motion, &ctx) {
-                    MotionResult::Position(at) => at.get(),
-                    _ => cursor.get(),
-                }
-            },
-        );
+        let from = last_step_from(count);
         range_result.range = adjust_last_word_step(text, range_result.range, from);
         if range_result.range != old_range && range_result.was_promoted {
             range_result.motion_type = MotionType::CharWise;
+        }
+    }
+
+    // An operator on whole lines, and `cw` on a blank, a plain `w` (normal.c
+    // `nv_wordcmd()`), keep to the line their last `w` step starts on, which
+    // `fwd_word()` with `eol` does not leave.
+    let keeps_line = match operator {
+        Operator::Indent | Operator::Outdent | Operator::Reindent | Operator::Filter => true,
+        Operator::Change => text[cursor.get()..].starts_with([' ', '\t']),
+        _ => false,
+    };
+    if keeps_line && matches!(motion, Motion::WordForward | Motion::WORDForward) {
+        let from = last_step_from(count);
+        let line_end = from + text[from..].find('\n').unwrap_or(text.len() - from);
+        // The line break stands for an empty line.
+        let is_empty = text[..line_end].ends_with('\n') && line_end < text.len();
+        let stop = line_end + usize::from(is_empty);
+        if range_result.range.end().get() > stop {
+            range_result.range = range_result.range.with_end(Offset::new(stop));
+            if range_result.was_promoted {
+                range_result.motion_type = MotionType::CharWise;
+            }
         }
     }
 

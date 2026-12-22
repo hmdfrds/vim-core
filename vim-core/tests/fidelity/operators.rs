@@ -585,3 +585,9 @@ neovim_test!(operators, yj_blank_to_empty_last_line_paste, "a\n\n\n", cursor(2, 
 neovim_test!(operators, dd2_blank_to_empty_last_line_paste, "a\n\n\n", cursor(2, 0), "2ddP");
 neovim_test!(operators, yG_blank_to_empty_last_line_paste, "a\n\n\n", cursor(2, 0), "yGP");
 neovim_test!(operators, dG_blank_to_empty_last_line_paste, "a\n\n\n", cursor(2, 0), "dGP");
+
+// textobject.c fwd_word() with `eol`: the last step stays on its line.
+neovim_test!(operators, shift_w_on_the_last_word, "one two\n\tthree", "w<w");
+neovim_test!(operators, shift_2w_to_the_next_line, "\tone\n\ttwo\n\tthree", "w<2w");
+neovim_test!(operators, c2w_on_a_blank_at_the_last_word, "a one\n\ttwo", "lc2wX<Esc>");
+neovim_test!(operators, cw_on_trailing_blanks, "ab  \n\tc", "llcwX<Esc>");
