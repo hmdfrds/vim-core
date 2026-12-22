@@ -21,9 +21,9 @@ pub fn enter_command_line() -> Effects {
     Effects::new().set_mode(Mode::CommandLine)
 }
 
-/// Cancel command-line mode (return to Normal).
-pub fn cancel_command_line() -> Effects {
-    Effects::new().set_mode(Mode::Normal)
+/// Cancel command-line mode and return to `mode`.
+pub fn cancel_command_line(mode: Mode) -> Effects {
+    Effects::new().set_mode(mode)
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -53,14 +53,12 @@ pub fn highlight_matches(ranges: Vec<Range>) -> Effects {
 
 /// Search pattern not found error.
 ///
-/// **Side effect**: resets the mode to `Mode::Normal`. This ensures the
-/// editor leaves command-line / search mode when a pattern yields no
-/// matches, matching Vim's behaviour of returning to Normal on search
-/// failure.
-pub fn search_not_found(pattern: &str) -> Effects {
+/// Leaves the command line for `mode`: a search that fails does not end
+/// Visual.
+pub fn search_not_found(pattern: &str, mode: Mode) -> Effects {
     Effects::new()
         .show_error(VimError::PatternNotFound(pattern.into()))
-        .set_mode(Mode::Normal)
+        .set_mode(mode)
 }
 
 /// Search jump marks (push jump list, set `''` and `` ` ``).
@@ -73,10 +71,10 @@ pub fn search_jump_marks(cursor_offset: usize) -> Effects {
 }
 
 /// No previous regular expression error.
-pub fn missing_pattern() -> Effects {
+pub fn missing_pattern(mode: Mode) -> Effects {
     Effects::new()
         .show_error(VimError::NoPreviousPattern)
-        .set_mode(Mode::Normal)
+        .set_mode(mode)
 }
 
 // ═══════════════════════════════════════════════════════════════════════

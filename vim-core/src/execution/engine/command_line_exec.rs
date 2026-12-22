@@ -214,7 +214,7 @@ impl VimEngine {
 
         let Some(pattern) = resolve_search_pattern(pattern_part, self.state.search().pattern())
         else {
-            return missing_pattern_response(&mut self.state);
+            return missing_pattern_response(&mut self.state, session);
         };
 
         self.store_search_pattern(&pattern, direction, offset);
@@ -238,8 +238,10 @@ impl VimEngine {
             self.execute_search_command(session.intent, direction, ctx, session.count);
 
         if !command_succeeded(&command_response, session.intent.is_some()) {
-            self.state.set_mode(Mode::Normal);
-            prefix_effects.extend(ex_effects::search_not_found(&pattern));
+            // A search that fails does not end Visual.
+            let mode = default_mode_after_search(session);
+            self.state.set_mode(mode);
+            prefix_effects.extend(ex_effects::search_not_found(&pattern, mode));
             prefix_effects.push(reset);
             crate::execution::effect_processor::sync_effects(
                 &mut self.state,
@@ -309,7 +311,7 @@ impl VimEngine {
 
             let Some(pattern) = resolve_search_pattern(pattern_part, self.state.search().pattern())
             else {
-                return missing_pattern_response(&mut self.state);
+                return missing_pattern_response(&mut self.state, session);
             };
 
             // Store pattern with this segment's direction.
@@ -343,10 +345,11 @@ impl VimEngine {
             // Check if this segment found a match.
             if !command_succeeded(&seg_response, is_operator && is_last) {
                 // Segment failed — abort the entire chain.
-                self.state.set_mode(Mode::Normal);
+                let mode = default_mode_after_search(session);
+                self.state.set_mode(mode);
                 let mut fail_effects =
                     ex_effects::set_search_pattern(&pattern, remembered_direction);
-                fail_effects.extend(ex_effects::search_not_found(&pattern));
+                fail_effects.extend(ex_effects::search_not_found(&pattern, mode));
                 fail_effects.push(crate::dispatch::reset_curswant(
                     doc.text(),
                     crate::primitives::Offset::new(cursor_offset),
@@ -747,9 +750,10 @@ const fn default_mode_after_search(session: CommandLineSession) -> Mode {
     }
 }
 
-fn missing_pattern_response(state: &mut VimState) -> Response {
-    state.set_mode(Mode::Normal);
-    Response::with_effects(ex_effects::missing_pattern())
+fn missing_pattern_response(state: &mut VimState, session: CommandLineSession) -> Response {
+    let mode = default_mode_after_search(session);
+    state.set_mode(mode);
+    Response::with_effects(ex_effects::missing_pattern(mode))
 }
 
 fn ex_register_command(input: &str, session: CommandLineSession) -> String {
