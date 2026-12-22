@@ -1682,6 +1682,21 @@ fn a_key_before_the_answer_lets_the_engine_type_the_waiting_one() {
     assert_eq!(d.engine.mode(), Mode::Normal);
 }
 
+/// The same while the host is asked for a key only it can type: the replay
+/// stops with a message, and the key typed since runs after it.
+#[test]
+fn a_key_before_the_answer_for_the_hosts_own_key_is_kept() {
+    let mut d = Direct::new("ab\nz\n");
+    d.keys("qqA<C-BS>c<Esc>jq@q");
+    let word_back = KeyEvent::new(Key::Backspace, Modifiers::CTRL);
+    assert_eq!(d.drain(), Some(HostTypeRequest::Key(word_back)));
+    assert_eq!(d.key(KeyEvent::char('x')), None);
+    assert_eq!(d.drain(), None);
+    assert_eq!(d.host.warnings.len(), 1);
+    assert_eq!(d.host.text, "abc\n\n");
+    assert_eq!(d.engine.mode(), Mode::Normal);
+}
+
 /// `<C-t>` belongs to the Insert's undo step and to its `.`, as in Vim
 /// (edit.c `ins_shift()`), so the host is asked for the `c` after it.
 #[test]

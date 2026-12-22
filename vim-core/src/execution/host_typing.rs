@@ -11,8 +11,9 @@
 //! [`VimHost::type_key`](crate::execution::VimHost::type_key).
 //!
 //! A replayed key went through the key hold and `'langmap'` when it was
-//! typed, so a replay applies neither again. Only printable characters,
-//! `<BS>`, `<Tab>`, `<S-Tab>` and keys typed over a selection are asked:
+//! typed, so a replay applies neither again. Printable characters, `<BS>`,
+//! `<Tab>`, `<S-Tab>`, keys typed over a selection and keys Insert mode
+//! does not act on (`<C-BS>`, a line command of the editor) are asked:
 //! `:sethandler <key> i:host` on another key (Enter, for example) gives it
 //! to the host live and changes nothing in a replay. A `.`, a count and a
 //! macro all ask again for the keys the host typed, also one it answered
@@ -29,8 +30,10 @@ use crate::state::SelectionEnd;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum HostTypeRequest {
-    /// Type the key at the caret: a printable character, `<BS>`, `<Tab>` or
-    /// `<S-Tab>`.
+    /// Type the key at the caret: a printable character, `<BS>`, `<Tab>`,
+    /// `<S-Tab>`, or any key Insert mode does not act on, as the host
+    /// reported it with
+    /// [`reconcile_typed_edit`](crate::execution::VimEngine::reconcile_typed_edit).
     Key(KeyEvent),
     /// Select from the caret to `other_end`, then type `key` over the
     /// selection.
@@ -61,13 +64,15 @@ pub enum HostTypeOutcome {
     /// An edit that inserts and deletes nothing reports a caret that only
     /// moved.
     Typed(ExternalEdit),
-    /// The host cannot type now (no focus, read-only, a composition open):
-    /// the engine types the key with its own rules.
+    /// The host cannot type now (no focus, read-only, a composition open),
+    /// or not this key: the engine types it with its own rules. It has none
+    /// for a key Insert mode does not act on, which stops the replay as
+    /// [`Rejected`](Self::Rejected) does.
     Unsupported,
     /// The host delivered the key and nothing took it: the replay stops
     /// with a message, the text left as typed so far. A replay that opened
     /// the Insert (`.`, a count, a macro, `:normal`, a Normal or Visual
-    /// mapping) leaves it as `<Esc>` would; one that started in Insert (an
+    /// mapping) leaves it as `<Esc>` would, its other keys dropped; one that started in Insert (an
     /// Insert mapping) stays in Insert.
     Rejected,
 }

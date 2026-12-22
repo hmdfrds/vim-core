@@ -176,8 +176,9 @@ fn caret_step(
 /// any typing rules: for a character, the character alone, after blanks
 /// that replace blanks before the caret (a dedent), or before the closer
 /// `pairs` (the default pairs when unset) adds for it; a deletion back from
-/// the caret for `<BS>`; blanks for `<Tab>` and `<S-Tab>`. A completion
-/// accepted by the key is not, and a replay makes the edit again.
+/// the caret for `<BS>`, of the character after it for `<Del>`; blanks for
+/// `<Tab>` and `<S-Tab>`. A completion accepted by the key is not, and a
+/// replay makes the edit again.
 pub(super) fn typing_edit(
     key: KeyEvent,
     pre: &str,
@@ -223,10 +224,36 @@ pub(super) fn typing_edit(
                 && (lead.is_empty() || !deleted.is_empty())
         }
         Key::Backspace => inserted.is_empty() && offset < caret && caret <= end,
+        // Also over a line break (edit.c `ins_del()`).
+        Key::Delete => {
+            inserted.is_empty()
+                && offset == caret
+                && pre.get(offset..end).is_some_and(|d| d.chars().count() == 1)
+        }
         Key::Tab => pre.get(offset..end).is_some_and(blanks) && blanks(inserted),
         Key::Enter => enter_edit(pre, caret, edit),
         _ => false,
     }
+}
+
+/// Whether `edit`, made for a key Insert mode does not act on, put a
+/// completion in at `caret`: text on its line. A replay makes that text
+/// again, where it types any other such key again. A Ctrl or Alt character
+/// accepts nothing (`<C-/>` adding a comment sign at the caret).
+pub(super) fn accepts_text(
+    key: KeyEvent,
+    pre: &str,
+    caret: Option<usize>,
+    edit: &ExternalEdit,
+) -> bool {
+    let offset = edit.deleted.start().get().min(pre.len());
+    let end = edit.deleted.end().get().min(pre.len());
+    let inserted = edit.inserted.as_str();
+    !matches!(key.key(), Key::Char(c) if c != ' ')
+        && caret.is_some_and(|c| offset <= c && c <= end)
+        && !inserted.trim().is_empty()
+        && !inserted.contains('\n')
+        && !pre.get(offset..end).unwrap_or_default().contains('\n')
 }
 
 /// Whether `edit` is what Enter makes at `caret`: a line break and an
@@ -268,7 +295,7 @@ pub(crate) enum Retype<'a> {
 
 /// The stroke for `key` the host typed: the key, when a replay typing it
 /// again makes this edit (the host types it, or the engine's own typing of
-/// it makes the edit), else the edit.
+/// it makes the edit) or Insert mode does not act on it, else the edit.
 pub(crate) fn typed_key_stroke(
     key: KeyEvent,
     pre: &str,
@@ -276,6 +303,9 @@ pub(crate) fn typed_key_stroke(
     edit: &ExternalEdit,
     retype: Retype<'_>,
 ) -> (InsertStroke, bool) {
+    if !super::key_claim::insert_acts(&key) && !accepts_text(key, pre, caret, edit) {
+        return (InsertStroke::Key(key), true);
+    }
     let offset = edit.deleted.start().get().min(pre.len());
     let old_len = edit.deleted.len().min(pre.len() - offset);
     let inserted = edit.inserted.as_str();
@@ -286,8 +316,6 @@ pub(crate) fn typed_key_stroke(
     };
     let typed_at_end = old_len == 0 && caret == Some(offset) && after == offset + inserted.len();
     let blank = |s: &str| !s.is_empty() && s.chars().all(|c| c == ' ' || c == '\t');
-    // Ctrl+Backspace and the like are no keys of Insert mode: their edit
-    // is what `.` and a macro make again.
     let plain = key.modifiers() & !Modifiers::SHIFT == Modifiers::NONE;
     let paired = |result: Option<crate::commands::CommandResult>| {
         result.map(|r| r.effects.as_slice() == edit_effects(offset, old_len, inserted, after))

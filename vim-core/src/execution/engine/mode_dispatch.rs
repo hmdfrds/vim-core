@@ -106,7 +106,7 @@ impl VimEngine {
                 }
                 response
             }
-            ModeAction::Ignored => Response::ignored(),
+            ModeAction::Ignored => self.host_only_step(key).unwrap_or_else(Response::ignored),
         }
     }
 

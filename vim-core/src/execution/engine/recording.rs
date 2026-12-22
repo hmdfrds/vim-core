@@ -38,7 +38,8 @@ pub(super) fn record_key(buf: &mut String, key: KeyEvent) -> bool {
         return false;
     }
     if key.modifiers().contains(Modifiers::CTRL) {
-        if let Key::Char(c) = key.key() {
+        // `<C-S-k>` and `<C-M-k>` are keys of their own.
+        if let (Key::Char(c), Modifiers::CTRL) = (key.key(), key.modifiers()) {
             // Raw control byte: Ctrl-A = 0x01 .. Ctrl-Z = 0x1A.
             // Guard: only ASCII alphabetic chars map to control bytes.
             if c.is_ascii_alphabetic() {
@@ -228,7 +229,8 @@ pub(super) fn macro_edit(
 pub(super) enum HostRecord {
     /// The key, its edit made outside an Insert session.
     Key,
-    /// The key, or its edit for a key Insert mode does not act on.
+    /// The key, or its edit when typing the key makes another (an accepted
+    /// completion).
     Typed,
     /// The key over a selection, its edit reaching beyond the selection
     /// when set.
@@ -286,10 +288,10 @@ impl super::VimEngine {
 
     /// Record a key the host typed live, with the edit it made: the key,
     /// which a replay types again (through the host when it types
-    /// replays), when Insert mode acts on it, over a selection as far from
-    /// the replay's cursor as it was from the caret; else the edit,
-    /// relative to the macro anchor (Ctrl+Backspace, say). No-op unless
-    /// recording.
+    /// replays), as a register holds the keys typed (getchar.c
+    /// `gotchars()`), over a selection made again from the replay's cursor;
+    /// else the edit, relative to the macro anchor (an accepted
+    /// completion). No-op unless recording.
     pub(super) fn record_host_key(
         &mut self,
         key: KeyEvent,
@@ -329,17 +331,16 @@ impl super::VimEngine {
                 })
                 .unwrap_or(end);
             match how {
-                HostRecord::Typed
-                    if super::key_claim::insert_acts(&key)
-                        && super::insert_redo::typing_edit(
-                            key,
-                            pre,
-                            caret,
-                            edit,
-                            self.options.auto_pairs(),
-                        ) =>
-                {
-                    return None
+                HostRecord::Typed => {
+                    let types_again = if super::key_claim::insert_acts(&key) {
+                        let pairs = self.options.auto_pairs();
+                        super::insert_redo::typing_edit(key, pre, caret, edit, pairs)
+                    } else {
+                        !super::insert_redo::accepts_text(key, pre, caret, edit)
+                    };
+                    if types_again {
+                        return None;
+                    }
                 }
                 HostRecord::Key => return None,
                 HostRecord::Selected(selection, beyond) => {
@@ -349,7 +350,6 @@ impl super::VimEngine {
                         ));
                     }
                 }
-                HostRecord::Typed => {}
             }
             Some(Entry::Edit(macro_edit(
                 pre,

@@ -28,9 +28,12 @@ pub(super) struct PendingHostType {
 }
 
 /// The keys a host that types answers for itself: printable characters,
-/// `<BS>`, `<Tab>` and `<S-Tab>`. Enter, `<Del>` and the caret keys stay
-/// with the engine.
+/// `<BS>`, `<Tab>`, `<S-Tab>` and every key Insert mode does not act on.
+/// Enter, `<Del>` and the caret keys stay with the engine.
 fn host_typing_class(key: &KeyEvent) -> bool {
+    if host_only(key) {
+        return true;
+    }
     match key.key() {
         Key::Char(_) => {
             super::key_claim::typed_char(key).is_some_and(|c| c >= ' ' && c != '\u{7f}')
@@ -40,9 +43,25 @@ fn host_typing_class(key: &KeyEvent) -> bool {
     }
 }
 
+/// Whether only the host has a rule for the key in Insert mode, as for
+/// `<C-BS>`.
+fn host_only(key: &KeyEvent) -> bool {
+    let pseudo = matches!(
+        key.key(),
+        Key::Leader
+            | Key::LocalLeader
+            | Key::Plug(_)
+            | Key::Action(_)
+            | Key::Cmd
+            | Key::PasteStart
+            | Key::PasteEnd
+    );
+    !pseudo && !super::key_claim::insert_acts(key)
+}
+
 /// The key the host is asked to type: `<S-BS>` types as `<BS>`.
 fn canonical(key: KeyEvent) -> KeyEvent {
-    if key.key() == Key::Backspace {
+    if key.key() == Key::Backspace && key.modifiers() == Modifiers::SHIFT {
         KeyEvent::new(Key::Backspace, Modifiers::NONE)
     } else {
         key
@@ -118,6 +137,11 @@ impl VimEngine {
         if !self.typeahead.key_drained {
             return None;
         }
+        Some(self.ask_host(key, flags))
+    }
+
+    /// Ask the host to type `key` at the caret.
+    fn ask_host(&mut self, key: KeyEvent, flags: TypeaheadFlags) -> Response {
         let request = HostTypeRequest::Key(canonical(key));
         debug!(target: "vim::engine::host_typing", "host types {key:?}");
         self.pending_host_type = Some(PendingHostType {
@@ -129,7 +153,33 @@ impl VimEngine {
         });
         let mut response = Response::consumed_empty();
         response.host_type = Some(request);
-        Some(response)
+        response
+    }
+
+    /// A replayed key Insert mode does not act on (`<C-BS>`), where the
+    /// host types: the host is asked to type it again, and a host that
+    /// cannot, or may not as `:sethandler` gives the key to Vim, stops the
+    /// replay.
+    pub(super) fn host_only_step(&mut self, key: KeyEvent) -> Option<Response> {
+        let mode = self.state.mode();
+        if !self.typeahead.key_drained
+            || !self.native_insert
+            || !(mode.is_insert() || mode.is_replace())
+            || !host_only(&key)
+        {
+            return None;
+        }
+        let flags = self.typeahead.key_flags;
+        let asks = !flags.contains(TypeaheadFlags::ENGINE_TYPES)
+            && self.host_would_type(key)
+            && self.typed_edit_reaches_session();
+        if !asks {
+            return Some(self.stop_replay_for_host(flags, key));
+        }
+        if self.fork_active {
+            return Some(self.put_back_for_host(key, flags));
+        }
+        Some(self.ask_host(key, flags))
     }
 
     /// A shadow replay reaching a key the host would type: the fork has no
@@ -152,10 +202,16 @@ impl VimEngine {
         {
             return None;
         }
+        Some(self.put_back_for_host(key, flags))
+    }
+
+    /// Put `key` back and end the shadow replay with a response that names
+    /// it.
+    fn put_back_for_host(&mut self, key: KeyEvent, flags: TypeaheadFlags) -> Response {
         self.put_back(key, flags);
         let mut response = Response::consumed_empty();
         response.host_type = Some(HostTypeRequest::Key(canonical(key)));
-        Some(response)
+        response
     }
 
     /// A shadow replay reaching a key over a selection the host would type:
@@ -225,8 +281,10 @@ impl VimEngine {
     /// undo, the Insert record), as [`reconcile_typed_edit`](Self::reconcile_typed_edit)
     /// does; the response carries no text or caret effect.
     /// [`HostTypeOutcome::Unsupported`]: the key goes back to the front of
-    /// the typeahead for the engine to type. [`HostTypeOutcome::Rejected`]:
-    /// the pending keys are dropped and the response shows why.
+    /// the typeahead for the engine to type; a key Insert mode does not act
+    /// on stops the replay as a rejected one does.
+    /// [`HostTypeOutcome::Rejected`]: the pending keys are dropped and the
+    /// response shows why.
     ///
     /// Answer before the next [`process`](Self::process): a key processed
     /// while the request waits sends the waiting key back for the engine to
@@ -254,6 +312,11 @@ impl VimEngine {
                     self.typeahead.stroke_note = pending.selected.map(SelectedKey::stroke);
                 }
                 self.apply_typed_edit(&edit, Some(key), true, record, None)
+            }
+            HostTypeOutcome::Unsupported
+                if pending.selected.is_none() && host_only(&pending.key) =>
+            {
+                self.stop_replay_for_host(pending.flags, pending.key)
             }
             HostTypeOutcome::Unsupported => {
                 let flags = (pending.flags.put_back() - TypeaheadFlags::REMAPPABLE)
@@ -314,9 +377,15 @@ impl VimEngine {
     /// for the engine to type, as for [`HostTypeOutcome::Unsupported`], and
     /// `key` runs after it, a typed key with the keys held for the host.
     pub(super) fn requeue_behind_host_request(&mut self, key: KeyEvent) -> Option<Response> {
-        self.pending_host_type.as_ref()?;
+        let pending = self.pending_host_type.as_ref()?;
+        let stops = pending.selected.is_none() && host_only(&pending.key);
         debug!(target: "vim::engine::host_typing", "{key:?} came before the host's answer");
         let flags = std::mem::take(&mut self.typeahead.last_drained_flags);
+        // A replay that stops drops its keys, but not one typed since.
+        let stopped = stops.then(|| self.complete_host_typing(HostTypeOutcome::Unsupported));
+        if stops && !flags.is_empty() {
+            return stopped;
+        }
         if flags.is_empty() {
             if self.host.held_keys.len() < super::typeahead::MAX_TYPEAHEAD_LEN {
                 self.host.held_keys.push_back(key);
@@ -329,6 +398,9 @@ impl VimEngine {
                 stroke: self.typeahead.last_drained_stroke.take(),
             };
             self.typeahead.buffer.inject_front([entry]);
+        }
+        if stopped.is_some() {
+            return stopped;
         }
         let _ = self.complete_host_typing(HostTypeOutcome::Unsupported);
         Some(Response::consumed_empty())
@@ -499,7 +571,7 @@ mod tests {
     }
 
     #[test]
-    fn typing_keys_are_printables_backspace_and_tab() {
+    fn typing_keys_are_printables_backspace_tab_and_the_hosts_own() {
         for key in [
             KeyEvent::char('a'),
             KeyEvent::char('('),
@@ -508,6 +580,9 @@ mod tests {
             KeyEvent::new(Key::Backspace, Modifiers::SHIFT),
             KeyEvent::tab(),
             KeyEvent::new(Key::Tab, Modifiers::SHIFT),
+            KeyEvent::new(Key::Backspace, Modifiers::CTRL),
+            KeyEvent::new(Key::Enter, Modifiers::CTRL | Modifiers::SHIFT),
+            KeyEvent::new(Key::Char('k'), Modifiers::CTRL | Modifiers::SHIFT),
         ] {
             assert!(host_typing_class(&key), "{key:?}");
         }
@@ -516,7 +591,7 @@ mod tests {
             KeyEvent::ctrl('h'),
             KeyEvent::new(Key::Delete, Modifiers::NONE),
             KeyEvent::new(Key::Home, Modifiers::NONE),
-            KeyEvent::new(Key::Backspace, Modifiers::CTRL),
+            KeyEvent::new(Key::Plug(1), Modifiers::NONE),
         ] {
             assert!(!host_typing_class(&key), "{key:?}");
         }

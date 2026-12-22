@@ -3,6 +3,8 @@
 //! host acts on the keys as Godot's CodeEdit does, live and when a replay
 //! asks.
 
+use proptest::prelude::*;
+use proptest::test_runner::{Config, RngSeed};
 use vim_core::document::Document;
 use vim_core::effects::Effect;
 use vim_core::execution::{
@@ -11,7 +13,7 @@ use vim_core::execution::{
     RequestDisposition, VimHost, VimSession,
 };
 use vim_core::keymap::{Key, KeyEvent, Modifiers};
-use vim_core::primitives::{Mode, Offset, Position, Range};
+use vim_core::primitives::{Mode, Offset, Position, Range, RegisterName};
 use vim_core::state::SelectionEnd;
 
 fn bounds(text: &str, at: usize) -> (usize, usize) {
@@ -174,6 +176,9 @@ impl Editor {
                 self.splice(from, to, &with);
                 self.cursor -= 1;
             }
+            Key::Char(')') if selected.is_none() && self.text[at..].starts_with(')') => {
+                self.cursor = at + 1;
+            }
             Key::Char(c) => {
                 let (from, to) = selected.unwrap_or((at, at));
                 self.splice(from, to, &c.to_string());
@@ -209,7 +214,7 @@ impl Editor {
         if let Some((from, to)) = selection {
             let tail = old.len() - to;
             if new.len() >= from + tail
-                && new[..from] == old[..from]
+                && new.starts_with(&old[..from])
                 && new.ends_with(&old[to..])
                 && key.key() != Key::Tab
             {
@@ -384,9 +389,9 @@ fn press_key(s: &mut Session, key: KeyEvent) {
         .origin
         .map(|o| (o.min(host.cursor), o.max(host.cursor)))
         .filter(|(a, b)| a < b);
-    let old = host.text.clone();
+    let old = (host.text.clone(), host.cursor);
     let edit = host.reported(key);
-    if host.text == old {
+    if (&host.text, host.cursor) == (&old.0, old.1) {
         return;
     }
     if let Some((from, to)) = selection {
@@ -397,6 +402,14 @@ fn press_key(s: &mut Session, key: KeyEvent) {
     } else {
         let _ = s.reconcile_typed_edit(edit, key);
     }
+}
+
+fn register(s: &Session, name: char) -> String {
+    s.engine()
+        .state()
+        .registers()
+        .get(RegisterName::new(name).unwrap())
+        .map_or_else(String::new, |r| r.text().to_string())
 }
 
 /// `keys` pressed on `lines`, the text after.
@@ -778,4 +791,396 @@ fn dot_selects_forward_on_its_own_lines() {
             &["abc Z", "Z", "def Zgerword", "keep me", "last one"],
         ),
     ]);
+}
+
+/// A register and `.` hold the key the host typed, as Vim's register holds
+/// typed keys (getchar.c `gotchars()`), also one Insert mode does not act
+/// on: the host types it again on the replay's line.
+#[test]
+fn a_replay_types_the_hosts_own_keys_again() {
+    check(&[
+        (
+            &["foo barbaz", "ab", "foo longerword", "keep me", "last one"],
+            "qaA<C-BS>x<Esc>qj0@aj0@a",
+            &["foo x", "x", "foo x", "keep me", "last one"],
+        ),
+        (
+            &["foo barbaz", "ab", "foo longerword", "keep me", "last one"],
+            "A<C-BS>x<Esc>j0.j0.",
+            &["foo x", "x", "foo x", "keep me", "last one"],
+        ),
+        (
+            &["barbaz foo", "ab", "longerword foo", "keep me", "last one"],
+            "qaI<C-Del>x<Esc>qj0@aj0@a",
+            &["x foo", "x", "x foo", "keep me", "last one"],
+        ),
+        (
+            &["barbaz foo", "ab", "longerword foo", "keep me", "last one"],
+            "I<C-Del>x<Esc>j0.j0.",
+            &["x foo", "x", "x foo", "keep me", "last one"],
+        ),
+        (
+            &["ab", "cd", "e", "fgh", "keep me", "last one"],
+            "qaA<Del>x<Esc>qj0@a",
+            &["abxcd", "exfgh", "keep me", "last one"],
+        ),
+        (
+            &["ab", "cd", "e", "fgh", "keep me", "last one"],
+            "A<Del>x<Esc>j0.",
+            &["abxcd", "exfgh", "keep me", "last one"],
+        ),
+        (
+            &["abcd", "a", "abcdef", "keep me", "last one"],
+            "qaA<BS><BS><BS>x<Esc>qj0@a",
+            &["ax", "abcdef", "keep me", "last one"],
+        ),
+        (
+            &["abcd", "a", "abcdef", "keep me", "last one"],
+            "A<BS><BS><BS>x<Esc>j0.",
+            &["ax", "abcdef", "keep me", "last one"],
+        ),
+        (
+            &["abcdefgh", "ab", "0123456789012", "keep me", "last one"],
+            "qai<C-CR>x<Esc>qj0l@aj0llllll@a",
+            &[
+                "abcdefgh",
+                "x",
+                "ab",
+                "x",
+                "0123456789012",
+                "x",
+                "keep me",
+                "last one",
+            ],
+        ),
+        (
+            &["abcdefgh", "ab", "0123456789012", "keep me", "last one"],
+            "i<C-CR>x<Esc>j0l.j0llllll.",
+            &[
+                "abcdefgh",
+                "x",
+                "ab",
+                "x",
+                "0123456789012",
+                "x",
+                "keep me",
+                "last one",
+            ],
+        ),
+        (
+            &["abcdefgh", "ab", "0123456789012", "keep me", "last one"],
+            "qai<C-S-CR>x<Esc>qjj0l@ajj0llllll@a",
+            &[
+                "x",
+                "abcdefgh",
+                "x",
+                "ab",
+                "x",
+                "0123456789012",
+                "keep me",
+                "last one",
+            ],
+        ),
+        (
+            &[
+                "abcdefgh",
+                "ab",
+                "cd",
+                "0123456789012",
+                "keep me",
+                "last one",
+            ],
+            "qai<C-S-k><Esc>q0@a",
+            &["cd", "0123456789012", "keep me", "last one"],
+        ),
+        (
+            &[
+                "abcdefgh",
+                "ab",
+                "cd",
+                "0123456789012",
+                "keep me",
+                "last one",
+            ],
+            "i<C-S-k><Esc>0.",
+            &["cd", "0123456789012", "keep me", "last one"],
+        ),
+        (
+            &["abcdefgh", "ab", "keep me", "last one"],
+            "qai<C-S-d><Esc>qjj0@a",
+            &[
+                "abcdefgh", "abcdefgh", "ab", "keep me", "keep me", "last one",
+            ],
+        ),
+        (
+            &["foo()", "foo", "foobar()", "keep me", "last one"],
+            "4lqai)x<Esc>qj0lll@aj$@a",
+            &["foo()x", "fo)xo", "foobar()x", "keep me", "last one"],
+        ),
+        (
+            &["foo", "", "foobar", "keep me", "last one"],
+            "qaA(x<Esc>qj0@aj0@a",
+            &["foo(x)", "(x)", "foobar(x)", "keep me", "last one"],
+        ),
+    ]);
+    let mut s = editor("foo bar\nab");
+    press(&mut s, "qaA<C-BS><C-S-k><C-CR>x<Esc>q");
+    assert_eq!(register(&s, 'a'), "A<C-BS><C-S-k><C-CR>x\x1b");
+}
+
+/// A host that does not type the key stops the replay with a message: the
+/// text stays as typed so far, the rest of the keys is dropped, and an
+/// Insert the replay opened ends.
+#[test]
+fn a_key_only_the_host_has_stops_a_replay_it_does_not_type() {
+    for (keys, replay, last) in [
+        ("Ay<C-BS>x<Esc>", ".", "keepy"),
+        ("qaAy<C-BS>x<Esc>q", "@a", "keepy"),
+        ("qaAy<C-S-k>x<Esc>q", "2@a", "keepy"),
+        ("qaI<S-Right><C-CR>x<Esc>q", "@a", "keep"),
+    ] {
+        let mut s = editor("foo bar\nab\nkeep");
+        press(&mut s, keys);
+        let live = s.host().text.clone();
+        s.host_mut().types = false;
+        press(&mut s, &format!("G0{replay}"));
+        let want = format!("{}{last}", live.strip_suffix("keep").unwrap());
+        assert_eq!(s.host().text, want, "{keys}{replay}");
+        assert_eq!(s.engine().mode(), Mode::Normal, "{keys}{replay}");
+        assert!(!s.engine().has_pending_keys(), "{keys}{replay}");
+        assert_eq!(s.host().warnings.len(), 1, "{:?}", s.host().warnings);
+        assert!(s.host().warnings[0].contains("needs the host"));
+    }
+}
+
+/// A line and a column in characters.
+type Cell = (usize, usize);
+
+fn cell(text: &str, at: usize) -> Cell {
+    let start = bounds(text, at).0;
+    (
+        text[..at].matches('\n').count(),
+        text[start..at].chars().count(),
+    )
+}
+
+fn offset(text: &str, (line, col): Cell) -> usize {
+    let mut start = 0;
+    for _ in 0..line {
+        start = bounds(text, start).1 + 1;
+    }
+    at_col(text, start, col)
+}
+
+/// Where a live move from `from` to `to`, the last key of it `last`, goes
+/// from `at` in `text`.
+fn moved(live: &str, from: Cell, to: Cell, last: &str, text: &str, at: Cell) -> Cell {
+    let lines: Vec<Vec<char>> = text.split('\n').map(|l| l.chars().collect()).collect();
+    let indent = |l: &[char]| {
+        l.iter()
+            .position(|c| !matches!(c, ' ' | '\t'))
+            .unwrap_or(l.len())
+    };
+    let line = (at.0 + to.0).saturating_sub(from.0).min(lines.len() - 1);
+    let len = lines[line].len();
+    let live_line: Vec<char> = live.split('\n').nth(to.0).unwrap().chars().collect();
+    let col = match last {
+        "<S-End>" => len,
+        "<S-Home>" if to.1 == indent(&live_line) => indent(&lines[line]),
+        "<S-Home>" => 0,
+        _ if from.0 == to.0 => (at.1 + to.1).saturating_sub(from.1),
+        _ => to.1,
+    };
+    let target = (line, col.min(len));
+    match to.0.cmp(&from.0) {
+        std::cmp::Ordering::Less => target.min(at),
+        std::cmp::Ordering::Equal => target,
+        std::cmp::Ordering::Greater => target.max(at),
+    }
+}
+
+const LINES: &[&str] = &[
+    "",
+    "a",
+    "ab cd",
+    "\tin dent",
+    "\t",
+    "  two é四 x",
+    "éé四四",
+    "a longer line of words",
+];
+const SELECT: &[&str] = &[
+    "<S-Left>",
+    "<S-Right>",
+    "<S-Up>",
+    "<S-Down>",
+    "<S-Home>",
+    "<S-End>",
+    "<C-S-Left>",
+    "<C-S-Right>",
+];
+const TYPED: &[&str] = &[
+    "Z", "é", "(", "<BS>", "<Del>", "<CR>", "<Tab>", "<S-Tab>", "<C-BS>", "<C-S-k>", "<C-CR>",
+];
+
+proptest! {
+    #![proptest_config(Config {
+        cases: 3000,
+        max_global_rejects: 6000,
+        rng_seed: RngSeed::Fixed(16),
+        failure_persistence: None,
+        ..Config::default()
+    })]
+
+    /// A replay of a key typed over a selection does what the host does
+    /// with that key over the selection the rule names on the replay's own
+    /// lines, and changes nothing else.
+    #[test]
+    fn a_replayed_selection_is_the_rules(
+        lines in prop::collection::vec(prop::sample::select(LINES), 2..7),
+        start in (0..7usize, 0..12usize),
+        again in (0..7usize, 0..12usize),
+        enter in prop::sample::select(&["i", "a"][..]),
+        select in prop::collection::vec(prop::sample::select(SELECT), 1..5),
+        key in prop::sample::select(TYPED),
+        dot in any::<bool>(),
+    ) {
+        let go = |(line, col): Cell| {
+            let right = if col > 0 { format!("{col}l") } else { String::new() };
+            format!("{}G0{right}", line + 1)
+        };
+        // The last line has text: a final line break starts no line.
+        let text = format!("{}\nend", lines.join("\n"));
+        let mut s = editor(&text);
+        press(&mut s, &format!(":set noautoindent<CR>{}qa{enter}", go(start)));
+        let from = cell(&text, s.host().cursor);
+        press(&mut s, &select.concat());
+        let to = cell(&text, s.host().cursor);
+        prop_assume!(from != to);
+        press(&mut s, key);
+        // A key that changed nothing live is not reported.
+        prop_assume!(s.host().text != text);
+        press(&mut s, "<Esc>q");
+        let last = *select.last().unwrap();
+
+        let before = s.host().text.clone();
+        prop_assume!(!before.ends_with('\n') && !before.is_empty());
+        press(&mut s, &go(again));
+        let mut at = s.host().cursor;
+        // `.` inserts at the cursor: a caret move starts the record again as
+        // `1i` (edit.c `stop_arrow()`).
+        if enter == "a" && !dot && at < bounds(&before, at).1 {
+            at = after(&before, at);
+        }
+        let at = cell(&before, at);
+        let (origin, caret) = if dot {
+            // Forward, whatever the live direction.
+            let (first, end) = (from.min(to), from.max(to));
+            let last = if to == end && last == "<S-End>" { last } else { "" };
+            let other = moved(&text, first, end, last, &before, at);
+            if to == first { (other, at) } else { (at, other) }
+        } else {
+            (at, moved(&text, from, to, last, &before, at))
+        };
+        let mut want = editor(&before);
+        let want = want.host_mut();
+        want.cursor = offset(&before, caret);
+        want.origin = Some(offset(&before, origin));
+        let key = parse_keys_from_string(key)[0];
+        let deletes = matches!(key.key(), Key::Delete)
+            || key == KeyEvent::backspace()
+            || key == KeyEvent::new(Key::Backspace, Modifiers::CTRL);
+        if origin != caret || !deletes {
+            want.edit(key);
+        }
+
+        press(&mut s, if dot { "." } else { "@a" });
+        let what = format!("{select:?} {key:?} {from:?}..{to:?} at {at:?} in {before:?}");
+        prop_assert_eq!(&s.host().text, &want.text, "{}", what);
+        prop_assert_eq!(s.engine().mode(), Mode::Normal);
+        prop_assert_eq!(s.engine().shadow_text(), Some(s.host().text.as_str()));
+        prop_assert!(s.host().warnings.is_empty(), "{:?}", s.host().warnings);
+    }
+}
+
+/// `<Del>` at a line's end joins the next line in a macro as it does live
+/// (edit.c `ins_del()`); inside a line it takes one character.
+#[test]
+fn a_macro_joins_lines_with_del() {
+    check(&[
+        (
+            &["ab", "cd", "ex", "fgh"],
+            "qaA<Del>x<Esc>qj0@a",
+            &["abxcd", "exxfgh"],
+        ),
+        (
+            &["abc", "ab", "cd"],
+            "qai<Del>x<Esc>qj0@a",
+            &["xbc", "xb", "cd"],
+        ),
+        (&["abc", "ab", "cd"], "A<Del>x<Esc>j0.", &["abcxab", "cdx"]),
+    ]);
+}
+
+/// Every way to replay asks the host for its own keys: a mapping,
+/// `:normal`, a count, a register written by hand.
+#[test]
+fn every_replay_asks_the_host_for_its_own_keys() {
+    check(&[
+        (
+            &["foo bar", "one two"],
+            ":nnoremap gz Ax<lt>C-BS>y<lt>Esc><CR>jgz",
+            &["foo bar", "one y"],
+        ),
+        (
+            &["foo bar", "one two", "k"],
+            "qaA<C-BS>x<Esc>q:2,3normal! @a<CR>",
+            &["foo x", "one x", "x"],
+        ),
+        (
+            &["foo bar", "one two"],
+            "2A z<C-BS>y<Esc>j.",
+            &["foo bar y y", "one two y y"],
+        ),
+        (
+            &["foo bar", "one two"],
+            "qaA<C-BS>x<Esc>qj2@a",
+            &["foo x", "one x"],
+        ),
+    ]);
+}
+
+/// `:sethandler <key> i:vim` gives the key to Vim, which has no rule for it
+/// in Insert mode: the host is not asked, and the replay stops.
+#[test]
+fn a_key_given_to_vim_is_not_asked_of_the_host() {
+    let mut s = editor("foo bar\nab");
+    press(&mut s, "qaAz<C-BS>x<Esc>qj");
+    press(&mut s, ":sethandler <lt>C-BS> i:vim<CR>");
+    press(&mut s, "@a");
+    assert_eq!(s.host().text, "foo x\nabz");
+    assert_eq!(
+        s.host().requests,
+        [HostTypeRequest::Key(KeyEvent::char('z'))]
+    );
+    assert_eq!(s.host().warnings.len(), 1);
+    assert_eq!(s.engine().mode(), Mode::Normal);
+}
+
+/// An accepted completion is made again as its edit: it replaces the
+/// prefix typed before it, never text on the line before.
+#[test]
+fn a_replayed_completion_stays_on_its_line() {
+    let mut s = editor("x prin\nab\npr\nkeep");
+    press(&mut s, "qaA");
+    let edit = ExternalEdit {
+        kind: ExternalEditKind::Completion,
+        ..typed(2, 6, "print", 7)
+    };
+    s.host_mut().splice(2, 6, "print");
+    let _ = s
+        .engine_mut()
+        .apply_external_edit_with_recording(edit, "prin");
+    press(&mut s, "<Esc>qj0@aj.");
+    assert_eq!(s.host().text, "x print\nprint\nprint\nkeep");
 }
