@@ -1965,6 +1965,17 @@ impl VimEngine {
         std::mem::replace(&mut self.replayed, false)
     }
 
+    pub(crate) const fn set_typed(&mut self, typed: bool) {
+        self.typed = typed;
+    }
+
+    /// Whether the user typed the last key processed since the last call,
+    /// also when an abbreviation, a `'textwidth'` break or a mapping prefix
+    /// put it back first.
+    pub(crate) const fn take_typed(&mut self) -> bool {
+        std::mem::replace(&mut self.typed, false)
+    }
+
     // ─── Native Insert API ────────────────────────────────────────────
 
     /// Whether the host types in Insert mode.
@@ -2167,6 +2178,7 @@ impl VimEngine {
         self.pending_host_type = None;
         self.macro_anchor = None;
         self.replayed = false;
+        self.typed = false;
         self.external_edit_undo = None;
         self.shadow_generation = None;
         self.state.syntax_selection_mut().clear();
@@ -2724,6 +2736,7 @@ impl From<VimState> for VimEngine {
             macro_anchor: None,
             whole_text_copies: 0,
             replayed: false,
+            typed: false,
             external_edit_undo: None,
             native_insert: false,
             host_typing: false,

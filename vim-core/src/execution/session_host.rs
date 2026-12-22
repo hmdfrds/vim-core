@@ -1535,12 +1535,7 @@ impl VimSession<SessionHost> {
             self.unfold_hidden_cursor();
         }
 
-        crate::execution::host_api::ProcessResult {
-            consumed,
-            host_requests,
-            deferred_actions: std::mem::take(&mut self.pending_deferred),
-            replayed: self.engine_mut().take_replayed(),
-        }
+        self.pass_result(consumed, host_requests)
     }
 
     // ─────────────────────────────────────────────────────────────────────

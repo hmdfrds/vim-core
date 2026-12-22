@@ -11,8 +11,8 @@ use vim_core::document::{Document, IndentProvider, IndentResult, Providers, Rule
 use vim_core::effects::Effect;
 use vim_core::execution::{
     parse_keys_from_string, ConfigText, ExternalEdit, ExternalEditKind, HostCapability,
-    HostCapabilitySet, HostRequest, HostTypeOutcome, HostTypeRequest, RequestDisposition, TrustAll,
-    VimHost, VimSession,
+    HostCapabilitySet, HostRequest, HostTypeOutcome, HostTypeRequest, ProcessResult,
+    RequestDisposition, TrustAll, VimHost, VimSession,
 };
 use vim_core::keymap::{Key, KeyEvent, Modifiers};
 use vim_core::primitives::{LineNumber, MotionType, NodeId, Offset, Position, Range, RegisterName};
@@ -527,6 +527,78 @@ fn a_result_says_whether_keys_were_replayed() {
             .replayed
     );
     assert_eq!(text(&s), "xab\n");
+}
+
+/// `typed` tells a host that follows what the user types whether the last
+/// key that ran is one of theirs, also when the engine put it back.
+#[test]
+fn a_result_says_whether_the_user_typed_the_last_key() {
+    fn last(s: &mut VimSession<Pad>, keys: &str) -> (bool, bool) {
+        let mut result = ProcessResult::new(false);
+        for key in parse_keys_from_string(keys) {
+            result = s.process_key(key);
+        }
+        (result.typed, result.replayed)
+    }
+    for typing in [false, true] {
+        for shadow in [false, true] {
+            let mut caps = HostCapabilitySet::CORE;
+            if typing {
+                caps = caps.with(HostCapability::HostTyping);
+            }
+            let start = || {
+                let mut s = session("\n", 0, caps);
+                s.engine_mut().set_shadow_execution(shadow);
+                config(
+                    &mut s,
+                    "inoremap <F2> ab\ninoremap <F3> a\ninoremap <F4> <Nop>\n\
+                     inoremap jk <Esc>\ninoremap qw Q\ninoremap qwe E\n\
+                     iabbrev tst testing\nset textwidth=10 formatoptions=t\n",
+                );
+                s
+            };
+            let tag = format!("typing {typing} shadow {shadow}");
+            let check = |keys: &str, want: (bool, bool), after: &str| {
+                let mut s = start();
+                assert_eq!(last(&mut s, keys), want, "{keys}, {tag}");
+                assert_eq!(text(&s), after, "{keys}, {tag}");
+            };
+            // (typed, replayed)
+            check("ix", (true, false), "x\n");
+            check("i<F2>", (false, true), "ab\n");
+            check("i<F3>", (false, true), "a\n");
+            check("i<F4>", (false, false), "\n");
+            check("ij", (false, false), "\n");
+            check("ijx", (true, true), "jx\n");
+            // The engine puts the key back only when the host types.
+            check("itst ", (true, typing), "testing \n");
+            check("iaaaa bbbbb c", (true, typing), "aaaa bbbbb\nc\n");
+            check("iab<Esc>.", (false, true), "aabb\n");
+            check("qqaab<Esc>q@q", (false, true), "abab\n");
+            // A macro's own put-backs are not the user's.
+            let mut s = start();
+            s.engine_mut().apply_effect(&Effect::set_register(
+                RegisterName::new('a').unwrap(),
+                "atst ",
+                MotionType::CharWise,
+            ));
+            assert_eq!(last(&mut s, "@a"), (false, true), "@a, {tag}");
+            assert_eq!(text(&s), "testing \n", "{tag}");
+
+            // The wait for a longer mapping ends.
+            let mut s = start();
+            let _ = last(&mut s, "ij");
+            let result = s.process_timeout();
+            assert!(result.typed && result.replayed && result.consumed, "{tag}");
+            assert_eq!(text(&s), "j\n");
+            let result = s.process_timeout();
+            assert!(!result.typed && !result.replayed && !result.consumed);
+            let _ = last(&mut s, "qw");
+            let result = s.process_timeout();
+            assert!(!result.typed && result.replayed, "{tag}");
+            assert_eq!(text(&s), "jQ\n");
+        }
+    }
 }
 
 /// A mapping of 200 keys drains with no copy of the whole text.

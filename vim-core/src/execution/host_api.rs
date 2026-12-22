@@ -337,18 +337,27 @@ pub struct ProcessResult {
     /// Whether the call ran keys it did not get from the host: a macro, a
     /// mapping's right-hand side, `.` or keys fed without the typed flag.
     /// A host that follows the engine's typing (a completion popup) skips
-    /// such a pass.
+    /// such a pass, unless `typed` is set too.
     pub replayed: bool,
+    /// Whether the user typed the last key the call ran, or left to the
+    /// host. It stays set when the engine put the key back and ran it after
+    /// something else: after an abbreviation or a `'textwidth'` break it
+    /// caused (`replayed` is set too), or after a mapping prefix it did not
+    /// complete. It is not set when a mapping's right-hand side, a macro or
+    /// the text of `.` ran last, or when no key ran, as when a mapping
+    /// waits for its next key.
+    pub typed: bool,
 }
 
 impl ProcessResult {
-    /// A result with no requests, no deferred actions and nothing replayed.
+    /// A result with no requests, no deferred actions and no key run.
     pub const fn new(consumed: bool) -> Self {
         Self {
             consumed,
             host_requests: Vec::new(),
             deferred_actions: Vec::new(),
             replayed: false,
+            typed: false,
         }
     }
 
@@ -367,6 +376,12 @@ impl ProcessResult {
     /// With `replayed` set as given.
     pub const fn with_replayed(mut self, replayed: bool) -> Self {
         self.replayed = replayed;
+        self
+    }
+
+    /// With `typed` set as given.
+    pub const fn with_typed(mut self, typed: bool) -> Self {
+        self.typed = typed;
         self
     }
 }
@@ -492,7 +507,7 @@ impl<H: VimHost> VimSession<H> {
     /// Returns a [`ProcessResult`] with the consumed flag and any async
     /// host requests the caller must complete via `complete_request()`.
     pub fn process_key(&mut self, key: KeyEvent) -> ProcessResult {
-        let _ = self.engine.take_replayed();
+        self.start_pass();
         let ctx = Self::build_context(&self.host, &self.safety);
         let response = self.engine.process(key, ctx);
         let consumed = response.consumed();
@@ -510,11 +525,43 @@ impl<H: VimHost> VimSession<H> {
         host_requests.extend(drain_requests);
         self.unfold_hidden_cursor();
 
+        self.pass_result(consumed, host_requests)
+    }
+
+    /// End the wait for a longer mapping, `'timeoutlen'` after its last key:
+    /// the mapping the keys complete runs, or the keys run as typed.
+    ///
+    /// Returns what [`process_key`](Self::process_key) returns, with the
+    /// requests of the keys that ran. `replayed` is set when any ran, and
+    /// `typed` when the last was one the user typed. `consumed` tells
+    /// whether a mapping was waiting.
+    pub fn process_timeout(&mut self) -> ProcessResult {
+        self.start_pass();
+        let waited = self.engine.has_pending_mapping();
+        self.engine.resolve_timeout();
+        let host_requests = self.drain_pending();
+        self.unfold_hidden_cursor();
+        self.pass_result(waited, host_requests)
+    }
+
+    /// Forget which keys ran before the call.
+    const fn start_pass(&mut self) {
+        let _ = self.engine.take_replayed();
+        let _ = self.engine.take_typed();
+    }
+
+    /// The result of a call that ends here.
+    pub(crate) fn pass_result(
+        &mut self,
+        consumed: bool,
+        host_requests: Vec<HostRequest>,
+    ) -> ProcessResult {
         ProcessResult {
             consumed,
             host_requests,
             deferred_actions: std::mem::take(&mut self.pending_deferred),
             replayed: self.engine.take_replayed(),
+            typed: self.engine.take_typed(),
         }
     }
 
@@ -578,6 +625,7 @@ impl<H: VimHost> VimSession<H> {
     ///
     /// Returns a [`ProcessResult`] with any new async host requests.
     pub fn complete_request(&mut self, result: &HostResult) -> ProcessResult {
+        self.start_pass();
         let response = self.engine.complete_host_request(result);
         let consumed = response.consumed();
         self.deliver_effects(response.effects());
@@ -589,12 +637,7 @@ impl<H: VimHost> VimSession<H> {
         host_requests.extend(drain_requests);
         self.unfold_hidden_cursor();
 
-        ProcessResult {
-            consumed,
-            host_requests,
-            deferred_actions: std::mem::take(&mut self.pending_deferred),
-            replayed: self.engine.take_replayed(),
-        }
+        self.pass_result(consumed, host_requests)
     }
 
     /// Cancel a pending async request.
@@ -632,12 +675,7 @@ impl<H: VimHost> VimSession<H> {
         host_requests.extend(self.drain_pending());
         self.unfold_hidden_cursor();
 
-        Some(ProcessResult {
-            consumed: pending.is_some(),
-            host_requests,
-            deferred_actions: std::mem::take(&mut self.pending_deferred),
-            replayed: self.engine.take_replayed(),
-        })
+        Some(self.pass_result(pending.is_some(), host_requests))
     }
 
     /// Number of pending (unfulfilled) async requests.
@@ -805,11 +843,12 @@ impl<H: VimHost> VimSession<H> {
         edit: crate::execution::ExternalEdit,
         typed_key: Option<KeyEvent>,
     ) -> ProcessResult {
-        let _ = self.engine.take_replayed();
+        self.start_pass();
         let response = match typed_key {
             Some(key) => self.engine.reconcile_typed_edit(edit, key),
             None => self.engine.apply_external_edit(edit),
         };
+        self.engine.set_typed(typed_key.is_some());
         let consumed = response.consumed();
         let pre_text = self.text_before_internal_nodes();
         self.deliver_effects(response.effects());
@@ -822,12 +861,7 @@ impl<H: VimHost> VimSession<H> {
             self.unfold_hidden_cursor();
         }
 
-        ProcessResult {
-            consumed,
-            host_requests,
-            deferred_actions: std::mem::take(&mut self.pending_deferred),
-            replayed: self.engine.take_replayed(),
-        }
+        self.pass_result(consumed, host_requests)
     }
 
     /// Save per-buffer state before leaving a buffer.
@@ -871,12 +905,7 @@ impl<H: VimHost> VimSession<H> {
         let drain_requests = self.drain_pending();
         host_requests.extend(drain_requests);
 
-        ProcessResult {
-            consumed,
-            host_requests,
-            deferred_actions: std::mem::take(&mut self.pending_deferred),
-            replayed: self.engine.take_replayed(),
-        }
+        self.pass_result(consumed, host_requests)
     }
 
     /// Tell the engine the host moved its caret to `pos` itself, and why.
@@ -898,12 +927,7 @@ impl<H: VimHost> VimSession<H> {
         let mut host_requests = Vec::new();
         self.handle_sync_requests(response.host_requests(), &mut host_requests, 0);
 
-        ProcessResult {
-            consumed,
-            host_requests,
-            deferred_actions: std::mem::take(&mut self.pending_deferred),
-            replayed: self.engine.take_replayed(),
-        }
+        self.pass_result(consumed, host_requests)
     }
 
     /// Process a mouse selection (drag) at the given anchor and head byte offsets.
@@ -932,12 +956,7 @@ impl<H: VimHost> VimSession<H> {
         let drain_requests = self.drain_pending();
         host_requests.extend(drain_requests);
 
-        ProcessResult {
-            consumed,
-            host_requests,
-            deferred_actions: std::mem::take(&mut self.pending_deferred),
-            replayed: self.engine.take_replayed(),
-        }
+        self.pass_result(consumed, host_requests)
     }
 
     // ── Internal ─────────────────────────────────────────────────────────

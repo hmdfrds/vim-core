@@ -257,6 +257,8 @@ pub struct VimEngine {
     whole_text_copies: u64,
     /// A replayed key was processed since the session last asked.
     replayed: bool,
+    /// The user typed the last key that ran, or that was left to the host.
+    typed: bool,
     /// What the last external edit that made an undo node of its own
     /// replaced: its offset, the text it deleted and the length it put in.
     external_edit_undo: Option<(usize, String, usize)>,
@@ -672,6 +674,7 @@ impl VimEngine {
             self.replayed = true;
         }
         self.typeahead.key_flags = drained_flags.unwrap_or_else(TypeaheadFlags::user_typed);
+        let typed_before = std::mem::replace(&mut self.typed, self.typeahead.key_flags.by_user());
         self.typeahead.stroke_note = None;
         self.typeahead.skip_stroke = false;
         self.typeahead.key_drained = drained_flags.is_some();
@@ -892,6 +895,7 @@ impl VimEngine {
                 ResolveResult::Pending => {
                     // Vim getchar.c `handle_mapping()` records every typed
                     // key of a left-hand side, this one too.
+                    self.typed = typed_before;
                     let mut response = Response::pending_response();
                     if !self.fork_active
                         && was_recording
@@ -902,13 +906,17 @@ impl VimEngine {
                     }
                     return response;
                 }
-                ResolveResult::Consumed => return Response::consumed_empty(),
+                ResolveResult::Consumed => {
+                    self.typed = false;
+                    return Response::consumed_empty();
+                }
                 ResolveResult::ExprMapping {
                     expression,
                     kind,
                     mode: mapping_mode,
                     silent,
                 } => {
+                    self.typed = false;
                     let tags = self.typeahead.buffer.resolved_tags().clone();
                     return self.handle_expr_mapping(expression, mapping_mode, kind, silent, tags);
                 }
@@ -932,6 +940,8 @@ impl VimEngine {
         }
 
         self.note_key_tags();
+        self.typed = resolved_flags.by_user();
+        self.replayed |= !self.typed;
         // A key a mapping gave is replayed, like a drained one.
         self.typeahead.key_drained |=
             resolved_key != key || !resolved_flags.contains(TypeaheadFlags::TYPED);

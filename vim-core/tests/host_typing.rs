@@ -1449,6 +1449,21 @@ fn host_typed_keys_after_ctrl_o_are_one_undo_step() {
     }
 }
 
+/// A key the host typed itself is the user's; an edit it made for no key
+/// is not.
+#[test]
+fn a_result_says_the_user_typed_a_live_key() {
+    let mut s = editor("abc\n", 1);
+    feed(&mut s, "i");
+    let key = KeyEvent::char('x');
+    let edit = s.host_mut().type_one(key);
+    let result = s.reconcile_typed_edit(edit, key);
+    assert!(result.typed && !result.replayed);
+    let edit = s.host_mut().type_one(key);
+    let result = s.notify_external_edit(edit);
+    assert!(!result.typed && !result.replayed);
+}
+
 /// A macro the host rejects leaves the Insert it opened, at its first, a
 /// middle and its last key: one warning, and what it typed is one undo
 /// step.
