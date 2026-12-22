@@ -26,6 +26,7 @@ use crate::commands::helpers::{self, CharClass};
 use crate::commands::selections::{manipulation, refinement};
 use crate::effects::Effect;
 use crate::errors::VimError;
+use crate::primitives::text_util::snap_to_char_boundary;
 use crate::primitives::{Direction, Offset, SelectionRange, Selections, WordCharSet, WordKind};
 use crate::regex::VimRegex;
 use crate::state::MatchSearchState;
@@ -662,7 +663,10 @@ fn find_next_match_skipping(
     match direction {
         Direction::Forward => {
             // Phase 1: search from start_offset to end of document.
-            let clamped = start_offset.min(text.len());
+            let mut clamped = start_offset.min(text.len());
+            while !text.is_char_boundary(clamped) {
+                clamped += 1;
+            }
             if let Some(search_slice) = text.get(clamped..) {
                 for (pos, _) in search_slice.match_indices(pattern) {
                     let abs_pos = clamped + pos;
@@ -684,7 +688,7 @@ fn find_next_match_skipping(
         }
         Direction::Backward => {
             // Phase 1: search backward from start_offset to beginning.
-            let clamped = start_offset.min(text.len());
+            let clamped = snap_to_char_boundary(text, start_offset);
             if let Some(search_slice) = text.get(..clamped) {
                 // Find all matches in the slice, take the last valid one.
                 let mut last_valid = None;
@@ -720,7 +724,7 @@ fn find_next_match_skipping(
 /// Returns the word slice, or `VimError::NoStringUnderCursor` if the cursor
 /// is not on a word character.
 fn extract_word_under_cursor(text: &str, offset: usize) -> Result<&str, VimError> {
-    let clamped = offset.min(text.len().saturating_sub(1));
+    let clamped = offset.min(helpers::prev_char_boundary(text, text.len()));
     let word_chars = WordCharSet::default_vim();
 
     // Check that the character at cursor is a word character.
@@ -2083,5 +2087,15 @@ mod tests {
         assert!(heads.contains(&0));
         assert!(heads.contains(&4));
         assert!(heads.contains(&8));
+    }
+
+    #[test]
+    fn next_match_from_a_multibyte_cursor() {
+        assert_eq!(extract_word_under_cursor("a é", 4).ok(), Some("é"));
+        let skip = std::collections::HashSet::from([0]);
+        for (from, way) in [(1, Direction::Forward), (4, Direction::Backward)] {
+            let found = find_next_match_skipping("é é", "é", from, way, &skip, false);
+            assert_eq!(found, Some(3), "{way:?}");
+        }
     }
 }

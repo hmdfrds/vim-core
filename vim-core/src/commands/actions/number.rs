@@ -477,7 +477,7 @@ fn execute_visual_change_number(
 /// behavior where e.g. selecting just "9" of "999" increments only that "9".
 fn find_number_in_range(text: &str, start: usize, end: usize) -> Option<NumberMatch> {
     // Extract the substring for the selection range (inclusive end)
-    let range_end = (end + 1).min(text.len());
+    let range_end = crate::primitives::next_char_boundary(text, end);
     let slice = &text[start..range_end];
 
     // Find a number within the slice, then adjust offsets back to absolute

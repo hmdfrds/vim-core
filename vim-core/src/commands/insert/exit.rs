@@ -24,13 +24,8 @@ pub fn compute_exit_cursor(ctx: &InsertExitContext<'_>) -> usize {
     // when an o or O that typed nothing joined its line back.
     let grapheme_len = if last_char_is_newline {
         0 // Don't move back past newline
-    } else if !ctx.accumulated_text.is_empty() {
-        ctx.accumulated_text
-            .graphemes(true)
-            .next_back()
-            .map_or(1, str::len)
     } else {
-        // Use grapheme length from document text for multibyte chars
+        // Not the typed text: CTRL-W and CTRL-U can have deleted it.
         let before_cursor = &ctx.text[..insert_offset.min(ctx.text.len())];
         before_cursor
             .graphemes(true)

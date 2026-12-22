@@ -434,6 +434,7 @@ pub fn cursor_after_delete(
     motion_type: MotionType,
     cursor: Offset,
 ) -> Offset {
+    use crate::primitives::text_util::{prev_char_boundary, snap_to_char_boundary};
     let raw_start = range.start().get();
     let raw_end = range.clamp_end(Offset::new(text.len())).end().get();
 
@@ -473,7 +474,8 @@ pub fn cursor_after_delete(
             if last_line_len == 0 {
                 Offset::new(last_line_start)
             } else {
-                let clamped_col = old_col.min(last_line_len.saturating_sub(1));
+                let last = prev_char_boundary(last_line_text, last_line_len);
+                let clamped_col = snap_to_char_boundary(last_line_text, old_col.min(last));
                 Offset::new(last_line_start + clamped_col)
             }
         } else {
@@ -508,7 +510,8 @@ pub fn cursor_after_delete(
                 let old_col = cursor_pos.saturating_sub(cursor_line_start);
 
                 // Clamp old column to surviving line length
-                let new_col = old_col.min(surviving_line_len.saturating_sub(1));
+                let last = prev_char_boundary(surviving_content, surviving_line_len);
+                let new_col = snap_to_char_boundary(surviving_content, old_col.min(last));
                 Offset::new(start + new_col)
             }
         }

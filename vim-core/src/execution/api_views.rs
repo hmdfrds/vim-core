@@ -11,6 +11,7 @@ use crate::document::Document;
 use crate::execution::engine::VimEngine;
 use crate::execution::host_api::VimHost;
 use crate::primitives::byte_delta;
+use crate::primitives::text_util::{next_char_boundary, snap_to_char_boundary};
 use crate::primitives::{
     MarkName, Mode, MotionType, Offset, RegisterContent, RegisterName, SearchDirection,
     SelectionShape, VarScope, VimOptions, VimValue,
@@ -262,7 +263,7 @@ impl<'a> BufferView<'a> {
     #[must_use]
     pub fn find_forward(&self, offset: usize, pattern: &str) -> Option<usize> {
         let text = self.doc.text();
-        let offset = offset.min(text.len());
+        let offset = snap_to_char_boundary(text, offset);
         text[offset..].find(pattern).map(|pos| offset + pos)
     }
 
@@ -273,7 +274,7 @@ impl<'a> BufferView<'a> {
     #[must_use]
     pub fn find_backward(&self, offset: usize, pattern: &str) -> Option<usize> {
         let text = self.doc.text();
-        let offset = offset.min(text.len());
+        let offset = snap_to_char_boundary(text, offset);
         text[..offset].rfind(pattern)
     }
 
@@ -286,7 +287,7 @@ impl<'a> BufferView<'a> {
     #[must_use]
     pub fn find_regex_forward(&self, offset: usize, pattern: &str) -> Option<RegexMatch> {
         let text = self.doc.text();
-        let offset = offset.min(text.len());
+        let offset = snap_to_char_boundary(text, offset);
         let regex = vim_regex::VimRegex::new(pattern).ok()?;
         // Mirrors evolve's api_views. `case_sensitive` is omitted because the
         // builder already defaults it to true, matching the old literal.
@@ -308,7 +309,7 @@ impl<'a> BufferView<'a> {
     #[must_use]
     pub fn find_regex_backward(&self, offset: usize, pattern: &str) -> Option<RegexMatch> {
         let text = self.doc.text();
-        let offset = offset.min(text.len());
+        let offset = snap_to_char_boundary(text, offset);
         let regex = vim_regex::VimRegex::new(pattern).ok()?;
         // Evolve switches this path to the dedicated `find_backward`; the
         // find_all-and-take-last logic below is left as-is so this port changes
@@ -375,12 +376,12 @@ impl<'a> BufferView<'a> {
     #[must_use]
     pub fn find_pair(&self, offset: usize, open: char, close: char) -> Option<(usize, usize)> {
         let text = self.doc.text();
-        let offset = offset.min(text.len().saturating_sub(1));
+        let through = next_char_boundary(text, offset);
 
         // Search backward for unmatched open.
         let mut depth = 0i32;
         let mut open_pos = None;
-        for (i, ch) in text[..=offset].char_indices().rev() {
+        for (i, ch) in text[..through].char_indices().rev() {
             if ch == close {
                 depth += 1;
             }
@@ -418,7 +419,7 @@ impl<'a> BufferView<'a> {
     #[must_use]
     pub fn find_quote(&self, offset: usize, quote: char) -> Option<(usize, usize)> {
         let text = self.doc.text();
-        let offset = offset.min(text.len().saturating_sub(1));
+        let offset = snap_to_char_boundary(text, offset.min(text.len().saturating_sub(1)));
 
         // Find line boundaries.
         let line_start = text[..offset].rfind('\n').map_or(0, |p| p + 1);
@@ -455,7 +456,7 @@ impl<'a> BufferView<'a> {
         }
 
         // Search backward for an opening tag: '<' followed by a tag name.
-        let before = &text[..=offset.min(text.len() - 1)];
+        let before = &text[..next_char_boundary(text, offset)];
         let mut search_pos = before.len();
         loop {
             let open_lt = before[..search_pos].rfind('<')?;
@@ -524,7 +525,7 @@ impl<'a> BufferView<'a> {
                         }
                     }
                 }
-                scan += 1;
+                scan = next_char_boundary(text, scan);
             }
 
             // No matching close tag found for this open tag; try an outer one.
@@ -1366,5 +1367,25 @@ mod tests {
         opts.set_expandtab(false);
         let bv = BufferView::new(&doc, &opts);
         assert_eq!(bv.indent_string(3).as_str(), "\t\t\t");
+    }
+
+    #[test]
+    fn searches_take_any_offset_in_multibyte_text() {
+        let text = "<b>(\"é€\")</b>";
+        let doc = SimpleDocument::new(text);
+        let bv = bv(&doc);
+        for at in 0..=text.len() + 1 {
+            let _ = bv.find_forward(at, "é");
+            let _ = bv.find_backward(at, "é");
+            let _ = bv.find_regex_forward(at, "é");
+            let _ = bv.find_regex_backward(at, "é");
+        }
+        for at in 5..10 {
+            assert_eq!(bv.find_pair(at, '(', ')'), Some((3, 12)), "{at}");
+            assert_eq!(bv.find_quote(at, '"'), Some((4, 11)), "{at}");
+            assert_eq!(bv.find_tag(at).map(|t| t.close_end), Some(16), "{at}");
+        }
+        let empty = SimpleDocument::new("");
+        assert_eq!(super::tests::bv(&empty).find_pair(0, '(', ')'), None);
     }
 }

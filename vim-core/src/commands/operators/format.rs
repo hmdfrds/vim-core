@@ -38,6 +38,7 @@ use crate::commands::insert::wrap::{
 };
 use crate::commands::CommandResult;
 use crate::effects::Effects;
+use crate::primitives::text_util::snap_to_char_boundary;
 use crate::primitives::{
     CommentFlags, CommentPart, CommentSpec, FormatFlags, LeaderMatch, MarkName, Offset, Range,
     VimOptions,
@@ -235,7 +236,7 @@ pub fn execute_keep_cursor(ctx: &OperatorContext<'_>) -> CommandResult {
     let cursor = if from_empty_last_line(ctx) {
         Offset::new(new_text.len())
     } else if ctx.text.as_bytes().get(ctx.cursor.get()) == Some(&b'\n') {
-        Offset::new(cursor.min(new_text.len()))
+        Offset::new(snap_to_char_boundary(&new_text, cursor))
     } else {
         Offset::new(clamp_to_line(&new_text, cursor))
     };

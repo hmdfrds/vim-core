@@ -117,7 +117,7 @@ fn join_lines_impl(text: &str, cursor: Offset, count: u32, style: JoinStyle) -> 
         let cursor_result = if first_newline == line_start {
             Offset::new(line_start)
         } else {
-            Offset::new(first_newline - 1)
+            Offset::new(crate::primitives::prev_char_boundary(text, first_newline))
         };
         let effects = Effects::new()
             .begin_undo_force_entry()
@@ -202,7 +202,9 @@ fn join_lines_impl(text: &str, cursor: Offset, count: u32, style: JoinStyle) -> 
         // If this join adds nothing (empty line, no separator), cursor should
         // be at the last char before the join, not at the join point itself.
         if part.is_empty() && cursor_in_result > line_start {
-            cursor_in_result -= 1;
+            let joined = parts.iter().rev().map(String::as_str);
+            let last = joined.chain([prefix]).find_map(|s| s.chars().next_back());
+            cursor_in_result -= last.map_or(0, char::len_utf8);
         }
 
         parts.push(part);

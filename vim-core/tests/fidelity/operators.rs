@@ -613,3 +613,5 @@ neovim_test!(operators, dvw_last_word_is_exclusive, "foo bar\nx", cursor(0, 4), 
 neovim_test!(operators, dVw_takes_the_whole_line, "abc def\nx", cursor(0, 5), "dVw");
 neovim_test!(operators, shift_w_last_line_after_empty_line, "x\n\n\ty_z\n", cursor(2, 1), ":set noet ts=8 sw=8<CR>>w");
 neovim_test!(operators, gu_underscore_last_line_undo_multibyte, "€\nÉ", cursor(1, 0), "gu_u");
+neovim_test!(operators, join_empty_line_multibyte, "a字\n\nx", "J");
+neovim_test!(operators, gp_at_end_of_text_multibyte, "é", "ylgp");

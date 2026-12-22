@@ -2197,13 +2197,10 @@ const fn host_request_to_window_action(request: &HostRequest) -> Option<WindowNa
 /// Convert byte offset to Position using linear memchr scan.
 ///
 /// Convenience for simple hosts implementing `Document::offset_to_pos`.
-/// Returns None if offset > text.len().
+/// Returns None if offset > text.len() or inside a character.
 #[must_use]
 pub fn simple_offset_to_pos(text: &str, offset: usize) -> Option<crate::primitives::Position> {
-    if offset > text.len() {
-        return None;
-    }
-    let prefix = &text[..offset];
+    let prefix = text.get(..offset)?;
     let line = memchr::memchr_iter(b'\n', prefix.as_bytes()).count();
     let line_start = prefix.rfind('\n').map_or(0, |pos| pos + 1);
     let col = offset - line_start;
