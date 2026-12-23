@@ -37,21 +37,14 @@ pub fn compute_exit_cursor(ctx: &InsertExitContext<'_>) -> usize {
     let line_start = crate::commands::helpers::line_start_for_offset(ctx.text, insert_offset);
     let new_cursor = insert_offset.saturating_sub(grapheme_len).max(line_start);
 
-    // Clamp to valid normal-mode position, but only when insert_offset
-    // is within the original text. Count-repeat (e.g. 3iword<Esc>) extends
-    // insert_offset beyond ctx.text via queued Insert effects; clamping
-    // against the pre-repeat text length would be wrong in that case.
-    let new_cursor = if insert_offset <= ctx.text.len() && !ctx.text.is_empty() {
-        let max_cursor = if ctx.text.ends_with('\n') {
-            ctx.text.len()
-        } else {
-            // Last char may be multi-byte; walk back to its start.
-            crate::primitives::text_util::prev_char_boundary(ctx.text, ctx.text.len())
-        };
-        new_cursor.min(max_cursor)
+    // Clamp to a valid normal-mode position.
+    let max_cursor = if ctx.text.ends_with('\n') {
+        ctx.text.len()
     } else {
-        new_cursor
+        // Last char may be multi-byte; walk back to its start.
+        crate::primitives::text_util::prev_char_boundary(ctx.text, ctx.text.len())
     };
+    let new_cursor = new_cursor.min(max_cursor);
 
     // For block insert/append, override cursor to original block's top-left corner
     if let Some(block_ctx) = ctx.block_insert {
