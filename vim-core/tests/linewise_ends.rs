@@ -322,3 +322,23 @@ proptest! {
         global(&text);
     }
 }
+
+/// Redo of a delete of the last lines goes to the start of the line above,
+/// where the delete left the cursor.
+#[test]
+fn redo_at_the_end_of_the_text() {
+    for (keys, want) in [
+        ("dd", "aa\n|bb"),
+        ("Vd", "aa\n|bb"),
+        (":d<CR>", "aa\n|bb"),
+        ("dk", "|aa"),
+        (":2d<CR>", "aa\n|cc"),
+    ] {
+        let mut s = session("aa\nbb\ncc", 2, 0);
+        press(&mut s, keys);
+        press(&mut s, "u<C-r>");
+        let mut got = s.text().to_owned();
+        got.insert(s.cursor_offset(), '|');
+        assert_eq!(got, want, "{keys}");
+    }
+}

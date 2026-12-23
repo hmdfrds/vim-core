@@ -431,6 +431,24 @@ impl UndoNode {
             }
         }
     }
+
+    /// Where redoing the group puts the first cursor. The line of the edit is
+    /// gone after a delete of the last lines, which leaves the cursor above.
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "cursors_before is always non-empty"
+    )]
+    fn redo_cursor(&self) -> Offset {
+        use crate::primitives::UndoCursorStrategy;
+        let edit = self.first_edit_offset.unwrap_or(self.cursors_before[0]);
+        let above = matches!(self.cursor_strategy, UndoCursorStrategy::At(_))
+            && self.cursors_before.len() == 1;
+        if above {
+            edit.min(self.cursor_after)
+        } else {
+            edit
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1602,7 +1620,7 @@ impl UndoTree {
             if node.cursor_strategy == crate::primitives::UndoCursorStrategy::EntryPosition {
                 node.cursors_before.clone()
             } else {
-                let primary = node.first_edit_offset.unwrap_or(node.cursors_before[0]);
+                let primary = node.redo_cursor();
                 let mut result = SmallVec::with_capacity(node.cursors_before.len());
                 result.push(primary);
                 if node.cursors_before.len() > 1 {

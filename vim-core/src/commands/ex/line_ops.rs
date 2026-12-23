@@ -42,11 +42,24 @@ pub fn delete(range: &ExRange, register: Option<RegisterName>, ctx: &ExContext) 
             (start_offset, end_offset)
         };
 
-    // Build delete effects (cursor + message are shared for all register paths)
     let deleting_at_end = actual_start != start_offset;
+
+    // Cursor position after delete: if we deleted at end of document, go to
+    // start of the new last line; otherwise stay at original start.
+    let delete_len = actual_start.distance(actual_end);
+    let new_text_len = ctx.text.len() - delete_len;
+    let cursor_pos = if actual_start.get() >= new_text_len && new_text_len > 0 {
+        let remaining = &ctx.text[..actual_start.get()];
+        let last_nl = remaining.rfind('\n').map_or(0, |p| p + 1);
+        Offset::new(last_nl)
+    } else {
+        start_offset
+    };
+    // Build delete effects (cursor + message are shared for all register paths)
     let mut effects = Effects::new()
         .begin_undo_at(start_offset)
         .delete(Range::new(actual_start, actual_end))
+        .set_cursor(cursor_pos)
         .end_undo();
 
     // When deleting at the end of the document, the delete range was extended
@@ -76,21 +89,9 @@ pub fn delete(range: &ExRange, register: Option<RegisterName>, ctx: &ExContext) 
         );
     }
 
-    // Cursor position after delete: if we deleted at end of document, go to
-    // start of the new last line; otherwise stay at original start.
-    let delete_len = actual_start.distance(actual_end);
-    let new_text_len = ctx.text.len() - delete_len;
-    let cursor_pos = if actual_start.get() >= new_text_len && new_text_len > 0 {
-        let remaining = &ctx.text[..actual_start.get()];
-        let last_nl = remaining.rfind('\n').map_or(0, |p| p + 1);
-        Offset::new(last_nl)
-    } else {
-        start_offset
-    };
     // Neovim resets curswant after :d because the cursor lands at column 0
     // (or the first non-blank). Emit SetStickyColumn to match.
     let cursor_col = crate::commands::helpers::column_of(ctx.text, cursor_pos.get());
-    effects = effects.set_cursor(cursor_pos);
     effects.push(crate::effects::Effect::SetStickyColumn {
         column: Some(crate::primitives::VirtualColumn::new(cursor_col)),
     });
