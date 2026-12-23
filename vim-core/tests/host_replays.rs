@@ -1103,6 +1103,122 @@ proptest! {
     }
 }
 
+/// Where an edit's side of `n` characters and `breaks` line breaks ends on
+/// the replay's lines, from `at`: as many lines, stopped at the first and
+/// last one, then at most `n` characters there, those next to the lines
+/// between. It never turns back.
+fn side(text: &str, at: usize, (n, breaks): (usize, usize), back: bool) -> usize {
+    let lines: Vec<Vec<char>> = text.split('\n').map(|l| l.chars().collect()).collect();
+    let (line, col) = cell(text, at);
+    if breaks == 0 {
+        let col = if back {
+            col.saturating_sub(n)
+        } else {
+            (col + n).min(lines[line].len())
+        };
+        return offset(text, (line, col));
+    }
+    if back {
+        let line = line.saturating_sub(breaks);
+        let col = lines[line].len().saturating_sub(n);
+        offset(text, (line, col)).min(at)
+    } else {
+        let line = (line + breaks).min(lines.len() - 1);
+        offset(text, (line, n.min(lines[line].len()))).max(at)
+    }
+}
+
+proptest! {
+    #![proptest_config(Config {
+        cases: 3000,
+        max_global_rejects: 6000,
+        rng_seed: RngSeed::Fixed(17),
+        failure_persistence: None,
+        ..Config::default()
+    })]
+
+    /// A replay of an edit the host made around the caret takes as many
+    /// line breaks as live, and on the line it reaches no more characters
+    /// than live.
+    #[test]
+    fn a_replayed_edit_that_joins_lines_is_the_rules(
+        lines in prop::collection::vec(prop::sample::select(LINES), 2..8),
+        start in (0..8usize, 0..12usize),
+        again in (0..8usize, 0..12usize),
+        back in 0..30usize,
+        forward in 0..30usize,
+        with in prop::sample::select(&["", "", "Z", "é\nb", "\n"][..]),
+        caret_at_end in any::<bool>(),
+        dot in any::<bool>(),
+        twice in any::<bool>(),
+    ) {
+        let go = |(line, col): Cell| {
+            let right = if col > 0 { format!("{col}l") } else { String::new() };
+            format!("{}G0{right}", line + 1)
+        };
+        let text = format!("{}\nend", lines.join("\n"));
+        let mut s = editor(&text);
+        press(&mut s, ":sethandler <lt>C-x> i:host<CR>:set noautoindent<CR>");
+        press(&mut s, &format!("{}qai", go(start)));
+        let caret = s.host().cursor;
+        let (mut from, mut to) = (caret, caret);
+        for _ in 0..back {
+            from = before(&text, from);
+        }
+        for _ in 0..forward {
+            to = after(&text, to);
+        }
+        prop_assume!(from != to && text[from..to].contains('\n'));
+        let caret_after = from + if caret_at_end { with.len() } else { 0 };
+        let host = s.host_mut();
+        host.splice(from, to, with);
+        host.cursor = caret_after;
+        let key = parse_keys_from_string("<C-x>")[0];
+        let _ = s.reconcile_typed_edit(typed(from, to, with, caret_after), key);
+        press(&mut s, "<Esc>q");
+
+        let size = |part: &str, back: bool| {
+            let reached = if back { part.split('\n').next() } else { part.rsplit('\n').next() };
+            (reached.unwrap().chars().count(), part.matches('\n').count())
+        };
+        let (back, forward) = (size(&text[from..caret], true), size(&text[caret..to], false));
+        for _ in 0..=usize::from(twice) {
+            let before = s.host().text.clone();
+            prop_assume!(!before.ends_with('\n') && !before.is_empty());
+            press(&mut s, &go(again));
+            let at = s.host().cursor;
+            let (a, b) = (side(&before, at, back, true), side(&before, at, forward, false));
+            let want = format!("{}{with}{}", &before[..a], &before[b..]);
+            press(&mut s, if dot { "." } else { "@a" });
+            let what = format!("{:?} at {caret} {with:?} at {at} in {before:?}", &text[from..to]);
+            prop_assert_eq!(&s.host().text, &want, "{}", what);
+            prop_assert_eq!(s.engine().mode(), Mode::Normal);
+            prop_assert_eq!(s.engine().shadow_text(), Some(s.host().text.as_str()));
+            prop_assert!(s.host().warnings.is_empty(), "{:?}", s.host().warnings);
+        }
+    }
+}
+
+/// A line the host cut (Godot's `<C-x>` without a selection) is one line on
+/// the replay's lines too, whatever its length.
+#[test]
+fn a_replayed_line_cut_takes_one_line() {
+    for (enter, replay) in [("i", "0."), ("qai", "0@a")] {
+        let mut s = editor("abcdefgh\nab\ncd\n0123456789012");
+        press(&mut s, ":sethandler <lt>C-x> i:host<CR>");
+        press(&mut s, enter);
+        s.host_mut().splice(0, 9, "");
+        let key = parse_keys_from_string("<C-x>")[0];
+        let _ = s.reconcile_typed_edit(typed(0, 9, "", 0), key);
+        press(&mut s, "<Esc>");
+        if replay == "0@a" {
+            press(&mut s, "q");
+        }
+        press(&mut s, replay);
+        assert_eq!(s.host().text, "cd\n0123456789012", "{replay}");
+    }
+}
+
 /// `<Del>` at a line's end joins the next line in a macro as it does live
 /// (edit.c `ins_del()`); inside a line it takes one character.
 #[test]

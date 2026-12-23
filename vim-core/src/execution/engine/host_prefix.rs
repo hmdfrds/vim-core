@@ -369,7 +369,8 @@ impl VimEngine {
         let retract = InsertStroke::Edit {
             back: count(&text[start..caret]),
             forward: count(&text[caret..end]),
-            joined: 0,
+            back_lines: 0,
+            forward_lines: 0,
             text: VimString::default(),
             cursor: 0,
         };

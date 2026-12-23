@@ -65,6 +65,10 @@ fn count(s: &str) -> usize {
     s.chars().count()
 }
 
+fn to_u32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
 /// The offset `n` characters into `line`, or its end.
 fn char_offset(line: &str, n: usize) -> usize {
     line.char_indices().nth(n).map_or(line.len(), |(i, _)| i)
@@ -89,6 +93,43 @@ fn line_from(text: &str, at: usize, lines: i64) -> usize {
         start = next;
     }
     start
+}
+
+/// The size of the text `span` an edit deleted after the caret: the
+/// characters on its last line, and its line breaks.
+pub(super) fn extent_forward(span: &str) -> (u32, u32) {
+    let last = span.rsplit('\n').next().unwrap_or(span);
+    (to_u32(count(last)), to_u32(span.matches('\n').count()))
+}
+
+/// The same for text before the caret, with the characters at the end of
+/// the first line it reached back to.
+pub(super) fn extent_back(span: &str) -> (u32, u32) {
+    let first = span.split('\n').next().unwrap_or(span);
+    (to_u32(count(first)), to_u32(span.matches('\n').count()))
+}
+
+/// Where an edit of that size after the caret `at` ends in `text`: as a
+/// selection does, as many lines down and no further on the last one.
+pub(super) fn reach_forward(text: &str, at: usize, chars: u32, lines: u32) -> usize {
+    let to = if lines == 0 {
+        MoveTo::Chars(i64::from(chars))
+    } else {
+        MoveTo::Column(chars)
+    };
+    let lines = i64::from(lines);
+    TextMove { lines, to }.from(text, at)
+}
+
+/// The same back from `at`, counted from the end of the line it reaches.
+pub(super) fn reach_back(text: &str, at: usize, chars: u32, lines: u32) -> usize {
+    if lines == 0 {
+        return TextMove::chars(-i64::from(chars)).from(text, at);
+    }
+    let start = line_from(text, at, -i64::from(lines));
+    let line = &text[start..line_end_for_offset(text, start)];
+    let kept = count(line).saturating_sub(chars as usize);
+    (start + char_offset(line, kept)).min(at)
 }
 
 impl Default for TextMove {
@@ -211,11 +252,10 @@ impl SelectionExtent {
         caret_first: bool,
     ) -> Self {
         let span = text.get(start..end).unwrap_or_default();
-        let last = span.rsplit('\n').next().unwrap_or(span);
-        let n = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let (columns, lines) = extent_forward(span);
         Self {
-            lines: n(span.matches('\n').count()),
-            columns: n(count(last)),
+            lines,
+            columns,
             to_line_end,
             caret_first,
         }
@@ -224,14 +264,10 @@ impl SelectionExtent {
     /// Where a selection of this extent from `at` ends: forward, as Vim
     /// repeats a Visual operator from the cursor.
     pub(super) fn end_from(self, text: &str, at: usize) -> usize {
-        let to = if self.to_line_end {
-            MoveTo::Edge(LineEdge::End)
-        } else if self.lines == 0 {
-            MoveTo::Chars(i64::from(self.columns))
-        } else {
-            MoveTo::Column(self.columns)
-        };
-        let lines = i64::from(self.lines);
+        if !self.to_line_end {
+            return reach_forward(text, at, self.columns, self.lines);
+        }
+        let (lines, to) = (i64::from(self.lines), MoveTo::Edge(LineEdge::End));
         TextMove { lines, to }.from(text, at)
     }
 }
@@ -300,6 +336,27 @@ mod tests {
         assert_eq!(LineEdge::reached(TEXT, 9, true), Some(LineEdge::Start));
         assert_eq!(LineEdge::reached(TEXT, 7, false), Some(LineEdge::End));
         assert_eq!(LineEdge::reached(TEXT, 5, false), None);
+    }
+
+    /// The size of an edit is as many lines, then only the characters it
+    /// took on the last one.
+    #[test]
+    fn an_edit_reaches_as_many_lines() {
+        assert_eq!(extent_forward("ab\ncd\né"), (1, 2));
+        assert_eq!(extent_back("ab\ncd\né"), (2, 2));
+        assert_eq!(extent_back("aé"), (2, 0));
+        for (at, chars, lines, forward, back) in [
+            (0, 9, 0, 7, 0),
+            (3, 0, 1, 8, 3),
+            (9, 2, 1, 20, 8),
+            (18, 2, 1, 20, 13),
+            (18, 9, 2, 22, 8),
+            (18, 2, 9, 20, 5),
+        ] {
+            let tag = format!("{chars} {lines} from {at}");
+            assert_eq!(reach_forward(TEXT, at, chars, lines), forward, "{tag}");
+            assert_eq!(reach_back(TEXT, at, chars, lines), back, "{tag}");
+        }
     }
 
     #[test]

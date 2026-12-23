@@ -258,7 +258,8 @@ impl VimEngine {
                     crate::state::InsertStroke::Edit {
                         back: 0,
                         forward: n,
-                        joined: 0,
+                        back_lines: 0,
+                        forward_lines: 0,
                         text: typed,
                         cursor: n,
                     },

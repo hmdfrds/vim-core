@@ -451,7 +451,8 @@ impl VimEngine {
         self.typeahead.stroke_note = Some(InsertStroke::Edit {
             back,
             forward: 0,
-            joined: 0,
+            back_lines: 0,
+            forward_lines: 0,
             cursor: char_count(&replacement),
             text: replacement,
         });

@@ -61,14 +61,16 @@ pub(in crate::execution::engine) enum MacroEntry {
 
 /// An edit a macro makes again: the cursor moves by `jump`, then `back`
 /// characters before it and `forward` after it are replaced by `text`, with
-/// the cursor left `cursor` characters into `text`. The characters stop at
-/// the line's ends after `joined` line breaks.
+/// the cursor left `cursor` characters into `text`. `back_lines` and
+/// `forward_lines` are as for
+/// [`InsertStroke::Edit`](crate::state::InsertStroke::Edit).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(in crate::execution::engine) struct MacroEdit {
     pub jump: TextMove,
     pub back: u32,
+    pub back_lines: u32,
     pub forward: u32,
-    pub joined: u32,
+    pub forward_lines: u32,
     pub text: crate::VimString,
     pub cursor: u32,
 }
@@ -384,11 +386,14 @@ pub(in crate::execution::engine) fn parse_text_block(
     if let Some(b'e' | b'E') = bytes.get(at) {
         let joins = bytes.get(at) == Some(&b'E');
         at += 1;
-        let joined = if joins {
-            u32::try_from(field(&mut at)?).ok()?
-        } else {
-            0
+        let mut lines = || -> Option<u32> {
+            if joins {
+                u32::try_from(field(&mut at)?).ok()
+            } else {
+                Some(0)
+            }
         };
+        let (back_lines, forward_lines) = (lines()?, lines()?);
         let jump = take_move(&mut at)?;
         let back = u32::try_from(field(&mut at)?).ok()?;
         let forward = u32::try_from(field(&mut at)?).ok()?;
@@ -398,8 +403,9 @@ pub(in crate::execution::engine) fn parse_text_block(
         let edit = MacroEdit {
             jump,
             back,
+            back_lines,
             forward,
-            joined,
+            forward_lines,
             text: text.as_str().into(),
             cursor,
         };
@@ -1022,8 +1028,9 @@ mod tests {
             Some(Box::new(ReplayStroke::MacroEdit(MacroEdit {
                 jump: TextMove::chars(-2),
                 back: 3,
+                back_lines: 0,
                 forward: 1,
-                joined: 0,
+                forward_lines: 0,
                 text: "\u{e9}".into(),
                 cursor: 1,
             })))
@@ -1039,12 +1046,13 @@ mod tests {
     #[test]
     fn edit_entries_round_trip() {
         use super::super::recording::append_edit;
-        for joined in [0, 2] {
+        for (back_lines, forward_lines) in [(0, 0), (2, 0), (0, 1), (12, 3)] {
             let edit = MacroEdit {
                 jump: TextMove::chars(-4),
                 back: 3,
+                back_lines,
                 forward: 0,
-                joined,
+                forward_lines,
                 text: "a:b\u{16}\u{16}".into(),
                 cursor: 2,
             };

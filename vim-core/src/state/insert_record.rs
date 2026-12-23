@@ -45,15 +45,20 @@ pub enum InsertStroke {
     Key(KeyEvent),
     /// An edit at the caret, made again as it was: `back` and `forward`
     /// characters deleted before and after the caret, `text` inserted
-    /// there, and the caret left `cursor` characters into `text`. Both
-    /// stop at the line's ends after `joined` line breaks.
+    /// there, and the caret left `cursor` characters into `text`. A side
+    /// without line breaks stays on the caret's line. One with them goes
+    /// over as many, then takes its characters on the line it reaches.
     Edit {
-        /// Characters deleted before the caret.
+        /// Characters deleted before the caret, those at the end of the
+        /// first line with `back_lines`.
         back: u32,
-        /// Characters deleted after the caret.
+        /// Line breaks deleted before the caret.
+        back_lines: u32,
+        /// Characters deleted after the caret, those at the start of the
+        /// last line with `forward_lines`.
         forward: u32,
-        /// Line breaks among the characters deleted.
-        joined: u32,
+        /// Line breaks deleted after the caret.
+        forward_lines: u32,
         /// Text inserted at the caret.
         text: VimString,
         /// Where the caret ends, in characters from the start of `text`.

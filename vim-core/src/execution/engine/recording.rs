@@ -12,7 +12,7 @@ use crate::keymap::{Key, KeyEvent, Modifiers};
 use crate::primitives::{MotionType, Range, RegisterName};
 
 use super::macro_replay::{MacroEdit, MacroSelected};
-use super::text_move::TextMove;
+use super::text_move::{extent_back, extent_forward, TextMove};
 
 /// Safety cap: maximum recorded keystrokes before auto-stop.
 /// Prevents unbounded memory growth from pathological macros.
@@ -152,12 +152,12 @@ pub(super) fn append_text_block(buf: &mut String, text: &str, cursor_offset: usi
 /// Append an edit entry: `\x16\x16e<move>:<back>:<forward>:<cursor>:<len>:<text>`,
 /// `move` as [`TextMove`] writes it and all counts in characters except
 /// `len`, the bytes of `text`. An edit that joined lines starts with
-/// `E<joined>:` instead of `e`.
+/// `E<back_lines>:<forward_lines>:` instead of `e`.
 pub(super) fn append_edit(buf: &mut String, edit: &super::macro_replay::MacroEdit) {
     buf.push(CTRL_V);
     buf.push(CTRL_V);
-    if edit.joined > 0 {
-        let _ = write!(buf, "E{}:", edit.joined);
+    if edit.back_lines > 0 || edit.forward_lines > 0 {
+        let _ = write!(buf, "E{}:{}:", edit.back_lines, edit.forward_lines);
     } else {
         buf.push('e');
     }
@@ -213,11 +213,14 @@ pub(super) fn macro_edit(
         end
     };
     let rel = caret_after.saturating_sub(start).min(inserted.len());
+    let (back, back_lines) = extent_back(span(start, at));
+    let (forward, forward_lines) = extent_forward(span(at, end));
     super::macro_replay::MacroEdit {
         jump: TextMove::between(pre, anchor, at, None),
-        back: count(span(start, at)),
-        forward: count(span(at, end)),
-        joined: u32::try_from(span(start, end).matches('\n').count()).unwrap_or(u32::MAX),
+        back,
+        back_lines,
+        forward,
+        forward_lines,
         cursor: count(inserted.get(..rel).unwrap_or_default()),
         text: inserted.into(),
     }

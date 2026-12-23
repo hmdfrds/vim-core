@@ -5,6 +5,7 @@
 use std::num::NonZeroU32;
 
 use super::macro_replay::{MacroEdit, MacroSelected};
+use super::text_move::{extent_back, extent_forward, reach_back, reach_forward};
 use super::typeahead::{TypeaheadEntry, TypeaheadFlags};
 use super::{Response, VimEngine};
 use crate::commands::actions::indent::shift_indent;
@@ -66,10 +67,6 @@ fn char_count(s: &str) -> u32 {
     u32::try_from(s.chars().count()).unwrap_or(u32::MAX)
 }
 
-fn line_breaks(s: &str) -> u32 {
-    u32::try_from(s.matches('\n').count()).unwrap_or(u32::MAX)
-}
-
 /// Close the record at a caret move: what it holds becomes the last change
 /// (edit.c `start_arrow()`).
 pub(crate) fn close_insert_record(state: &mut VimState) {
@@ -123,12 +120,10 @@ pub(crate) fn edit_stroke(
     caret_after: usize,
 ) -> (InsertStroke, bool) {
     let end = offset.saturating_add(old_len).min(pre.len());
-    let span = |a: usize, b: usize| pre.get(a..b).map_or(0, char_count);
     let at = caret.filter(|&c| offset <= c && c <= end && pre.is_char_boundary(c));
-    let (back, forward) = match at {
-        Some(c) => (span(offset, c), span(c, end)),
-        None => (span(offset, end), 0),
-    };
+    let from = at.unwrap_or(end);
+    let (back, back_lines) = extent_back(pre.get(offset..from).unwrap_or_default());
+    let (forward, forward_lines) = extent_forward(pre.get(from..end).unwrap_or_default());
     let rel = caret_after.saturating_sub(offset).min(inserted.len());
     let cursor = inserted
         .get(..rel)
@@ -136,8 +131,9 @@ pub(crate) fn edit_stroke(
     (
         InsertStroke::Edit {
             back,
+            back_lines,
             forward,
-            joined: line_breaks(pre.get(offset..end).unwrap_or_default()),
+            forward_lines,
             text: inserted.into(),
             cursor,
         },
@@ -160,13 +156,15 @@ fn caret_step(
         return None;
     }
     let (from, to) = (offset.min(caret_after), offset.max(caret_after));
-    let passed = pre.get(from..to)?;
+    // Over a line break there is no text of the replay's lines to put back.
+    let passed = pre.get(from..to).filter(|s| !s.contains('\n'))?;
     let n = char_count(passed);
     let forward = caret_after > offset;
     Some(InsertStroke::Edit {
         back: if forward { 0 } else { n },
+        back_lines: 0,
         forward: if forward { n } else { 0 },
-        joined: line_breaks(passed),
+        forward_lines: 0,
         text: passed.into(),
         cursor: if forward { n } else { 0 },
     })
@@ -428,9 +426,8 @@ fn effects_stroke(pre: &str, caret: usize, effects: &[Effect]) -> Option<InsertS
 }
 
 /// Byte offset `n` characters before (`back`) or after `at` in `text`, on
-/// the line of `at` once `breaks` line breaks are passed. Those passed are
-/// taken from `breaks`.
-fn step_chars(text: &str, at: usize, n: u32, back: bool, breaks: &mut u32) -> usize {
+/// any line.
+fn step_chars(text: &str, at: usize, n: u32, back: bool) -> usize {
     let mut to = at;
     for _ in 0..n {
         let c = if back {
@@ -441,12 +438,6 @@ fn step_chars(text: &str, at: usize, n: u32, back: bool, breaks: &mut u32) -> us
         let Some(c) = c else {
             break;
         };
-        if c == '\n' {
-            if *breaks == 0 {
-                break;
-            }
-            *breaks -= 1;
-        }
         to = if back {
             to - c.len_utf8()
         } else {
@@ -539,8 +530,9 @@ impl VimEngine {
                     (inserting && !edit.jump.is_none()).then(|| self.replay_caret_jump(caret, ctx));
                 let made = InsertStroke::Edit {
                     back: edit.back,
+                    back_lines: edit.back_lines,
                     forward: edit.forward,
-                    joined: edit.joined,
+                    forward_lines: edit.forward_lines,
                     text: edit.text,
                     cursor: edit.cursor,
                 };
@@ -603,8 +595,8 @@ impl VimEngine {
             }
             ReplayStroke::HandedBack(end, typed) => {
                 let other = match end {
-                    SelectionEnd::Before(n) => step_chars(text, at, n, true, &mut { u32::MAX }),
-                    SelectionEnd::After(n) => step_chars(text, at, n, false, &mut { u32::MAX }),
+                    SelectionEnd::Before(n) => step_chars(text, at, n, true),
+                    SelectionEnd::After(n) => step_chars(text, at, n, false),
                 };
                 self.replay_selected(typed, flags, text, at, other)
             }
@@ -806,18 +798,18 @@ impl VimEngine {
     ) -> Response {
         let InsertStroke::Edit {
             back,
+            back_lines,
             forward,
-            joined,
+            forward_lines,
             text: ref inserted,
             cursor,
         } = stroke
         else {
             return Response::ignored();
         };
-        let mut breaks = joined;
-        let start = step_chars(text, caret, back, true, &mut breaks);
-        let end = step_chars(text, caret, forward, false, &mut breaks);
-        let caret_after = start + step_chars(inserted, 0, cursor, false, &mut { u32::MAX });
+        let start = reach_back(text, caret, back, back_lines);
+        let end = reach_forward(text, caret, forward, forward_lines);
+        let caret_after = start + step_chars(inserted, 0, cursor, false);
         let response = self.replay_span(text, start, end, inserted, caret_after);
         if flags.contains(TypeaheadFlags::RETRACT) {
             self.restore_after_retract();
@@ -990,8 +982,9 @@ mod tests {
             stroke,
             InsertStroke::Edit {
                 back: 1,
+                back_lines: 0,
                 forward: 1,
-                joined: 0,
+                forward_lines: 0,
                 text: "xy".into(),
                 cursor: 2
             }
@@ -1072,18 +1065,16 @@ mod tests {
     }
 
     #[test]
-    fn steps_count_characters_and_stop_at_line_ends() {
-        for (at, n, back, breaks, want) in [
-            (3, 1, true, 0, 1),
-            (1, 1, false, 0, 3),
-            (1, 0, true, 0, 1),
-            (1, 9, false, 0, 4),
-            (1, 9, false, 1, 6),
-            (6, 9, true, 0, 5),
-            (6, 2, true, 1, 4),
+    fn steps_count_characters() {
+        for (at, n, back, want) in [
+            (3, 1, true, 1),
+            (1, 1, false, 3),
+            (1, 0, true, 1),
+            (1, 9, false, 6),
+            (6, 2, true, 4),
         ] {
-            let got = step_chars("aéb\nc", at, n, back, &mut { breaks });
-            assert_eq!(got, want, "{n} from {at}, back {back}, {breaks} breaks");
+            let got = step_chars("aéb\nc", at, n, back);
+            assert_eq!(got, want, "{n} from {at}, back {back}");
         }
     }
 }

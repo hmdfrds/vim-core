@@ -1741,7 +1741,8 @@ impl VimEngine {
             self.typeahead.stroke_note = Some(crate::state::InsertStroke::Edit {
                 back,
                 forward: 0,
-                joined: 0,
+                back_lines: 0,
+                forward_lines: 0,
                 text: typed,
                 cursor: typed_chars,
             });
@@ -2084,7 +2085,8 @@ impl VimEngine {
             crate::state::InsertStroke::Edit {
                 back: chars(&text[word_start..cursor]),
                 forward: 0,
-                joined: 0,
+                back_lines: 0,
+                forward_lines: 0,
                 text: replacement.clone(),
                 cursor: chars(&replacement),
             },

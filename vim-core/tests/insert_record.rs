@@ -187,7 +187,8 @@ fn host_keys_record_keys_and_edits() {
             InsertStroke::Edit {
                 back: 0,
                 forward: 0,
-                joined: 0,
+                back_lines: 0,
+                forward_lines: 0,
                 text: "()".into(),
                 cursor: 1
             },
