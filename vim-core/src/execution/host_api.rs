@@ -195,8 +195,8 @@ pub trait VimHost: Document {
     /// whose live route is the host's (see [`HostTypeRequest`]). Effects
     /// before the key were applied already, so the host types into current
     /// text. Report what the key did with [`HostTypeOutcome::Typed`];
-    /// [`HostTypeOutcome::Unsupported`] lets the engine type it, or stops
-    /// the replay when the engine has no rule for the key;
+    /// [`HostTypeOutcome::Unsupported`] lets the engine type it, or, when
+    /// the engine has no rule for the key, stops a macro or `.`;
     /// [`HostTypeOutcome::Rejected`] stops the replay.
     ///
     /// Default: `Unsupported`.
@@ -1735,7 +1735,7 @@ pub enum HostCapability {
     /// abbreviation or breaks the line at `'textwidth'` goes back to the
     /// typeahead after the engine's part, to be typed the same way.
     /// When absent: the engine types every replayed key, and one Insert mode
-    /// does not act on stops the replay.
+    /// does not act on stops the replay of a macro or `.`.
     ///
     /// Implies [`HostCapability::NativeInsert`]. Not part of
     /// [`HostCapabilitySet::FULL`]: a host turns it on by name.

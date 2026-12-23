@@ -66,8 +66,9 @@ pub enum HostTypeOutcome {
     Typed(ExternalEdit),
     /// The host cannot type now (no focus, read-only, a composition open),
     /// or not this key: the engine types it with its own rules. It has none
-    /// for a key Insert mode does not act on, which stops the replay as
-    /// [`Rejected`](Self::Rejected) does.
+    /// for a key Insert mode does not act on: the replay of a macro or `.`
+    /// stops as for [`Rejected`](Self::Rejected), a mapping and `:normal` go
+    /// on without the key.
     Unsupported,
     /// The host delivered the key and nothing took it: the replay stops
     /// with a message, the text left as typed so far. A replay that opened

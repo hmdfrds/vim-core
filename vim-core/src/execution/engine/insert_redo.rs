@@ -842,7 +842,8 @@ impl VimEngine {
         caret: usize,
         other: usize,
     ) -> Response {
-        let kept = flags & (TypeaheadFlags::REDO | TypeaheadFlags::ENGINE_TYPES);
+        let kept = flags
+            & (TypeaheadFlags::REDO | TypeaheadFlags::RECORDED | TypeaheadFlags::ENGINE_TYPES);
         if caret == other {
             if !typed.deletes() {
                 self.typeahead

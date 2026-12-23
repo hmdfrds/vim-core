@@ -1150,6 +1150,35 @@ fn every_replay_asks_the_host_for_its_own_keys() {
     ]);
 }
 
+/// A mapping and `:normal` go on without a key the host does not type:
+/// Vim inserts the name of a key without a rule and goes on (edit.c
+/// `insert_special()`). The keys of a macro or `.` in a mapping still stop.
+#[test]
+fn a_mapping_goes_on_without_a_key_only_the_host_has() {
+    for (setup, keys, want) in [
+        (":inoremap gx foo<lt>F5>bar<CR>", "Agx<Esc>", "abfoobar"),
+        (":imap gx foo<lt>F5>bar<CR>", "Agx<Esc>", "abfoobar"),
+        (":nnoremap gz Ax<lt>C-BS>y<lt>Esc><CR>", "gz", "abxy"),
+        (
+            ":inoremap gx foo<lt>F5>bar<CR>",
+            ":normal Agx<CR>",
+            "abfoobar",
+        ),
+    ] {
+        let mut s = editor("ab");
+        press(&mut s, setup);
+        s.host_mut().types = false;
+        press(&mut s, keys);
+        assert_eq!(s.host().text, want, "{setup} {keys}");
+        assert_eq!(s.engine().mode(), Mode::Normal, "{setup} {keys}");
+    }
+    let mut s = editor("foo bar\nab");
+    press(&mut s, "qaAx<C-BS>y<Esc>qj:nnoremap gz @a<CR>");
+    s.host_mut().types = false;
+    press(&mut s, "gz");
+    assert_eq!(s.host().text, "foo y\nabx");
+}
+
 /// `:sethandler <key> i:vim` gives the key to Vim, which has no rule for it
 /// in Insert mode: the host is not asked, and the replay stops.
 #[test]

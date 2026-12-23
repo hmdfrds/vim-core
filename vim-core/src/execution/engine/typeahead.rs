@@ -136,6 +136,8 @@ bitflags! {
         /// A key the user typed that was put back: without `TYPED`, so it
         /// is not recorded twice.
         const BY_USER    = 0b100_0000_0000;
+        /// A key a macro register holds.
+        const RECORDED   = 0b1000_0000_0000;
     }
 }
 
@@ -176,7 +178,16 @@ impl TypeaheadFlags {
     #[inline]
     #[must_use]
     pub(in crate::execution::engine) const fn macro_key() -> Self {
-        Self::REMAPPABLE
+        Self::REMAPPABLE.union(Self::RECORDED)
+    }
+
+    /// Whether the key is one a recording holds (a macro, `.`, a count,
+    /// `<C-a>`), typed when that was made, rather than one of a mapping,
+    /// `:normal` or the host's keys.
+    #[inline]
+    #[must_use]
+    pub(in crate::execution::engine) const fn recorded(self) -> bool {
+        self.intersects(Self::RECORDED.union(Self::REDO).union(Self::STUFFED))
     }
 
     /// Non-recursive mapping RHS key: noremap, not typed.
@@ -1193,9 +1204,13 @@ mod tests {
     }
 
     #[test]
-    fn flag_recursive_rhs_equals_macro_key() {
-        // Both are just REMAPPABLE — intentionally the same bits.
-        assert_eq!(TypeaheadFlags::recursive_rhs(), TypeaheadFlags::macro_key());
+    fn flag_macro_key_is_a_recorded_recursive_rhs() {
+        assert_eq!(
+            TypeaheadFlags::macro_key(),
+            TypeaheadFlags::recursive_rhs() | TypeaheadFlags::RECORDED
+        );
+        assert!(TypeaheadFlags::macro_key().recorded());
+        assert!(!TypeaheadFlags::recursive_rhs().recorded());
     }
 
     #[test]

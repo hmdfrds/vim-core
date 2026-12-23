@@ -159,7 +159,7 @@ impl VimEngine {
     /// A replayed key Insert mode does not act on (`<C-BS>`), where the
     /// host types: the host is asked to type it again, and a host that
     /// cannot, or may not as `:sethandler` gives the key to Vim, stops the
-    /// replay.
+    /// replay of a recording; a mapping goes on.
     pub(super) fn host_only_step(&mut self, key: KeyEvent) -> Option<Response> {
         let mode = self.state.mode();
         if !self.typeahead.key_drained
@@ -174,12 +174,24 @@ impl VimEngine {
             && self.host_would_type(key)
             && self.typed_edit_reaches_session();
         if !asks {
-            return Some(self.stop_replay_for_host(flags, key));
+            return Some(self.host_only_untyped(flags, key));
         }
         if self.fork_active {
             return Some(self.put_back_for_host(key, flags));
         }
         Some(self.ask_host(key, flags))
+    }
+
+    /// The host did not type a key only it has. The keys a recording holds
+    /// were typed for what that key did, so their replay stops. A mapping's
+    /// keys go on without it: Vim, where no key is without a rule, goes on
+    /// too (edit.c `insert_special()` inserts the key's name).
+    fn host_only_untyped(&mut self, flags: TypeaheadFlags, key: KeyEvent) -> Response {
+        if flags.recorded() {
+            self.stop_replay_for_host(flags, key)
+        } else {
+            Response::consumed_empty()
+        }
     }
 
     /// A shadow replay reaching a key the host would type: the fork has no
@@ -282,7 +294,8 @@ impl VimEngine {
     /// does; the response carries no text or caret effect.
     /// [`HostTypeOutcome::Unsupported`]: the key goes back to the front of
     /// the typeahead for the engine to type; a key Insert mode does not act
-    /// on stops the replay as a rejected one does.
+    /// on stops the replay as a rejected one does, or is left out when a
+    /// mapping or `:normal` holds it.
     /// [`HostTypeOutcome::Rejected`]: the pending keys are dropped and the
     /// response shows why.
     ///
@@ -316,7 +329,7 @@ impl VimEngine {
             HostTypeOutcome::Unsupported
                 if pending.selected.is_none() && host_only(&pending.key) =>
             {
-                self.stop_replay_for_host(pending.flags, pending.key)
+                self.host_only_untyped(pending.flags, pending.key)
             }
             HostTypeOutcome::Unsupported => {
                 let flags = (pending.flags.put_back() - TypeaheadFlags::REMAPPABLE)
@@ -378,7 +391,8 @@ impl VimEngine {
     /// `key` runs after it, a typed key with the keys held for the host.
     pub(super) fn requeue_behind_host_request(&mut self, key: KeyEvent) -> Option<Response> {
         let pending = self.pending_host_type.as_ref()?;
-        let stops = pending.selected.is_none() && host_only(&pending.key);
+        let stops =
+            pending.selected.is_none() && host_only(&pending.key) && pending.flags.recorded();
         debug!(target: "vim::engine::host_typing", "{key:?} came before the host's answer");
         let flags = std::mem::take(&mut self.typeahead.last_drained_flags);
         // A replay that stops drops its keys, but not one typed since.
