@@ -255,3 +255,14 @@ proptest! {
         );
     }
 }
+
+/// The register gets the line only, not the break before it, also when the
+/// line above is empty and the text ends with a line break.
+#[test]
+fn dd_on_the_last_line_below_an_empty_one() {
+    let mut s = session("a\n\nb\n", 3, None);
+    press(&mut s, "dd");
+    let r = s.engine().state().registers();
+    let r = r.get(RegisterName::new('"').unwrap()).unwrap();
+    assert_eq!(r.text().to_string(), "b\n");
+}
