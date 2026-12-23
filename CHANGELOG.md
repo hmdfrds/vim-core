@@ -1,5 +1,103 @@
 # Changelog
 
+## v0.11.0-rc.6
+
+The sixth release candidate. This section lists what has landed since
+v0.11.0-rc.5: linewise operators at a final line break as Vim edits a file,
+closed folds taken whole by a linewise motion, word operators that end where
+Vim's do, marks and a cursor that stay on characters in multibyte text, and
+`.` and macros over a selection on other lines than the live one.
+
+### Breaking Changes
+
+- `cursor_after_delete()` takes the `LineEnds` of the range as a fifth
+  argument.
+- New fields that break a struct literal: `fold_provider` in
+  `OperatorLineInput` and `OperatorMarkInput`, `last_visual_past_end` in
+  `VisualContext`, `line_ends` in `SelectionOperatorContext`.
+- `InsertStroke::Selected` has `extent: SelectionExtent` in place of
+  `other_end`, and `InsertStroke::Edit` has the new fields `back_lines` and
+  `forward_lines`. Macro registers of v0.11.0-rc.5 are still read.
+- `Mark` is 24 bytes, it was 16, and `==` compares `past_end` too: a mark
+  with a column past its line differs from `Mark::new()` at the same offset.
+- `HostTypeRequest::Key` can hold any key the host reported with
+  `reconcile_typed_edit()`. A host that answers `Unsupported` for a key it
+  does not know needs no change.
+- `ex_effects::cancel_command_line()`, `search_not_found()` and
+  `missing_pattern()` take the mode to return to.
+- `simple_offset_to_pos()` returns `None` for an offset inside a character.
+- `adjust_change_word_range()` and `adjust_yank_word_range()` are gone from
+  `commands::operators::range`.
+- No key makes an `Operator::Composed` any more. The type stays.
+
+### Behaviour Changes
+
+- A final line break ends the last line, as in Vim editing the file. The
+  empty line a host shows after it is not a line for a linewise operator,
+  unless the operator starts there. `dd`, `dG`, `dap`, `:d` and the like on
+  the last lines keep the final line break, and the cursor goes up: `ddp`
+  gives the text back. `2dd` on the last text line fails (`normal.c`
+  `cursor_down()`).
+- `u` after a linewise delete puts the cursor where the operator started
+  (`undo.c` `u_undoredo()`), and `<C-r>` where the delete left it.
+- An operator with a linewise motion takes a closed fold whole at either end
+  (`ops.c` `do_pending_operator()`). `dd`, `yy`, `cc`, `>>` and Visual lines
+  take the lines they name.
+- An operator with `w`, `W`, `e` or `E` that starts on the line shown for a
+  closed fold ends on that line, with any count. `J` and `gJ` fail there.
+- `w` with an operator is `fwd_word()` with `eol` (`textobject.c`). `dw` on
+  the last word of a line takes its trailing blanks and keeps the
+  indentation above an empty line, `c2w` goes over an empty line, and `w`
+  stops on every empty line of a run.
+- `V` between an operator and a motion inside a line takes whole lines
+  (`dVw`).
+- An operator key after another operator cancels it (`normal.c`
+  `nv_operator()`): `y>w` and `gq<` do nothing. They ran both.
+- A mark keeps its line and column when its line gets shorter (`mark.c`
+  `mark_adjust()`), and a jump to it goes to the line's last character.
+- A failed search does not end Visual.
+- `ys`, `ds`, `cs` and `S` in Visual are undo steps.
+- With several cursors, a command that fails at the first one and edits at
+  another is an undo step.
+- `CTRL-T` and `CTRL-D` move the start of the insert with the text.
+- For a host that types Insert keys: `.` and a macro make a selection again
+  on the lines of the replay, `.` forward from the cursor. A key that only
+  the host has a rule for is asked for again with `HostTypeRequest::Key`. A
+  host that answers `Unsupported` stops the replay.
+
+### Fixes
+
+- `d99w` past the end of multibyte text and `J` after a Visual mark past its
+  line panicked.
+- `u`, `J`, `gp`, `<Esc>`, `gu_` and the shift operators could leave the
+  cursor inside a character.
+- `3cc` and `3yy` from an empty line to the last line lost a line.
+
+### New
+
+- `Mark::past_end()` and `Mark::with_past_end()`: how far a mark's column is
+  past the end of its line. The value is not serialized.
+- `LineEnds`, `OperatorContext::line_ends`,
+  `OperatorContext::with_line_ends()` and `RangeResult::whole_lines` say
+  whether a linewise range starts with the line break before its lines, and
+  whether it holds the last line.
+- `OperatorContext::starts_in_fold` and `with_starts_in_fold()`.
+- `UndoCursorStrategy::At(Offset)` and `Effects::begin_undo_at()`: the cursor
+  an undo goes back to.
+
+### Known Limits
+
+- `j`, `G`, `}`, `w` and other motions still go on to the empty line after a
+  final line break, where Vim's stop on the last text line. `dj` on the last
+  text line deletes it, and three recordings of `d}` are known failures. `J`
+  on the last text line, `:$d` and `:m$` take the empty line for one too.
+- `j` and `k` with an operator count the hidden lines of a closed fold.
+- An operator with `w` or `e` and a count that goes over a fold from another
+  line can end a word before or after where Vim does.
+- `d<Space>` does nothing.
+- `V`, `v` and `CTRL-V` between an operator and `f`, `t`, a mark, a search or
+  a text object have no effect.
+
 ## v0.11.0-rc.5
 
 The fifth release candidate. This section lists what has landed since
