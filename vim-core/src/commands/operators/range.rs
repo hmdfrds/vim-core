@@ -358,7 +358,7 @@ pub fn compute_motion_range_with_sticky<'text>(
             // The range is exact — operator acts on [start, end) directly.
             let range = Range::from_raw(start.get(), end.get());
             let motion_type = MotionType::CharWise;
-            Some(RangeResult::new(range, motion_type))
+            Some(RangeResult::new(range, motion_type).with_motion_target(start.get()))
         }
         MotionResult::NeedsViewport | MotionResult::Error | MotionResult::NoMotion => None,
     }

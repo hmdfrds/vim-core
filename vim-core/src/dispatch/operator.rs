@@ -270,6 +270,30 @@ fn include_hidden_lines(
     result.range = crate::primitives::Range::from_raw(start, end);
 }
 
+/// The lines from that of `from` to that of `to`, with all the hidden lines
+/// of a closed fold either is in (ops.c `do_pending_operator()`), and
+/// whether the range starts with the line break before them.
+fn whole_lines(
+    text: &str,
+    from: usize,
+    to: usize,
+    operator: Operator,
+    fold: Option<&dyn crate::document::FoldProvider>,
+) -> (crate::primitives::Range, bool) {
+    use crate::commands::helpers::{fold_snap, line_end_for_offset, line_start_for_offset};
+    use crate::primitives::Direction;
+    let (mut from, mut to) = (from.min(text.len()), to.min(text.len()));
+    if let Some(fold) = fold {
+        from = fold_snap(text, from, Direction::Backward, fold);
+        to = fold_snap(text, to, Direction::Forward, fold);
+    }
+    let start = line_start_for_offset(text, from);
+    let end = (line_end_for_offset(text, to) + 1).min(text.len());
+    let lines = crate::primitives::Range::from_raw(start, end);
+    let range = extend_range_for_eof_delete(text, lines, operator);
+    (range, range.start() < lines.start())
+}
+
 /// Whether a range of whole lines from `first` that starts at `start` starts
 /// with the line break before them. One of empty lines only that ends with
 /// the empty line after the final line break (`to_end`) keeps the break: it
@@ -444,6 +468,7 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
         range_result.range = crate::primitives::Range::from_raw(start, end);
     }
 
+    let mut leading_break = None;
     // Apply motion force override (dv$, dVj, d<C-v>j)
     let motion_type = match input.force_type {
         Some(MotionType::CharWise) if forward_word_kind(motion).is_some() => {
@@ -483,18 +508,33 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
             }
         }
         Some(MotionType::LineWise) if !motion_inclusivity(motion).is_linewise() => {
-            // Whole lines, from the cursor's to the motion's.
-            let (at, to) = (cursor.get(), range_result.motion_target.min(text.len()));
-            let start = range_result.range.start().get().min(at).min(to);
-            let (start, end) = crate::commands::operators::range_helpers::extend_to_full_lines(
+            // Whole lines, from the cursor's to the motion's, or those of the
+            // match `gn` selects. The range has the motion's own whole-line
+            // rules, which do not apply here.
+            let (from, to) = if matches!(
+                motion,
+                Motion::SearchObjectForward | Motion::SearchObjectBackward
+            ) {
+                let end = range_result.range.end().get();
+                let last = prev_char_boundary(text, end);
+                (range_result.range.start().get(), last)
+            } else {
+                let to = match motion {
+                    // At the end of the text `)` lands on the last character.
+                    Motion::SentenceForward => range_result.motion_target.max(cursor.get()),
+                    _ => range_result.motion_target,
+                };
+                (cursor.get(), to)
+            };
+            let (lines, starts_with_break) = whole_lines(
                 text,
-                start,
-                at.max(to),
+                from.min(to),
+                from.max(to),
+                operator,
+                input.fold_provider,
             );
-            // An empty last line has no text to extend over.
-            if at.min(to) < text.len() {
-                range_result.range = crate::primitives::Range::from_raw(start, end);
-            }
+            range_result.range = lines;
+            leading_break = Some(starts_with_break);
             MotionType::LineWise
         }
         Some(force) => force,
@@ -564,8 +604,7 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
         }
     };
 
-    let mut leading_break = None;
-    if final_motion_type.is_line_wise() {
+    if leading_break.is_none() && final_motion_type.is_line_wise() {
         // Whole lines start at the first line, or at the break before it.
         let (at, to) = (cursor.get(), range_result.motion_target);
         let first = crate::commands::helpers::line_start_for_offset(text, at.min(to));
