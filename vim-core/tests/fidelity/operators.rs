@@ -630,3 +630,6 @@ neovim_test!(operators, dd_keeps_the_empty_line_below, "aa\nbb\ncc\n", cursor(2,
 neovim_test!(operators, ddP_above_the_empty_last_line, "aa\nbb\ncc\n", cursor(2, 0), "ddP");
 neovim_test!(operators, dd2_keeps_the_empty_line_below, "aa\nbb\ncc\n", cursor(1, 0), "2dd");
 neovim_test!(operators, dj_takes_the_empty_last_line, "aa\nbb\n", cursor(1, 0), "dj");
+neovim_test!(operators, dvw_on_an_empty_line_takes_its_break, "\n\nx", "dvw");
+neovim_test!(operators, dve_to_column_0_keeps_the_break, "ab\nx", cursor(0, 1), "dve");
+neovim_test!(operators, d2ge_from_an_empty_line_is_linewise, "\t\tBb\n\n-.\nx", cursor(1, 0), "d2ge");

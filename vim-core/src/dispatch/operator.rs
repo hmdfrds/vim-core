@@ -460,11 +460,22 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
         Some(MotionType::CharWise) if forward_word_kind(motion).is_some() => {
             // `w` is inclusive when it stopped at the end of a line.
             let target = range_result.motion_target;
-            let end = if range_result.range.end().get() > target {
+            // On an empty line there is no character to take.
+            let on_empty_line = text.as_bytes().get(target) == Some(&b'\n');
+            let end = if range_result.range.end().get() > target || on_empty_line {
                 target
             } else {
                 next_char_boundary(text, target).min(text.len())
             };
+            let end = word_fold.filter(|_| !stopped).map_or(end, |fold| {
+                use crate::commands::helpers::fold_snap;
+                end.max(fold_snap(
+                    text,
+                    target,
+                    crate::primitives::Direction::Forward,
+                    fold,
+                ))
+            });
             range_result.range = crate::primitives::Range::from_raw(cursor.get(), end);
             MotionType::CharWise
         }
@@ -486,7 +497,16 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
                 MotionInclusivity::Inclusive => {
                     // Inclusive → Exclusive: shrink range end by 1 char
                     if range_result.range.end().get() > range_result.range.start().get() {
-                        let shrunk = prev_char_boundary(text, range_result.range.end().get());
+                        let mut shrunk = prev_char_boundary(text, range_result.range.end().get());
+                        // In column 0 an exclusive end moves up to the end of
+                        // the line before (`:help exclusive`).
+                        if matches!(motion, Motion::WordEnd | Motion::WORDEnd)
+                            && shrunk > range_result.range.start().get()
+                            && text.get(..shrunk).is_some_and(|t| t.ends_with('\n'))
+                            && crate::dispatch::motion::past_end(motion, text, shrunk) == shrunk
+                        {
+                            shrunk -= 1;
+                        }
                         range_result.range = range_result.range.with_end(Offset::new(shrunk));
                     }
                     MotionType::CharWise
@@ -560,6 +580,13 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
         {
             let start = range_result.range.start().get();
             let end = range_result.range.end().get();
+            // Ending on an empty line, an inclusive motion holds its line break.
+            let last = cursor.get().max(range_result.motion_target);
+            let holds_break = motion_inclusivity(motion).is_inclusive()
+                && end == last + 1
+                && text.as_bytes().get(last) == Some(&b'\n')
+                && crate::dispatch::motion::past_end(motion, text, last) == last;
+            let end = end - usize::from(holds_break);
 
             if line_of(text, end) > line_of(text, start) {
                 let ls = line_start_for_offset(text, start);
