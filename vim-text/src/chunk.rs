@@ -335,11 +335,13 @@ mod tests {
 
     #[test]
     fn multibyte_text_splits_on_characters() {
-        for lead in 0..4 {
-            let text = format!("{}{}", "a".repeat(lead), "字\t".repeat(CHUNK_MAX_BYTES));
-            let chunks = chunk_text(&text);
-            let joined: String = chunks.iter().map(TextChunk::as_str).collect();
-            assert_eq!(joined, text);
+        for unit in ["字", "字\t"] {
+            for lead in 0..8 {
+                let text = format!("{}{}", "a".repeat(lead), unit.repeat(CHUNK_MAX_BYTES));
+                let chunks = chunk_text(&text);
+                let joined: String = chunks.iter().map(TextChunk::as_str).collect();
+                assert_eq!(joined, text);
+            }
         }
     }
 }
