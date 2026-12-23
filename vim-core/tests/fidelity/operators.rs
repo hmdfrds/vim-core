@@ -616,3 +616,4 @@ neovim_test!(operators, gu_underscore_last_line_undo_multibyte, "€\nÉ", curso
 neovim_test!(operators, join_empty_line_multibyte, "a字\n\nx", "J");
 neovim_test!(operators, gp_at_end_of_text_multibyte, "é", "ylgp");
 neovim_test!(operators, c2w_from_empty_line_is_linewise, "\n\n x\na", "c2wZ<Esc>");
+neovim_test!(operators, join_sets_curswant_in_columns, "€€€\nx\n123456789", "Jj");

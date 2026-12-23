@@ -225,13 +225,7 @@ fn join_lines_impl(text: &str, cursor: Offset, count: u32, style: JoinStyle) -> 
     let range = Range::from_raw(first_newline, total_consumed);
     let new_cursor = Offset::new(cursor_in_result);
 
-    // Compute the column of the cursor in the post-join line.
-    // cursor_in_result is a byte offset into the joined result where
-    // everything collapses onto the first line. The column is simply
-    // the distance from the start of that line.
-    let sticky_col = cursor_in_result - line_start;
-
-    let mut effects = Effects::new()
+    let effects = Effects::new()
         .begin_undo_force_entry()
         .replace(range, replacement)
         .set_mark(
@@ -247,10 +241,6 @@ fn join_lines_impl(text: &str, cursor: Offset, count: u32, style: JoinStyle) -> 
         .set_mark(crate::primitives::MarkName::LAST_CHANGE, mark_dot, None)
         .end_undo()
         .set_cursor(new_cursor);
-    effects.push(crate::effects::Effect::SetStickyColumn {
-        column: Some(crate::primitives::VirtualColumn::new(sticky_col)),
-    });
-
     CommandResult::new(effects, new_cursor)
 }
 
@@ -283,7 +273,7 @@ mod tests {
     fn test_join_basic() {
         let ctx = make_ctx("hello\nworld", 0, 1);
         let result = execute_join(&ctx);
-        assert_eq!(result.effects.len(), 8);
+        assert_eq!(result.effects.len(), 7);
         // "hello\nworld" -> "hello world"
     }
 
@@ -291,7 +281,7 @@ mod tests {
     fn test_join_no_space() {
         let ctx = make_ctx("hello\nworld", 0, 1);
         let result = execute_join_no_space(&ctx);
-        assert_eq!(result.effects.len(), 8);
+        assert_eq!(result.effects.len(), 7);
         // "hello\nworld" -> "helloworld"
     }
 
@@ -299,7 +289,7 @@ mod tests {
     fn test_join_with_leading_whitespace() {
         let ctx = make_ctx("hello\n    world", 0, 1);
         let result = execute_join(&ctx);
-        assert_eq!(result.effects.len(), 8);
+        assert_eq!(result.effects.len(), 7);
         // "hello\n    world" -> "hello world"
     }
 
@@ -314,7 +304,7 @@ mod tests {
     fn test_join_sentence_end() {
         let ctx = make_ctx("Hello.\nWorld", 0, 1);
         let result = execute_join(&ctx);
-        assert_eq!(result.effects.len(), 8);
+        assert_eq!(result.effects.len(), 7);
     }
 
     #[test]
