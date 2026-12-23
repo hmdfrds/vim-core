@@ -13,6 +13,7 @@
 
 #![allow(non_snake_case)]
 
+use vim_core::execution::{parse_keys_from_string, HostSession};
 use vim_test::prelude::*;
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -403,4 +404,56 @@ fn mc_undo_then_new_edit_branches_undo_tree() {
         .expect_text("|aaa\nbbb")
         .labeled("undo the new branch edit")
         .run();
+}
+
+/// A command that fails at the first cursor and edits at another is an undo
+/// step of its own: `2dd` has no second line below the last one.
+#[test]
+fn an_edit_at_another_cursor_only_is_an_undo_step() {
+    let text = "aa\nbb\ncc\ndd";
+    let mut s = HostSession::new(text);
+    s.set_cursor_offset(9);
+    s.add_cursor(3).unwrap();
+    let mut press = |keys: &str| {
+        for key in parse_keys_from_string(keys) {
+            let _ = s.process_key_host(key);
+        }
+        s.text().to_owned()
+    };
+    assert_eq!(press("2dd"), "aa\ndd");
+    assert_eq!(press("u"), text);
+    assert_eq!(press("<C-r>"), "aa\ndd");
+
+    // Two cursors on the last line: one goes above it with `dd`.
+    let mut s = HostSession::new("Ab cd\nAb cd\n");
+    s.set_cursor_offset(10);
+    s.add_cursor(6).unwrap();
+    let mut press = |keys: &str| {
+        for key in parse_keys_from_string(keys) {
+            let _ = s.process_key_host(key);
+        }
+        s.text().to_owned()
+    };
+    let changed = press("dd2.");
+    press("u");
+    assert_eq!(press("<C-r>"), changed);
+}
+
+/// The same where the failing cursor would have entered Insert mode: the
+/// step is closed with the command.
+#[test]
+fn a_change_at_another_cursor_only_is_an_undo_step() {
+    let mut s = HostSession::new("a (b)\nc");
+    s.set_cursor_offset(7);
+    s.add_cursor(3).unwrap();
+    let mut press = |keys: &str| {
+        for key in parse_keys_from_string(keys) {
+            let _ = s.process_key_host(key);
+        }
+        s.text().to_owned()
+    };
+    let changed = press("cib<Esc>");
+    assert_eq!(changed, "a ()\nc");
+    assert_eq!(press("u"), "a (b)\nc");
+    assert_eq!(press("<C-r>"), changed);
 }

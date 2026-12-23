@@ -42,7 +42,8 @@ pub(super) struct PerCursorResult {
     pub cursor_deltas: Vec<(usize, Offset, i64)>,
     /// Consolidated multi-entry register to apply after `process_effects`.
     pub register_override: Option<PerCursorRegisterOverride>,
-    /// Undo lifecycle intent from the primary cursor's command.
+    /// Undo lifecycle intent of the command, from the primary cursor unless
+    /// it failed there.
     pub undo_intent: UndoIntent,
 }
 
@@ -70,7 +71,7 @@ impl VimEngine {
     /// 5. SetRegister effects collected from ALL cursors for register consolidation.
     /// 6. Track each cursor's SetCursor offset and net byte delta for selection
     ///    update after processing.
-    /// 7. Return `UndoIntent` from the primary cursor (wrapping happens at the
+    /// 7. Return the command's `UndoIntent` (wrapping happens at the
     ///    single convergence point in mode_dispatch).
     /// 8. Emit SetRegister effects for all register groups so process_effects
     ///    handles state sync (clipboard routing, numbered cascade, etc.).
@@ -97,7 +98,8 @@ impl VimEngine {
 
         let last_cursor_idx = cursors_desc.len().saturating_sub(1);
         let original_primary_idx = selections.primary_index();
-        let mut captured_undo_intent: Option<UndoIntent> = None;
+        let mut undo_intent = UndoIntent::None;
+        let mut other_undo_intent = UndoIntent::None;
         let mut first_error_emitted = false;
 
         // Only pass selection in visual/select mode — in normal mode,
@@ -126,7 +128,9 @@ impl VimEngine {
             let exec_ctx_i = ExecutionContext::new(ctx_i, &self.state, &self.resolved_options);
             let output_i = super::super::executor::execute(command.clone(), &exec_ctx_i);
             if sel_idx == original_primary_idx {
-                captured_undo_intent = Some(output_i.undo_intent);
+                undo_intent = output_i.undo_intent;
+            } else if output_i.undo_intent.has_undo_group() {
+                other_undo_intent = output_i.undo_intent;
             }
             outputs.push(output_i.effects);
         }
@@ -254,7 +258,17 @@ impl VimEngine {
         // unnamed + "1 for delete). Group by register name and consolidate each.
         let register_override = consolidate_registers(&mut all_effects, &mut register_entries);
 
-        let undo_intent = captured_undo_intent.unwrap_or(UndoIntent::None);
+        // The command can fail at the primary cursor and edit at another. Only
+        // an Insert entry closes a group left open.
+        if !undo_intent.has_undo_group() {
+            let inserts = all_effects
+                .iter()
+                .any(|e| matches!(e, Effect::BeginInsert { .. }));
+            undo_intent = match other_undo_intent {
+                UndoIntent::OpenEnded { strategy } if !inserts => UndoIntent::Closed { strategy },
+                intent => intent,
+            };
+        }
 
         PerCursorResult {
             effects: all_effects.into_iter().collect(),
