@@ -158,6 +158,12 @@ fn run(case: &Case, folds: bool) -> Expected {
 /// a key is typed shows in the repeat too.
 const HELD: &[(&str, &str)] = &[
     (
+        "undo of 3cc puts the cursor on the second line",
+        "undo goes to the first byte of the edit, the break of the empty \
+         first line; Vim's goes to the first line that differs (undo.c \
+         u_undoredo())",
+    ),
+    (
         "Esc that takes an autoindent away keeps curswant at its end",
         "vim-core's shift takes its column from the cursor; Vim's goes to \
          curswant (ops.c op_shift() calls beginline(BL_SOL | BL_FIX))",

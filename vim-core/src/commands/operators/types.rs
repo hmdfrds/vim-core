@@ -573,6 +573,18 @@ pub fn extract_range_text(text: &str, range: Range) -> VimString {
     VimString::new(&text[start..end])
 }
 
+/// Whether a linewise `range` starts with the line break that ends the line
+/// before it, taken in to delete the last line, rather than with an empty
+/// line.
+pub(crate) fn has_leading_separator(text: &str, range: Range) -> bool {
+    let (start, end) = (range.start().get(), range.end().get());
+    let bytes = text.as_bytes();
+    start > 0
+        && start < end
+        && bytes.get(start) == Some(&b'\n')
+        && (bytes.get(start - 1) != Some(&b'\n') || (end >= text.len() && !text.ends_with('\n')))
+}
+
 /// Normalize extracted text for linewise register storage.
 ///
 /// Handles the EOF edge case: when an operator range extends backward
@@ -598,13 +610,7 @@ pub fn normalize_linewise_register<'a>(
 ) -> std::borrow::Cow<'a, str> {
     use std::borrow::Cow;
 
-    let is_leading_separator = extracted.starts_with('\n')
-        && range.start().get() > 0
-        && (full_text.as_bytes().get(range.start().prev().get()) != Some(&b'\n')
-            // Also treat as separator at EOF-extended ranges: when the range
-            // reaches EOF and text doesn't end with '\n', the leading '\n'
-            // was added by range extension (e.g., dip on last paragraph).
-            || (range.end().get() >= full_text.len() && !full_text.ends_with('\n')));
+    let is_leading_separator = has_leading_separator(full_text, range);
 
     // SAFETY: '\n' is always 1 byte in UTF-8, so &text[1..] is valid.
     let content = if is_leading_separator {

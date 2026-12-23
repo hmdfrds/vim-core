@@ -615,3 +615,4 @@ neovim_test!(operators, shift_w_last_line_after_empty_line, "x\n\n\ty_z\n", curs
 neovim_test!(operators, gu_underscore_last_line_undo_multibyte, "€\nÉ", cursor(1, 0), "gu_u");
 neovim_test!(operators, join_empty_line_multibyte, "a字\n\nx", "J");
 neovim_test!(operators, gp_at_end_of_text_multibyte, "é", "ylgp");
+neovim_test!(operators, c2w_from_empty_line_is_linewise, "\n\n x\na", "c2wZ<Esc>");

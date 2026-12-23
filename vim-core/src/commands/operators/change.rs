@@ -116,7 +116,7 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
         // (so that a linewise delete doesn't leave a trailing \n).
         // For *change* this is wrong: we want to keep the preceding newline
         // and just replace the line content.  Detect and skip it.
-        if start_offset < end_offset && ctx.text.as_bytes().get(start_offset) == Some(&b'\n') {
+        if start_offset < end_offset && super::types::has_leading_separator(ctx.text, ctx.range) {
             start_offset += 1;
         }
 
