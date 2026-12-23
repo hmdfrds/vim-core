@@ -1793,7 +1793,24 @@ impl VimEngine {
                 )
             )
         {
-            self.move_entry_offset_on_delete(cursor, final_cursor.get());
+            if let Some(is) = self.state.insert_state_mut() {
+                move_entry_offset_on_delete(is, cursor, final_cursor.get());
+            }
+        }
+        if !self.state.multi_cursor().is_active()
+            && matches!(
+                command,
+                Command::Insert(
+                    InsertKind::Indent
+                        | InsertKind::Outdent
+                        | InsertKind::OutdentTemporary
+                        | InsertKind::OutdentClear
+                )
+            )
+        {
+            if let Some(is) = self.state.insert_state_mut() {
+                move_insert_start_on_indent(is, text, cursor, final_cursor.get());
+            }
         }
 
         // 6. Tag provenance for insert commands.
@@ -3572,24 +3589,47 @@ fn format_repeated_text(
     );
 }
 
-impl VimEngine {
-    /// Vim edit.c `ins_bs()`: "If deleted before the insertion point, adjust
-    /// it". A delete from `cursor` back to `after` takes the bytes before the
-    /// entry offset with it.
-    fn move_entry_offset_on_delete(&mut self, cursor: usize, after: usize) {
-        let Some(is) = self.state.insert_state_mut() else {
-            return;
-        };
-        let Some(entry) = is.entry_offset().map(Offset::get) else {
-            return;
-        };
-        let moved = if cursor <= entry {
-            entry - cursor.saturating_sub(after)
+/// Vim edit.c `ins_bs()`: "If deleted before the insertion point, adjust
+/// it". A delete from `cursor` back to `after` takes the bytes before the
+/// entry offset with it.
+fn move_entry_offset_on_delete(is: &mut InsertState, cursor: usize, after: usize) {
+    let Some(entry) = is.entry_offset().map(Offset::get) else {
+        return;
+    };
+    let moved = if cursor <= entry {
+        entry - cursor.saturating_sub(after)
+    } else {
+        entry.min(after)
+    };
+    if moved != entry {
+        is.set_entry_offset(Offset::new(moved));
+    }
+}
+
+/// Vim indent.c `change_indent()`, "May have to adjust the start of the
+/// insert": a start on the cursor's line moves with the text after the
+/// indent, or to column 0 when the cursor touches the indent. `cursor` is
+/// where the key was typed in `text`, and `after` where it left the cursor.
+fn move_insert_start_on_indent(is: &mut InsertState, text: &str, cursor: usize, after: usize) {
+    use crate::commands::helpers::{first_non_blank_in_line, line_end_for_offset, line_of};
+    let ls = crate::commands::helpers::line_start_for_offset(text, cursor);
+    let le = line_end_for_offset(text, cursor);
+    let in_indent = cursor <= ls + first_non_blank_in_line(&text[ls..le]) || after == ls;
+    let moved = |col: usize| {
+        if col == 0 || in_indent {
+            0
         } else {
-            entry.min(after)
-        };
-        if moved != entry {
-            is.set_entry_offset(Offset::new(moved));
+            (col + after).saturating_sub(cursor)
+        }
+    };
+    if let Some(start) = is.insert_start_mut() {
+        if start.line == line_of(text, cursor) {
+            start.col = moved(start.col);
+        }
+    }
+    if let Some(entry) = is.entry_offset().map(Offset::get) {
+        if (ls..=le).contains(&entry) {
+            is.set_entry_offset(Offset::new(ls + moved(entry - ls)));
         }
     }
 }
