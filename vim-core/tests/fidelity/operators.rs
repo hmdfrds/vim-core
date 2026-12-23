@@ -617,3 +617,7 @@ neovim_test!(operators, join_empty_line_multibyte, "a字\n\nx", "J");
 neovim_test!(operators, gp_at_end_of_text_multibyte, "é", "ylgp");
 neovim_test!(operators, c2w_from_empty_line_is_linewise, "\n\n x\na", "c2wZ<Esc>");
 neovim_test!(operators, join_sets_curswant_in_columns, "€€€\nx\n123456789", "Jj");
+neovim_test!(operators, another_operator_cancels_yank, "foo bar baz", "y>w");
+neovim_test!(operators, another_operator_cancels_format, "foo bar baz", "gq<w");
+neovim_test!(operators, x_cancels_delete, "foo bar baz", "dxw");
+neovim_test!(operators, case_operator_cancels_delete, "foo bar baz", "dgUw");

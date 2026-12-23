@@ -108,6 +108,13 @@ const MOTIONS: &[&str] = &[
     "/€<CR>", "?a<CR>", "n", "N", "gn", "|", "3|", "g_", "gj",
 ];
 const COMMANDS: &[&str] = &[
+    "gq<lt>",
+    "gq>",
+    "gw=",
+    "y>",
+    "d=",
+    "cgU",
+    "dx",
     "x",
     "X",
     "D",
