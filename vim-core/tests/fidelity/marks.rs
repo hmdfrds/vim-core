@@ -233,3 +233,6 @@ neovim_test!(marks, dot_mark_after_insert_gg, "one\ntwo\nthree\nfour\n", "3jA ad
 neovim_test!(marks, join_after_visual_mark_past_line, "abcd\n€€\nx", cursor(0, 3), "v<Esc>0DJ");
 neovim_test!(marks, visual_mark_column_survives_short_line, "abcdef\nxy", cursor(0, 4), "v<Esc>0Dixyzuvw<Esc>gvd");
 neovim_test!(marks, mark_past_line_end_stays_on_line, "abcd\nef", cursor(0, 3), "ma0D`aiZ<Esc>");
+neovim_test!(marks, jump_exact_to_a_shortened_line, "abcdef\nxy", cursor(0, 5), "ma0lDj`a");
+neovim_test!(marks, jump_exact_to_the_empty_last_line, "aa\nbb\n", cursor(2, 0), "magg`a");
+neovim_test!(marks, jump_line_to_the_empty_last_line, "aa\nbb\n", cursor(2, 0), "magg'a");

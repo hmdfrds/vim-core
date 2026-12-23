@@ -646,11 +646,10 @@ fn execute_raw<D: Document>(command: Command, ctx: &ExecutionContext<'_, D>) -> 
                 && matches!(mark_type, MarkType::JumpLine | MarkType::JumpExact)
             {
                 if let Some(target) = target_mark {
-                    let raw_offset = if target.offset().get() >= text.len() && !text.is_empty() {
-                        crate::commands::helpers::prev_char_boundary(text, text.len())
-                    } else {
-                        target.offset().get()
-                    };
+                    let raw_offset = crate::commands::actions::mark::position_in_text(
+                        text,
+                        target.offset().get(),
+                    );
                     let final_offset = if mark_type == MarkType::JumpLine {
                         let line_text = crate::commands::helpers::current_line(text, raw_offset);
                         let offset_in_line =

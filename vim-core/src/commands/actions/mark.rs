@@ -31,6 +31,18 @@ pub fn execute_set_mark(ctx: &MarkContext) -> CommandResult {
     CommandResult::effects_only(Effects::new().set_mark(ctx.mark, ctx.cursor, ctx.topline_offset))
 }
 
+/// Where a mark at `offset` is: past the end of the text, on its last
+/// character or on the empty line after a final line break.
+pub(crate) fn position_in_text(text: &str, offset: usize) -> usize {
+    if offset < text.len() {
+        offset
+    } else if text.ends_with('\n') {
+        text.len()
+    } else {
+        crate::commands::helpers::prev_char_boundary(text, text.len())
+    }
+}
+
 /// Jump to a mark.
 ///
 /// This pushes current position to jump list and emits SetCursor effect.
@@ -55,14 +67,13 @@ pub fn execute_jump_to_mark(
 
     let target = mark.offset();
 
-    // Clamp mark offset to valid range (mark may point past text end,
-    // e.g., `^` mark after insert at EOB in Neovim's model).
-    // Use prev_char_boundary to land on a valid character boundary,
-    // not inside a multi-byte character.
-    let offset = if target.get() >= text.len() && !text.is_empty() {
-        crate::commands::helpers::prev_char_boundary(text, text.len())
+    // The column can be past the end of a line that got shorter.
+    let offset = position_in_text(text, target.get());
+    let line_start = crate::commands::helpers::line_start_for_offset(text, offset);
+    let offset = if offset > line_start && text.as_bytes().get(offset) == Some(&b'\n') {
+        crate::commands::helpers::prev_char_boundary(text, offset)
     } else {
-        target.get()
+        offset
     };
 
     let current_line = crate::commands::helpers::line_of(text, ctx.cursor.get());
@@ -76,7 +87,6 @@ pub fn execute_jump_to_mark(
     let final_offset = if to_line_start {
         let line_text = crate::commands::helpers::current_line(text, offset);
         let offset_in_line = crate::commands::helpers::first_non_blank_in_line(line_text);
-        let line_start = crate::commands::helpers::line_start_for_offset(text, offset);
         line_start + offset_in_line
     } else {
         offset
