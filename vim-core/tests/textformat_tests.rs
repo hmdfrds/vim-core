@@ -64,6 +64,9 @@ struct FormatFixture {
 #[derive(Debug, Deserialize)]
 struct FormatCase {
     name: String,
+    /// The text ends with a line break that ends the last of `lines`.
+    #[serde(default)]
+    final_newline: bool,
     lines: Vec<String>,
     cursor: [usize; 2],
     keys: String,
@@ -231,13 +234,16 @@ fn check_format_fixture(json: &str) {
     assert!(!fixture.cases.is_empty());
     let mut failures = Vec::new();
     for (case, folds) in fixture.cases.iter().flat_map(|c| [(c, false), (c, true)]) {
-        let text = case.lines.join("\n");
+        let end = if case.final_newline { "\n" } else { "" };
+        let text = case.lines.join("\n") + end;
         let mut session = fixture_session(&text, folds);
         session.set_options(options(&case.opts));
         session.set_cursor_offset(offset_of(&text, case.cursor));
         feed(&mut session, &case.keys);
         let cursor = position_of(session.text(), session.cursor_offset());
-        let lines: Vec<String> = session.text().split('\n').map(str::to_owned).collect();
+        let text = session.text();
+        let text = text.strip_suffix(end).unwrap_or(text);
+        let lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
         if lines != case.expected.lines || cursor != case.expected.cursor {
             failures.push(format!(
                 "{}{} ({})\n  expected cursor {:?}:\n{}\n  actual cursor {:?}:\n{}",
@@ -398,30 +404,25 @@ fn dot_repeats_a_visual_format() {
     assert_eq!(position_of(s.text(), s.cursor_offset()), [2, 0]);
 }
 
+/// The empty line after a final line break is not one to format: a count
+/// that goes past the last line stops there, and on the last line it fails.
 #[test]
-fn counted_format_of_lines_ends_on_the_empty_last_line() {
-    // Vim 9.1: a count that takes `gqq` onto the empty line after a final
-    // newline formats that line too and leaves the cursor on it.
-    let mut s = session("e r n\n", 0, "tcq");
-    feed(&mut s, "2gqq");
-    assert_eq!(s.text(), "e r n\n");
-    assert_eq!(position_of(s.text(), s.cursor_offset()), [1, 0]);
-
-    let mut s = session("a\nb\n", 0, "tcq");
-    feed(&mut s, "3gqq");
-    assert_eq!(s.text(), "a b\n");
-    assert_eq!(position_of(s.text(), s.cursor_offset()), [1, 0]);
-
-    let mut s = session("a\nb\n", 0, "tcq");
-    feed(&mut s, "2gqq");
-    assert_eq!(s.text(), "a b\n");
-    assert_eq!(position_of(s.text(), s.cursor_offset()), [0, 0]);
-
-    let mut s = session("e\n  r\nn\n", 0, "tcq");
-    s.set_cursor_offset(6);
-    feed(&mut s, "gwip2gqq");
-    assert_eq!(s.text(), "e r n\n");
-    assert_eq!(position_of(s.text(), s.cursor_offset()), [1, 0]);
+fn counted_format_of_lines_ends_on_the_last_line() {
+    for (text, at, keys, want) in [
+        ("e r n\n", 0, "2gqq", "|e r n\n"),
+        ("a\nb\n", 0, "3gqq", "|a b\n"),
+        ("a\nb\n", 0, "2gqq", "|a b\n"),
+        ("a\nb\n", 0, "gqG", "|a b\n"),
+        ("a\nb\n", 2, "gqj", "a\n|b\n"),
+        ("e\n  r\nn\n", 6, "gwip2gqq", "e r |n\n"),
+    ] {
+        let mut s = session(text, 0, "tcq");
+        s.set_cursor_offset(at);
+        feed(&mut s, keys);
+        let mut got = s.text().to_owned();
+        got.insert(s.cursor_offset(), '|');
+        assert_eq!(got, want, "{keys} at {at} of {text:?}");
+    }
 }
 
 #[test]

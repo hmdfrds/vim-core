@@ -53,7 +53,7 @@ fn check(
     way: &str,
     op: &str,
 ) -> Result<bool, String> {
-    let lines: Vec<&str> = text.split('\n').collect();
+    let mut lines: Vec<&str> = text.split('\n').collect();
     let n = line.abs_diff(to);
     let ends_text = match way {
         "XG" => to + 1 == lines.len(),
@@ -88,6 +88,16 @@ fn check(
         first = fold_of(first).map_or(first, |f| f.0);
         last = fold_of(last).map_or(last, |f| f.1);
     }
+    // A final line break ends the last line, unless the cursor is after it.
+    let ends_in_break = text.ends_with('\n') && line + 1 < lines.len();
+    if ends_in_break {
+        lines.pop();
+        last = last.min(lines.len() - 1);
+        // `2dd` fails on the last line.
+        if way == "NXX" && n > 0 && line + 1 == lines.len() {
+            return Ok(false);
+        }
+    }
     let mut left: Vec<String> = lines.iter().map(ToString::to_string).collect();
     match op {
         "d" => drop(left.drain(first..=last)),
@@ -113,7 +123,10 @@ fn check(
         press(&mut s, "Z<Esc>");
     }
     let name = format!("{text:?} folds {folds:?} line {line} col {col} {keys}");
-    let want = left.join("\n");
+    let mut want = left.join("\n");
+    if ends_in_break && !left.is_empty() {
+        want.push('\n');
+    }
     if s.text() != want {
         return Err(format!("{name}: got {:?}, want {want:?}", s.text()));
     }
@@ -203,7 +216,7 @@ fn a_linewise_motion_takes_a_closed_fold_whole() {
         (4, "dk", "\n  pass\n".to_owned()),
         (1, "dk", below.to_owned()),
         (1, "dgg", below.to_owned()),
-        (1, "dG", String::new()),
+        (1, "dG", "\n".to_owned()),
         (1, "d_", format!("\n{below}")),
         (1, "dVw", format!("\n{below}")),
         (1, "dVl", format!("\n{below}")),

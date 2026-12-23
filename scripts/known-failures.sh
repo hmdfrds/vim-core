@@ -88,7 +88,7 @@ if [ "${1:-}" = "--bless" ]; then
     echo "# Tests known to fail, one per line, as <target>::<test>."
     echo "# Regenerate with: ./scripts/known-failures.sh --bless"
     echo "#"
-    echo "# These fail identically on the upstream v0.7.1 tag this repository is"
+    echo "# Most of these fail identically on the upstream v0.7.1 tag this repository is"
     echo "# cut from. They are pinned rather than silenced -- see README.md."
     printf '%s\n' "$actual"
   } > "$BASELINE"

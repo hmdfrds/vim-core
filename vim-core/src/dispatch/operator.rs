@@ -243,7 +243,7 @@ pub fn dispatch_operator(op: Operator, ctx: &OperatorContext<'_>) -> CommandResu
     }
 }
 
-use crate::commands::operators::types::{whole_lines, LineEnds};
+use crate::commands::operators::types::{last_in_file, whole_lines, LineEnds};
 pub use crate::commands::operators::OperatorMotionInput;
 
 /// Extend a forward word motion's range that ends in hidden lines to the
@@ -272,7 +272,7 @@ fn include_hidden_lines(
 }
 
 /// [`whole_lines`] with all the lines of a closed fold that `from` or `to` is
-/// in (ops.c `do_pending_operator()`).
+/// in (ops.c `do_pending_operator()`), for an operator given at `from`.
 fn whole_lines_and_folds(
     text: &str,
     from: usize,
@@ -280,9 +280,10 @@ fn whole_lines_and_folds(
     operator: Operator,
     fold: Option<&dyn crate::document::FoldProvider>,
 ) -> (crate::primitives::Range, LineEnds) {
+    let caret = from;
     let (from, to) = (from.min(to).min(text.len()), from.max(to).min(text.len()));
     let (from, to) = crate::commands::helpers::whole_folds(text, from, to, fold);
-    whole_lines(text, from, to, operator)
+    whole_lines(text, from, last_in_file(text, caret, to), operator)
 }
 
 /// Dispatch an operator applied via a motion (e.g., `dw`, `cw`, `y3j`).
@@ -593,6 +594,7 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
                 let in_indent = first_non_blank_in_line(&text[ls..le]) >= (start - ls);
 
                 if after_end.trim().is_empty() && in_indent {
+                    let end = last_in_file(text, cursor.get(), end);
                     let (lines, ends) = whole_lines(text, start, end, operator);
                     line_ends = Some(ends);
                     (lines, MotionType::LineWise)
@@ -767,8 +769,8 @@ pub fn dispatch_operator_line(input: &OperatorLineInput<'_>) -> CommandResult {
     // This prevents `3>>` on the last line from indenting that single line.
     if count > 1 {
         let cursor_line = crate::commands::helpers::line_of(text, cursor);
-        let total_lines = crate::commands::helpers::line_count(text);
-        if cursor_line + 1 >= total_lines {
+        let end = last_in_file(text, cursor, text.len());
+        if cursor_line >= crate::commands::helpers::line_of(text, end) {
             // On the last line with count > 1: no-op
             return CommandResult::empty(Offset::new(cursor));
         }
@@ -776,6 +778,7 @@ pub fn dispatch_operator_line(input: &OperatorLineInput<'_>) -> CommandResult {
 
     let last = crate::commands::helpers::line_of(text, cursor) + (count as usize).max(1) - 1;
     let to = crate::commands::helpers::line_start(text, last).unwrap_or(text.len());
+    let to = last_in_file(text, cursor, to);
     let (range, line_ends) = whole_lines(text, cursor, to, operator);
 
     // For case operators (gUU, guu, g~~, g??), Neovim moves cursor to the
@@ -823,13 +826,6 @@ pub fn dispatch_operator_line(input: &OperatorLineInput<'_>) -> CommandResult {
         let last_line = &text[last_line_start..last_line_end];
         let fnb = crate::commands::helpers::first_non_blank_in_line(last_line);
         Offset::new(last_line_start + fnb)
-    } else if matches!(operator, Operator::Format | Operator::FormatKeepCursor) {
-        // The start of the last line of the count, which can be the empty
-        // line after a final newline that the range does not hold.
-        let last_line = (crate::commands::helpers::line_of(text, cursor)
-            + (count as usize).saturating_sub(1))
-        .min(crate::commands::helpers::line_count(text).saturating_sub(1));
-        Offset::new(crate::commands::helpers::line_start(text, last_line).unwrap_or(cursor))
     } else {
         Offset::new(cursor)
     };
@@ -1190,7 +1186,7 @@ pub fn dispatch_operator_textobject(input: &OperatorTextObjectInput<'_>) -> Comm
     };
 
     let (range, line_ends) = if text_obj_range.linewise {
-        textobject_lines(text, operator, textobject, text_obj_range.range)
+        textobject_lines(text, operator, textobject, text_obj_range.range, cursor)
     } else {
         (text_obj_range.range, None)
     };

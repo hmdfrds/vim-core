@@ -29,6 +29,9 @@ struct Fixture {
 struct Case {
     name: String,
     provenance: Option<String>,
+    /// The text ends with a line break that ends the last of `lines`.
+    #[serde(default)]
+    final_newline: bool,
     lines: Vec<String>,
     cursor: [usize; 2],
     keys: String,
@@ -105,7 +108,8 @@ fn mode_name(mode: Mode) -> String {
 }
 
 fn run(case: &Case, folds: bool) -> Expected {
-    let text = case.lines.join("\n");
+    let end = if case.final_newline { "\n" } else { "" };
+    let text = case.lines.join("\n") + end;
     let mut session = HostSession::new(&text);
     session.set_options(options(&case.opts));
     let [row, col] = case.cursor;
@@ -145,7 +149,12 @@ fn run(case: &Case, folds: bool) -> Expected {
         _ => (String::new(), String::new()),
     };
     Expected {
-        lines: text.split('\n').map(str::to_owned).collect(),
+        lines: text
+            .strip_suffix(end)
+            .unwrap_or(&text)
+            .split('\n')
+            .map(str::to_owned)
+            .collect(),
         cursor,
         mode: mode_name(session.mode()),
         reg,
@@ -173,12 +182,6 @@ const HELD: &[(&str, &str)] = &[
         "the repeat of a Visual operator does not set curswant to the end \
          column of the area (normal.c do_pending_operator()); it matched \
          only while 3{ moved the cursor past the first line",
-    ),
-    (
-        "V)c then dG on the line it left",
-        "V)c takes both lines, as in Vim. The engine has no buffer without \
-         lines apart from an empty one (memline.c ML_EMPTY), so dG on what \
-         is left yanks nothing",
     ),
     (
         "Viwap on an empty first line",

@@ -302,6 +302,7 @@ pub fn resolve_live_selection(
     crate::primitives::MotionType,
     Offset,
 ) {
+    use crate::commands::operators::types::{last_in_file, whole_lines};
     use crate::primitives::MotionType;
 
     // Linewise selections always use inclusive range — the exclusive flag only
@@ -324,9 +325,9 @@ pub fn resolve_live_selection(
             let line_start =
                 crate::commands::helpers::line_start_for_offset(text, range.start().get());
             linewise_first_line_start = line_start;
-            let to = selection.end().get();
+            let to = last_in_file(text, selection.anchor().get(), selection.end().get());
             let delete = crate::grammar::types::Operator::Delete;
-            range = crate::commands::operators::types::whole_lines(text, line_start, to, delete).0;
+            range = whole_lines(text, line_start, to, delete).0;
             MotionType::LineWise
         }
         _ => MotionType::CharWise,

@@ -1,5 +1,7 @@
-//! A linewise delete takes its own lines, and the line break before them only
-//! when no line is left below. A final line break starts a last, empty line.
+//! Linewise operators at the end of the text, as Vim has them editing the
+//! file: a final line break ends the last line. The empty line a host shows
+//! after it is not taken, unless the operator is given there, and after a
+//! delete of the last lines the cursor goes up.
 
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
@@ -80,6 +82,27 @@ fn first_line(way: &str, line: usize) -> usize {
     }
 }
 
+/// The lines an operator given on `line` works on, and whether a final line
+/// break ends the last one. On the empty line after it that is a line too.
+fn file_lines(text: &str, line: usize) -> (Vec<&str>, bool) {
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    let ends_in_break = text.ends_with('\n') && line + 1 < lines.len();
+    if ends_in_break {
+        lines.pop();
+    }
+    (lines, ends_in_break)
+}
+
+/// The text of `lines`.
+fn joined(lines: &[&str], ends_in_break: bool) -> String {
+    let end = if ends_in_break && !lines.is_empty() {
+        "\n"
+    } else {
+        ""
+    };
+    lines.join("\n") + end
+}
+
 /// What `way` leaves of `text`, against its lines.
 fn check(
     text: &str,
@@ -89,11 +112,17 @@ fn check(
     way: &str,
     op: char,
 ) -> Result<bool, String> {
-    let lines: Vec<&str> = text.split('\n').collect();
-    let count = lines.len();
+    let count = text.split('\n').count();
     let Some((keys, from, last)) = keys(way, op, line, n, count) else {
         return Ok(false);
     };
+    let (lines, ends_in_break) = file_lines(text, from);
+    // `2dd` fails on the last line (normal.c `cursor_down()`).
+    if way == "{n}XX" && n > 1 && from + 1 == lines.len() {
+        return Ok(false);
+    }
+    let mark = last;
+    let last = last.min(lines.len() - 1);
     let first = first_line(way, line);
     // An empty text has no lines to delete here (memline.c ML_EMPTY).
     if text.is_empty() {
@@ -106,20 +135,20 @@ fn check(
         'c' => drop(left.splice(first..=last, ["Z"])),
         _ => {}
     }
-    let want = left.join("\n");
+    let want = joined(&left, ends_in_break);
     let col = (0..=col.min(lines[from].len().saturating_sub(1)))
         .rev()
         .find(|&c| lines[from].is_char_boundary(c))
         .unwrap_or(0);
     let mut s = session(text, from, col);
     if way.contains('\'') {
-        s.set_cursor_offset(start_of(text, last));
+        s.set_cursor_offset(start_of(text, mark));
         press(&mut s, "mm");
         s.set_cursor_offset(start_of(text, from) + col);
     }
     let before = if way.starts_with('V') || way.starts_with(':') {
         start_of(text, first)
-    } else if way == "X'm" && from == last {
+    } else if way == "X'm" && from == mark {
         // To the first non-blank of the line, which can be before the cursor.
         let blanks = lines[from].len() - lines[from].trim_start().len();
         s.cursor_offset().min(start_of(text, from) + blanks)
@@ -188,6 +217,98 @@ fn line_of_at(text: &str, at: usize) -> usize {
     text[..at].matches('\n').count()
 }
 
+/// The end of a script (`|` is the cursor).
+#[test]
+fn the_end_of_a_file() {
+    let text = "aa\nbb\ncc\n";
+    let func = "func a():\n\tpass\n\nfunc b():\n\tpass\n";
+    let b = text.find("bb").unwrap();
+    let c = text.find("cc").unwrap();
+    let pass = func.rfind("\tpass").unwrap();
+    let func_b = func.find("func b").unwrap();
+    for (text, at, keys, want) in [
+        (text, c, "dd", "aa\n|bb\n"),
+        (text, c, "Vd", "aa\n|bb\n"),
+        (text, c, ":d<CR>", "aa\n|bb\n"),
+        (text, c, "qqddq", "aa\n|bb\n"),
+        (text, c, "VGd", "aa\n|bb\n"),
+        (text, c, "dG", "aa\n|bb\n"),
+        (text, c, "dj", "aa\n|bb\n"),
+        (text, c, "2dd", "aa\nbb\n|cc\n"),
+        (text, c, "ddP", "aa\n|cc\nbb\n"),
+        (text, c, "ddp", "aa\nbb\n|cc\n"),
+        (text, c, "dddd", "|aa\n"),
+        (text, c, "dd.", "|aa\n"),
+        (text, c, "qqddq@q", "|aa\n"),
+        (text, c, "dddddd", "|"),
+        (text, c, "ddu", "aa\nbb\n|cc\n"),
+        (text, c, "ddu<C-r>", "aa\n|bb\n"),
+        (text, c, "Vdu<C-r>", "aa\n|bb\n"),
+        (text, c, ":d<CR>u<C-r>", "aa\n|bb\n"),
+        (text, b, "dGu<C-r>", "|aa\n"),
+        (text, b, "ddu<C-r>", "aa\n|cc\n"),
+        (text, c, "dk", "|aa\n"),
+        (text, c, "ccZ<Esc>", "aa\nbb\n|Z\n"),
+        (text, c, "yyp", "aa\nbb\ncc\n|cc\n"),
+        (text, b, "2dd", "|aa\n"),
+        (text, b, "9dd", "|aa\n"),
+        (text, b, "dj", "|aa\n"),
+        (text, b, "d9j", "|aa\n"),
+        (text, b, "dG", "|aa\n"),
+        (text, b, "VGd", "|aa\n"),
+        (text, b, ":.,$d<CR>", "|aa\n"),
+        (text, b, "dGp", "aa\n|bb\ncc\n"),
+        (text, b, "cGZ<Esc>", "aa\n|Z\n"),
+        (text, b, "yGP", "aa\n|bb\ncc\nbb\ncc\n"),
+        (text, 0, "dG", "|"),
+        (text, 0, ":%d<CR>", "|"),
+        (func, pass, "dd", "func a():\n\tpass\n\n|func b():\n"),
+        (func, pass, "dddd", "func a():\n\tpass\n|\n"),
+        (func, func_b, "dap", "func a():\n|\tpass\n"),
+        (func, func_b, "dip", "func a():\n\tpass\n|\n"),
+        // The paragraph has no blank line after it, so `ap` takes the one
+        // before (textobject.c `current_par()`).
+        (func, func_b, "capZ<Esc>", "func a():\n\tpass\n|Z\n"),
+        (func, func_b, "VapcZ<Esc>", "func a():\n\tpass\n|Z\n"),
+        (func, func_b, "cipZ<Esc>", "func a():\n\tpass\n\n|Z\n"),
+        ("\nbb\n", 1, "capZ<Esc>", "|Z\n"),
+        // On the empty line after the text it is a line.
+        (text, text.len(), "dd", "aa\nbb\n|cc"),
+        (text, text.len(), "dk", "aa\n|bb"),
+        (text, text.len(), "Vkd", "aa\n|bb"),
+        ("aa\n\n\ncc\n", 8, "Vkd", "aa\n\n|"),
+        // Without a final line break an empty line above is a line.
+        ("aa\n\ncc", 4, "dd", "aa\n|"),
+        ("aa\n\ncc", 4, ":d<CR>", "aa\n|"),
+    ] {
+        let mut s = HostSession::new(text);
+        press(&mut s, ":set noautoindent<CR>");
+        s.set_cursor_offset(at);
+        press(&mut s, keys);
+        let mut got = s.text().to_owned();
+        got.insert(s.cursor_offset(), '|');
+        assert_eq!(got, want, "{keys} at {at} of {text:?}");
+    }
+}
+
+/// The register holds the lines with their breaks and no line more.
+#[test]
+fn the_register_at_the_end_of_a_file() {
+    for (line, keys, want) in [
+        (2, "dd", "cc\n"),
+        (2, "dG", "cc\n"),
+        (1, "yG", "bb\ncc\n"),
+        (1, "yj", "bb\ncc\n"),
+        (1, "VGy", "bb\ncc\n"),
+        (0, ":%y<CR>", "aa\nbb\ncc\n"),
+        (3, "yy", "\n"),
+    ] {
+        let mut s = session("aa\nbb\ncc\n", line, 0);
+        press(&mut s, keys);
+        assert_eq!(register(&s), want, "{keys} on line {line}");
+    }
+}
+
 /// Every way and count, from every line of texts with and without an empty
 /// last line.
 #[test]
@@ -237,22 +358,21 @@ fn linewise_commands_take_their_lines() {
 
 /// `dd` with a count `times` over, typed again, with `.` and from a macro.
 fn repeated(text: &str, line: usize, n: usize, times: usize) {
-    let mut lines: Vec<&str> = text.split('\n').collect();
+    let mut left = text.to_owned();
     let mut at = line;
     let mut taken = String::new();
     for _ in 0..times {
+        let (mut lines, ends_in_break) = file_lines(&left, at);
         // A count on the last line fails, but not in an empty text.
-        if n > 1 && at + 1 >= lines.len() && lines != [""] {
+        if n > 1 && at + 1 >= lines.len() && !left.is_empty() {
             break;
         }
         let end = (at + n).min(lines.len());
         taken = lines.drain(at..end).collect::<Vec<_>>().join("\n") + "\n";
-        if lines.is_empty() {
-            lines.push("");
-        }
-        at = at.min(lines.len() - 1);
+        at = at.min(lines.len().saturating_sub(1));
+        left = joined(&lines, ends_in_break);
     }
-    let want = (lines.join("\n"), at, taken);
+    let want = (left, at, taken);
     let one = format!("{n}dd");
     for keys in [
         one.repeat(times),

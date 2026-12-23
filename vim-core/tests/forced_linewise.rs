@@ -64,9 +64,21 @@ fn target(text: &str, at: usize, hidden: Hidden, motion: &str, count: usize) -> 
 }
 
 /// The text and the unnamed register after `operator` on the lines of
-/// `text` from `first` to `last`.
-fn want(text: &str, operator: &str, first: usize, last: usize) -> (String, Option<String>) {
+/// `text` from `first` to `last`. A final line break ends the last line,
+/// unless the `cursor` line is the empty one after it.
+fn want(
+    text: &str,
+    operator: &str,
+    first: usize,
+    last: usize,
+    cursor: usize,
+) -> (String, Option<String>) {
     let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
+    let ends_in_break = text.ends_with('\n') && cursor + 1 < lines.len();
+    if ends_in_break {
+        lines.pop();
+    }
+    let last = last.min(lines.len() - 1);
     let register =
         matches!(operator, "d" | "y" | "c").then(|| lines[first..=last].join("\n") + "\n");
     let shifted = |line: &str| match line {
@@ -86,7 +98,12 @@ fn want(text: &str, operator: &str, first: usize, last: usize) -> (String, Optio
             .for_each(|l| *l = l.to_uppercase()),
         _ => assert_eq!(operator, "y"),
     }
-    (lines.join("\n"), register)
+    let end = if ends_in_break && !lines.is_empty() {
+        "\n"
+    } else {
+        ""
+    };
+    (lines.join("\n") + end, register)
 }
 
 const LINES: &[&str] = &["", "a", "bb", "aa bb", "  a b", "é四 b", "(a)", "b. a b"];
@@ -137,7 +154,7 @@ fn difference(
         r.map(|r| r.text().to_string())
     };
     let got = (s.text().to_owned(), register());
-    let want = want(text, operator, first, last);
+    let want = want(text, operator, first, last, line);
     if got == want {
         return None;
     }

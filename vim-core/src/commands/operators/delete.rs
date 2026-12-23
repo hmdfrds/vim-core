@@ -61,7 +61,13 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
     };
 
     let new_cursor = {
-        let mut base = cursor_after_delete(ctx.text, ctx.range, ctx.motion_type, ctx.cursor);
+        let mut base = cursor_after_delete(
+            ctx.text,
+            ctx.range,
+            ctx.motion_type,
+            ctx.cursor,
+            ctx.line_ends(),
+        );
         // Neovim's nosol + linewise delete: coladvance(curwin->w_curswant).
         // When a sticky column (curswant) is provided and differs from the
         // column derived from ctx.cursor, recompute the target column using

@@ -460,7 +460,8 @@ pub(super) fn adjust_to_char_boundaries(text: &str, start: usize, end: usize) ->
 /// Compute the cursor position after a deletion.
 ///
 /// - For linewise: first non-blank of the line that will be at the deletion start
-///   (or previous line if deleting at end of document)
+///   (or previous line if deleting at end of document). `ends` is what the
+///   deleted lines hold there.
 /// - For charwise: start of deleted range, clamped to line end
 #[inline]
 #[must_use]
@@ -469,6 +470,7 @@ pub fn cursor_after_delete(
     range: Range,
     motion_type: MotionType,
     cursor: Offset,
+    ends: LineEnds,
 ) -> Offset {
     use crate::primitives::text_util::{prev_char_boundary, snap_to_char_boundary};
     let raw_start = range.start().get();
@@ -491,14 +493,13 @@ pub fn cursor_after_delete(
             if new_doc_len == 0 {
                 return Offset::ZERO;
             }
-            let remaining = &text[..new_doc_len];
-            let last_line_start = if remaining.ends_with('\n') {
-                new_doc_len
-            } else if let Some(last_nl) = remaining.rfind('\n') {
-                last_nl + 1
-            } else {
-                0
-            };
+            // The line break left at the end ends the last line, unless the
+            // empty line after it was deleted or the operator given there.
+            let mut remaining = &text[..new_doc_len];
+            if !ends.leading_break && cursor.get() < text.len() {
+                remaining = remaining.strip_suffix('\n').unwrap_or(remaining);
+            }
+            let last_line_start = remaining.rfind('\n').map_or(0, |nl| nl + 1);
             // Preserve cursor column (matching Neovim's coladvance(old_col))
             let cursor_pos = cursor.get();
             let cursor_line_start = text[..cursor_pos.min(text.len())]
@@ -627,6 +628,17 @@ impl LineEnds {
         leading_break: false,
         last_line: false,
     };
+}
+
+/// Where the lines of an operator given at `caret` end, for a range that goes
+/// to `to`. The empty line after a final line break is the end of the file,
+/// not a line, unless the operator was given there.
+pub(crate) fn last_in_file(text: &str, caret: usize, to: usize) -> usize {
+    if caret < text.len() && to >= text.len() && text.ends_with('\n') {
+        text.len() - 1
+    } else {
+        to
+    }
 }
 
 /// The lines from that of `from` to that of `to`. A delete that leaves no
@@ -812,7 +824,13 @@ mod tests {
     fn test_cursor_after_delete_charwise() {
         let text = "hello world";
         let range = Range::from_raw(0, 5);
-        let cursor = cursor_after_delete(text, range, MotionType::CharWise, Offset::new(0));
+        let cursor = cursor_after_delete(
+            text,
+            range,
+            MotionType::CharWise,
+            Offset::new(0),
+            LineEnds::WITHIN,
+        );
         assert_eq!(cursor.get(), 0);
     }
 

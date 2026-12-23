@@ -240,6 +240,7 @@ pub(crate) fn textobject_lines(
     operator: crate::grammar::types::Operator,
     object: crate::grammar::types::TextObject,
     range: Range,
+    cursor: usize,
 ) -> (Range, Option<super::types::LineEnds>) {
     let (start, end) = (range.start().get(), range.end().get());
     if end < text.len() {
@@ -250,6 +251,7 @@ pub(crate) fn textobject_lines(
     }
     let last_line = holds_last_line(text, object, range);
     let to = if last_line { text.len() } else { end - 1 };
+    let to = super::types::last_in_file(text, cursor, to);
     let (range, ends) = super::types::whole_lines(text, start, to, operator);
     (range, Some(ends))
 }

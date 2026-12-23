@@ -6,6 +6,7 @@ use super::range::resolve_range;
 use super::types::{ExContext, ExResult, ResolvedRange};
 use crate::commands::operators::LineEnds;
 use crate::effects::Effects;
+use crate::errors::VimError;
 use crate::grammar::types::ExRange;
 use crate::primitives::RegisterName;
 use crate::primitives::{MarkName, MotionType, Offset, Range};
@@ -18,10 +19,10 @@ use crate::primitives::{MarkName, MotionType, Offset, Range};
 ///
 /// Returns `VimError::InvalidRange` if range is invalid.
 pub fn delete(range: &ExRange, register: Option<RegisterName>, ctx: &ExContext) -> ExResult {
-    let resolved = resolve_range(range, ctx)?;
+    let resolved = lines_in_file(range, ctx)?;
     let (start_offset, end_offset) = ctx
         .lines_range(resolved.start(), resolved.end())
-        .ok_or(crate::errors::VimError::InvalidRange)?;
+        .ok_or(VimError::InvalidRange)?;
 
     // Get deleted text (for register, use original range).
     // In Neovim, linewise operations always include a trailing newline,
@@ -50,6 +51,13 @@ pub fn delete(range: &ExRange, register: Option<RegisterName>, ctx: &ExContext) 
     let new_text_len = ctx.text.len() - delete_len;
     let cursor_pos = if actual_start.get() >= new_text_len && new_text_len > 0 {
         let remaining = &ctx.text[..actual_start.get()];
+        // A final line break ends the last line, but for a range that is the
+        // empty line after it.
+        let remaining = if deleting_at_end || !ctx.text.ends_with('\n') {
+            remaining
+        } else {
+            remaining.strip_suffix('\n').unwrap_or(remaining)
+        };
         let last_nl = remaining.rfind('\n').map_or(0, |p| p + 1);
         Offset::new(last_nl)
     } else {
@@ -105,6 +113,19 @@ pub fn delete(range: &ExRange, register: Option<RegisterName>, ctx: &ExContext) 
     Ok(effects)
 }
 
+/// The lines of `range`, without the empty line after a final line break
+/// unless it starts there.
+fn lines_in_file(range: &ExRange, ctx: &ExContext) -> Result<ResolvedRange, VimError> {
+    let resolved = resolve_range(range, ctx)?;
+    let last = ctx.total_lines.saturating_sub(1);
+    let to_end = resolved.end() >= last && resolved.start() < last && ctx.text.ends_with('\n');
+    Ok(if to_end {
+        ResolvedRange::new(resolved.start(), last - 1)
+    } else {
+        resolved
+    })
+}
+
 /// Whether the lines of `range` reach the last line of the text.
 const fn line_ends(range: &ResolvedRange, ctx: &ExContext) -> LineEnds {
     LineEnds {
@@ -121,10 +142,10 @@ const fn line_ends(range: &ResolvedRange, ctx: &ExContext) -> LineEnds {
 ///
 /// Returns `VimError::InvalidRange` if range is invalid.
 pub fn yank(range: &ExRange, register: Option<RegisterName>, ctx: &ExContext) -> ExResult {
-    let resolved = resolve_range(range, ctx)?;
+    let resolved = lines_in_file(range, ctx)?;
     let (start_offset, end_offset) = ctx
         .lines_range(resolved.start(), resolved.end())
-        .ok_or(crate::errors::VimError::InvalidRange)?;
+        .ok_or(VimError::InvalidRange)?;
 
     // Get yanked text.
     // In Neovim, linewise operations always include a trailing newline,
@@ -322,7 +343,7 @@ pub fn goto_line(range: &ExRange, ctx: &ExContext) -> ExResult {
     let target_line = resolved.end();
     let offset = ctx
         .line_start_offset(target_line)
-        .ok_or(crate::errors::VimError::InvalidRange)?;
+        .ok_or(VimError::InvalidRange)?;
     let line_start = offset.get();
     let line_text_from_start = &ctx.text[line_start..];
     let line_end = line_text_from_start
@@ -344,7 +365,7 @@ pub(crate) fn set_mark(range: &ExRange, mark: MarkName, ctx: &ExContext) -> ExRe
     let resolved = resolve_range(range, ctx)?;
     let line_start = ctx
         .line_start_offset(resolved.end())
-        .ok_or(crate::errors::VimError::InvalidRange)?
+        .ok_or(VimError::InvalidRange)?
         .get();
     let line = ctx.text[line_start..].split('\n').next().unwrap_or("");
     let offset = Offset::new(line_start + crate::commands::helpers::first_non_blank_in_line(line));
@@ -378,7 +399,7 @@ pub fn join(range: &ExRange, bang: bool, ctx: &ExContext) -> ExResult {
 
     let (start, end) = ctx
         .lines_range(resolved.start(), resolved.end())
-        .ok_or(crate::errors::VimError::InvalidRange)?;
+        .ok_or(VimError::InvalidRange)?;
     let text = &ctx.text[start.get()..end.get()];
     let is_last_range = resolved.end() + 1 >= ctx.total_lines;
     let joined = compute_join_text_inner(text, is_last_range, bang);

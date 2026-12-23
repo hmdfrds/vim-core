@@ -3670,6 +3670,7 @@
   },
   {
    "name": "motion: gq3} reaches an empty last line",
+   "final_newline": true,
    "lines": [
     "aa bb cc dd",
     "",
@@ -4102,6 +4103,7 @@
   },
   {
    "name": "cursor: 2gqq ending on a blank last line",
+   "final_newline": true,
    "lines": [
     "aaa bbb ccc",
     ""
@@ -4135,6 +4137,7 @@
   },
   {
    "name": "cursor: 2gqq over a short line and a blank last line",
+   "final_newline": true,
    "lines": [
     "aaa",
     ""
@@ -4166,6 +4169,7 @@
   },
   {
    "name": "cursor: gqj ending on a blank last line",
+   "final_newline": true,
    "lines": [
     "aaa",
     ""
@@ -4477,6 +4481,7 @@
   },
   {
    "name": "motion: gq} from a later column, then . on the next paragraph",
+   "final_newline": true,
    "lines": [
     "aa",
     "bb",

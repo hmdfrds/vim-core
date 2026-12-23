@@ -148,7 +148,7 @@ fn global_move_to_end_keeps_the_order() {
 fn global_runs_every_command_of_the_rest_of_the_line() {
     let mut s = run("xa\nb\nxaa\nxb\n", ":g/x/s/a/b/|d<CR>");
     assert_eq!(s.text(), "b\n");
-    assert_eq!(s.cursor_offset(), 2);
+    assert_eq!(s.cursor_offset(), 0);
     assert_eq!(s.errmsg(), None);
     s.feed("u");
     assert_eq!(s.text(), "xa\nb\nxaa\nxb\n");

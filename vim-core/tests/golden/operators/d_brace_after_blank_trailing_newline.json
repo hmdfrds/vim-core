@@ -3,7 +3,7 @@
   "nvim_version": "0.12.2",
   "generated_at": "1791173437",
   "input": {
-    "text": "aaa\nbbb\n\nccc\nddd\n",
+    "text": "aaa\nbbb\n\nccc\nddd\n\n",
     "cursor": [
       3,
       0
@@ -12,7 +12,7 @@
     "keys": "d}"
   },
   "expected": {
-    "text": "aaa\nbbb\n\n",
+    "text": "aaa\nbbb\n\n\n",
     "cursor_offset": 9,
     "cursor_line": 3,
     "cursor_col": 0,

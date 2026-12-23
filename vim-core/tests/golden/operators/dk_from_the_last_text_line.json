@@ -8,23 +8,23 @@
       0
     ],
     "mode": "Normal",
-    "keys": "dd"
+    "keys": "dk"
   },
   "expected": {
-    "text": "aa\nbb\n",
-    "cursor_offset": 6,
-    "cursor_line": 2,
+    "text": "aa\n",
+    "cursor_offset": 0,
+    "cursor_line": 0,
     "cursor_col": 0,
     "mode": "Normal",
     "registers": {
       "\"": {
-        "text": "cc\n",
+        "text": "bb\ncc\n",
         "regtype": "V"
       }
     },
     "window": {
       "topline": 1,
-      "botline": 3,
+      "botline": 2,
       "height": 22,
       "width": 80
     },

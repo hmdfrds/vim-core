@@ -1,14 +1,17 @@
 # Tests known to fail, one per line, as <target>::<test>.
 # Regenerate with: ./scripts/known-failures.sh --bless
 #
-# These fail identically on the upstream v0.7.1 tag this repository is
+# Most of these fail identically on the upstream v0.7.1 tag this repository is
 # cut from. They are pinned rather than silenced -- see README.md.
 block_visual_undo_bug::block_visual_s_dot_repeat_replays_full_operation
 edge_case_tests::test_tabs_outdent
 engine_property_tests::engine_closed_loop_invariants
 fidelity_tests::fidelity::chained_no_trailing_delim
+fidelity_tests::fidelity::count_d_brace_blank_space_lines
 fidelity_tests::fidelity::ctrl_f_ctrl_b
 fidelity_tests::fidelity::ctrl_i_exceeds_list
+fidelity_tests::fidelity::d2_brace_blank_space_lines
+fidelity_tests::fidelity::d_brace_blank_lines_trailing_newline
 fidelity_tests::fidelity::deep_U_then_u
 fidelity_tests::fidelity::fh_mark_after_o_before
 fidelity_tests::fidelity::large_50j

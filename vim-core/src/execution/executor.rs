@@ -1496,6 +1496,8 @@ fn execute_operator_selection<D: Document>(
             },
             |sel| sel.end().get(),
         );
+        let caret = ctx.selection().map_or(from, |sel| sel.anchor().get());
+        let to = crate::commands::operators::types::last_in_file(text, caret, to);
         let (lines, ends) =
             crate::commands::operators::types::whole_lines(text, from, to, operator);
         range = lines;
