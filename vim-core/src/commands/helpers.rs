@@ -1297,6 +1297,19 @@ pub fn fold_snap(
     }
 }
 
+/// The end of the line of `at`, when that line is the one shown for a closed
+/// fold: the lines hidden start below it.
+pub(crate) fn shown_line_end(
+    text: &str,
+    at: usize,
+    fold: &dyn crate::document::FoldProvider,
+) -> Option<usize> {
+    use crate::primitives::LineNumber;
+    let line = line_of(text, at);
+    let shown = !fold.is_folded(LineNumber::new(line)) && fold.is_folded(LineNumber::new(line + 1));
+    shown.then(|| line_end_for_offset(text, at))
+}
+
 #[cfg(test)]
 #[path = "helpers_tests.rs"]
 mod helpers_tests;

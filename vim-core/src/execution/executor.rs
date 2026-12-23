@@ -544,6 +544,7 @@ fn execute_raw<D: Document>(command: Command, ctx: &ExecutionContext<'_, D>) -> 
                     // g& in normal mode: repeat last substitution on all lines with original flags
                     return super::executor_ex::execute_repeat_substitute(ctx, true);
                 }
+                Action::Join if joins_hidden_line(ctx, text, cursor) => return Effects::new(),
                 _ => {}
             }
 
@@ -696,6 +697,9 @@ fn execute_raw<D: Document>(command: Command, ctx: &ExecutionContext<'_, D>) -> 
                         .map(|m| m.offset().get());
                     let effects = enter_insert_at(cursor, target, text.len(), count_u32).effects;
                     clear_visual_selection(effects, ctx)
+                }
+                PrefixCommand::JoinNoSpace if joins_hidden_line(ctx, text, cursor) => {
+                    Effects::new()
                 }
                 // gJ — join without spaces
                 PrefixCommand::JoinNoSpace => {
@@ -2062,6 +2066,19 @@ fn execute_syntax_fan_out<D: Document>(
 // ═══════════════════════════════════════════════════════════════════════
 // Change marks (`[` and `]`) — auto-set after operator execution
 // ═══════════════════════════════════════════════════════════════════════
+
+/// Whether a join at `cursor` would take in a hidden line: the cursor is on
+/// the line shown for a closed fold. It fails there, as on the last line.
+fn joins_hidden_line<D: Document>(
+    ctx: &ExecutionContext<'_, D>,
+    text: &str,
+    cursor: usize,
+) -> bool {
+    ctx.selection().is_none()
+        && ctx.providers().fold.is_some_and(|fold| {
+            crate::commands::helpers::shown_line_end(text, cursor, fold).is_some()
+        })
+}
 
 /// Append `[` (CHANGE_START) and `]` (CHANGE_END) marks to effects after
 /// an operator executes. Scans the effects for mutation primitives

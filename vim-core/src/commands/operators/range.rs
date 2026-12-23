@@ -519,6 +519,24 @@ fn word_range(text: &str, cursor: usize, end: usize) -> RangeResult {
     result.with_motion_target(end)
 }
 
+/// The range of a forward word motion from `cursor` that has to stop at
+/// `line_end`, the end of its line, and went on to `past`. `None` when it
+/// stopped there itself. On an empty line it is what one `w` takes.
+pub(crate) fn range_on_line(
+    text: &str,
+    cursor: usize,
+    line_end: usize,
+    past: usize,
+) -> Option<RangeResult> {
+    let empty = cursor == line_end && (cursor == 0 || text[..cursor].ends_with('\n'));
+    let end = if empty {
+        (line_end + 1).min(text.len())
+    } else {
+        line_end
+    };
+    (past > end).then(|| word_range(text, cursor, end))
+}
+
 /// Whether the character at `cursor` is the last of its word, where the
 /// first step of `cw` stays (textobject.c `end_word()` with `stop`).
 pub(crate) fn is_word_end(

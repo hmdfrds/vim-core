@@ -284,7 +284,7 @@ fn include_hidden_lines(
 pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> CommandResult {
     use crate::commands::motions::MotionContext;
     use crate::commands::operators::range::{
-        char_range, compute_motion_range_with_sticky, forward_word_kind, is_word_end,
+        char_range, compute_motion_range_with_sticky, forward_word_kind, is_word_end, range_on_line,
     };
     use crate::dispatch::dispatch_motion;
 
@@ -356,7 +356,22 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
             input.sticky_column,
         )
     };
-    let Some(mut range_result) = computed else {
+    // The line shown for a closed fold is text of its own: an operator that
+    // starts there leaves the hidden lines alone.
+    let on_shown_line = word_fold
+        .filter(|_| {
+            matches!(
+                motion,
+                Motion::WordForward | Motion::WORDForward | Motion::WordEnd | Motion::WORDEnd
+            )
+        })
+        .and_then(|fold| crate::commands::helpers::shown_line_end(text, cursor.get(), fold))
+        .and_then(|end| {
+            let past = computed.as_ref()?.range.end().get();
+            range_on_line(text, cursor.get(), end, past)
+        });
+    let stopped = on_shown_line.is_some();
+    let Some(mut range_result) = on_shown_line.or(computed) else {
         let ctx = MotionContext::new(text, cursor, count, options);
         return CommandResult::effects_only(
             crate::dispatch::curswant_after_failure(motion, &ctx)
@@ -367,31 +382,32 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
 
     // Vim cancels the format operators on a motion that fails, where the
     // engine's motion stops at the edge of the buffer.
-    if let Some(cancelled) = matches!(operator, Operator::Format | Operator::FormatKeepCursor)
-        .then(|| {
-            crate::commands::operators::format::cancel_for_failed_motion(
-                text,
-                cursor.get(),
-                motion,
-                count,
-                |n| {
-                    compute_motion_range_with_sticky(
-                        text,
-                        cursor.get(),
-                        motion,
-                        n,
-                        search,
-                        last_find,
-                        options,
-                        dispatch,
-                        input.viewport,
-                        input.sticky_column,
-                    )
-                    .map(|r| r.motion_target)
-                },
-            )
-        })
-        .flatten()
+    if let Some(cancelled) = (!stopped
+        && matches!(operator, Operator::Format | Operator::FormatKeepCursor))
+    .then(|| {
+        crate::commands::operators::format::cancel_for_failed_motion(
+            text,
+            cursor.get(),
+            motion,
+            count,
+            |n| {
+                compute_motion_range_with_sticky(
+                    text,
+                    cursor.get(),
+                    motion,
+                    n,
+                    search,
+                    last_find,
+                    options,
+                    dispatch,
+                    input.viewport,
+                    input.sticky_column,
+                )
+                .map(|r| r.motion_target)
+            },
+        )
+    })
+    .flatten()
     {
         return cancelled;
     }
@@ -1061,7 +1077,8 @@ pub fn dispatch_operator_textobject(input: &OperatorTextObjectInput<'_>) -> Comm
     let text_ctx = TextObjectContext::new(text, cursor)
         .with_providers(*providers)
         .with_options(options);
-    let Some(text_obj_range) = dispatch_textobject_with_count(textobject, &text_ctx, count) else {
+    let Some(mut text_obj_range) = dispatch_textobject_with_count(textobject, &text_ctx, count)
+    else {
         // Vim cancels the format operators on a counted paragraph object
         // that runs out of paragraphs, and the cursor stays where it was.
         if count > 1
@@ -1098,6 +1115,21 @@ pub fn dispatch_operator_textobject(input: &OperatorTextObjectInput<'_>) -> Comm
     // Empty text object range (e.g., `di(` on `()`)
     if text_obj_range.range.is_empty() {
         return empty_textobject_result(text, operator, register, &text_obj_range);
+    }
+
+    // A word on the line shown for a closed fold ends there, as `w` does.
+    if matches!(
+        textobject.kind,
+        crate::grammar::types::TextObjectKind::Word | crate::grammar::types::TextObjectKind::WORD
+    ) {
+        let end = providers
+            .fold
+            .and_then(|fold| crate::commands::helpers::shown_line_end(text, cursor, fold))
+            .filter(|&end| end > cursor && text_obj_range.range.end().get() > end);
+        if let Some(end) = end {
+            text_obj_range.range = text_obj_range.range.with_end(Offset::new(end));
+            text_obj_range.linewise = false;
+        }
     }
 
     // Map linewise flag → MotionType
