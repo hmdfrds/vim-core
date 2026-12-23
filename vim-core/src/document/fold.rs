@@ -13,9 +13,11 @@ use crate::primitives::{Direction, LineNumber};
 ///
 /// The hidden lines are the fold. The line shown for it, the visible one
 /// above them, is text the user reads and edits, and motions and operators
-/// take it as such: `w` walks its words and `dw` deletes one. Vim, which
-/// draws a closed fold as a summary, takes that line and the hidden ones as
-/// one item.
+/// take it as such: `w` walks its words, `dw` deletes one, and `dd` or `Vd`
+/// deletes that line. Vim, which draws a closed fold as a summary, takes that
+/// line and the hidden ones as one item. An operator with a linewise motion
+/// (`dj`, `dG`, `dVw`) does so here too: it takes a closed fold at either end
+/// whole.
 ///
 /// If no `FoldProvider` is supplied, the engine treats all lines as visible.
 ///

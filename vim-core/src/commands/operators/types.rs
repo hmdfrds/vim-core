@@ -124,6 +124,10 @@ pub struct OperatorContext<'text> {
     /// can tell.
     pub line_ends: Option<LineEnds>,
 
+    /// Whether the first line is in a closed fold. Vim starts in column 0
+    /// there.
+    pub starts_in_fold: bool,
+
     /// Whether `virtualedit` contains "block" or "all".
     /// When true, block visual operations pad short lines with spaces.
     pub virtualedit_block: bool,
@@ -181,6 +185,7 @@ impl<'text> OperatorContext<'text> {
             end_adjusted: false,
             force_applied: false,
             line_ends: None,
+            starts_in_fold: false,
             virtualedit_block: false,
         }
     }
@@ -243,6 +248,7 @@ impl<'text> OperatorContext<'text> {
             end_adjusted: false,
             force_applied: false,
             line_ends: None,
+            starts_in_fold: false,
             virtualedit_block: false,
         }
     }
@@ -268,6 +274,14 @@ impl<'text> OperatorContext<'text> {
     #[must_use]
     pub const fn with_line_ends(mut self, ends: Option<LineEnds>) -> Self {
         self.line_ends = ends;
+        self
+    }
+
+    /// Builder method: set [`starts_in_fold`](Self::starts_in_fold).
+    #[inline]
+    #[must_use]
+    pub const fn with_starts_in_fold(mut self, starts: bool) -> Self {
+        self.starts_in_fold = starts;
         self
     }
 

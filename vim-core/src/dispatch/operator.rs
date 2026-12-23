@@ -271,8 +271,8 @@ fn include_hidden_lines(
     result.range = crate::primitives::Range::from_raw(start, end);
 }
 
-/// [`whole_lines`] with all the hidden lines of a closed fold that `from` or
-/// `to` is in (ops.c `do_pending_operator()`).
+/// [`whole_lines`] with all the lines of a closed fold that `from` or `to` is
+/// in (ops.c `do_pending_operator()`).
 fn whole_lines_and_folds(
     text: &str,
     from: usize,
@@ -280,13 +280,8 @@ fn whole_lines_and_folds(
     operator: Operator,
     fold: Option<&dyn crate::document::FoldProvider>,
 ) -> (crate::primitives::Range, LineEnds) {
-    use crate::commands::helpers::fold_snap;
-    use crate::primitives::Direction;
-    let (mut from, mut to) = (from.min(to), from.max(to));
-    if let Some(fold) = fold {
-        from = fold_snap(text, from.min(text.len()), Direction::Backward, fold);
-        to = fold_snap(text, to.min(text.len()), Direction::Forward, fold);
-    }
+    let (from, to) = (from.min(to).min(text.len()), from.max(to).min(text.len()));
+    let (from, to) = crate::commands::helpers::whole_folds(text, from, to, fold);
     whole_lines(text, from, to, operator)
 }
 
@@ -376,9 +371,10 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
             input.sticky_column,
         )
     };
-    // The line shown for a closed fold is text of its own: an operator that
-    // starts there leaves the hidden lines alone.
+    // The line shown for a closed fold is text of its own: a characterwise
+    // operator that starts there leaves the hidden lines alone.
     let on_shown_line = word_fold
+        .filter(|_| input.force_type != Some(MotionType::LineWise))
         .filter(|_| {
             matches!(
                 motion,
@@ -628,7 +624,12 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
     .with_commentstring(input.options.commentstring())
     .with_sticky_column(input.sticky_column)
     .with_force_applied(input.force_type.is_some())
-    .with_line_ends(line_ends);
+    .with_line_ends(line_ends)
+    .with_starts_in_fold(crate::commands::helpers::in_closed_fold(
+        text,
+        cursor.get().min(range_result.motion_target),
+        input.fold_provider,
+    ));
 
     if let Some(provider) = input.custom_operators {
         op_ctx = op_ctx.with_custom_operators(provider);
@@ -727,6 +728,9 @@ pub struct OperatorLineInput<'a> {
     /// position the cursor on the surviving line, preserving the virtual column.
     /// Without this, the cursor falls back to the range start column.
     pub sticky_column: Option<crate::primitives::VirtualColumn>,
+    /// Fold provider, for the cursor after an undo. The lines are those of the
+    /// count, not whole closed folds.
+    pub fold_provider: Option<&'a dyn crate::document::FoldProvider>,
 }
 
 /// Dispatch an operator applied to lines (e.g., `dd`, `yy`, `cc`).
@@ -846,7 +850,12 @@ pub fn dispatch_operator_line(input: &OperatorLineInput<'_>) -> CommandResult {
     .with_format_options(options)
     .with_commentstring(commentstring)
     .with_sticky_column(input.sticky_column)
-    .with_line_ends(Some(line_ends));
+    .with_line_ends(Some(line_ends))
+    .with_starts_in_fold(crate::commands::helpers::in_closed_fold(
+        text,
+        cursor,
+        input.fold_provider,
+    ));
 
     // Format operators (gqq, gww) use text-object cursor placement:
     // cursor goes to start of range rather than preserving column.
@@ -968,6 +977,8 @@ pub struct OperatorMarkInput<'a> {
     pub options: &'a crate::primitives::VimOptions,
     /// Custom operator provider for `Operator::Custom(id)`.
     pub custom_operators: Option<&'a dyn crate::document::CustomOperatorProvider>,
+    /// Fold provider: `'a` takes a closed fold at either end whole.
+    pub fold_provider: Option<&'a dyn crate::document::FoldProvider>,
 }
 
 /// Dispatch an operator applied to a mark range (e.g., `y'a`, `` d`b ``).
@@ -994,12 +1005,8 @@ pub fn dispatch_operator_mark(input: &OperatorMarkInput<'_>) -> CommandResult {
     let mark_result = compute_mark_range(text, cursor, mark_offset, linewise);
 
     let (range, line_ends) = if linewise {
-        let (lines, ends) = whole_lines(
-            text,
-            cursor.min(mark_offset),
-            cursor.max(mark_offset),
-            operator,
-        );
+        let (lines, ends) =
+            whole_lines_and_folds(text, cursor, mark_offset, operator, input.fold_provider);
         (lines, Some(ends))
     } else {
         let promoted = mark_result.motion_type.is_line_wise();
@@ -1017,6 +1024,11 @@ pub fn dispatch_operator_mark(input: &OperatorMarkInput<'_>) -> CommandResult {
         Offset::new(cursor),
     )
     .with_line_ends(line_ends)
+    .with_starts_in_fold(crate::commands::helpers::in_closed_fold(
+        text,
+        cursor.min(mark_offset),
+        input.fold_provider,
+    ))
     .with_motion_target({
         if linewise {
             // For 'a (linewise mark), motion goes to first non-blank of mark's line

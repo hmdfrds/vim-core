@@ -204,7 +204,7 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
 }
 
 /// Where the undo of a linewise delete puts the cursor: on the start of the
-/// operator, in column 0 after linewise Visual (normal.c
+/// operator, in column 0 after linewise Visual or in a closed fold (ops.c
 /// `do_pending_operator()`).
 fn undo_cursor(ctx: &OperatorContext<'_>) -> crate::primitives::Offset {
     let first =
@@ -212,11 +212,12 @@ fn undo_cursor(ctx: &OperatorContext<'_>) -> crate::primitives::Offset {
     let last = ctx.range.end().get();
     let start = ctx.cursor.get().min(ctx.motion_target.get());
     let in_range = (first..=last).contains(&start);
-    let at = if ctx.origin == super::types::OperatorOrigin::Motion && in_range {
-        start
-    } else {
-        first
-    };
+    let at =
+        if ctx.origin == super::types::OperatorOrigin::Motion && in_range && !ctx.starts_in_fold {
+            start
+        } else {
+            first
+        };
     crate::primitives::Offset::new(at)
 }
 

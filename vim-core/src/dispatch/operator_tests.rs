@@ -879,6 +879,7 @@ mod indent_options {
             commentstring: opts.commentstring(),
             custom_operators: None,
             sticky_column: None,
+            fold_provider: None,
         });
         assert_eq!(shifted(&result), SHIFTED);
     }
@@ -912,6 +913,7 @@ mod indent_options {
             register: None,
             options: &opts,
             custom_operators: None,
+            fold_provider: None,
         });
         assert_eq!(shifted(&result), SHIFTED);
     }

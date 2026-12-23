@@ -115,23 +115,15 @@ fn difference(
     };
     let to = target(text, at, hidden, motion, count);
     let (mut first, mut last) = (line.min(line_of(text, to)), line.max(line_of(text, to)));
-    let forward_word = matches!(motion, "w" | "W" | "e" | "E");
-    match hidden {
-        // On the line shown for the fold a word motion ends.
-        Some((shown, _)) if forward_word && line + 1 == shown => {
-            let empty = text.split('\n').nth(line) == Some("");
-            last = if empty { hidden.unwrap().1 } else { line };
-            first = line;
+    if let Some((from, end)) = hidden {
+        let shown = from - 1;
+        // A closed fold is taken whole, with the line shown for it.
+        if (shown..=end).contains(&first) {
+            first = shown;
         }
-        Some((from, end)) => {
-            if (from..=end).contains(&first) {
-                first = from;
-            }
-            if (from..=end).contains(&last) {
-                last = end;
-            }
+        if (shown..=end).contains(&last) {
+            last = end;
         }
-        None => {}
     }
     let typed = if operator == "c" { "Z<Esc>" } else { "" };
     let mut s = session(text, at, hidden);

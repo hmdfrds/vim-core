@@ -245,6 +245,7 @@ fn execute_raw<D: Document>(command: Command, ctx: &ExecutionContext<'_, D>) -> 
                     commentstring: ctx.options.commentstring(),
                     custom_operators: ctx.providers().custom_operators,
                     sticky_column: ctx.state.sticky_column(),
+                    fold_provider: ctx.providers().fold,
                 })
                 .effects,
             )
@@ -294,6 +295,7 @@ fn execute_raw<D: Document>(command: Command, ctx: &ExecutionContext<'_, D>) -> 
                     register,
                     options: ctx.options,
                     custom_operators: ctx.providers().custom_operators,
+                    fold_provider: ctx.providers().fold,
                 })
                 .effects,
             );
