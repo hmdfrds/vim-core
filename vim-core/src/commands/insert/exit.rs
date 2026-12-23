@@ -18,20 +18,15 @@ use unicode_segmentation::UnicodeSegmentation;
 /// - Block insert cursor return override
 pub fn compute_exit_cursor(ctx: &InsertExitContext<'_>) -> usize {
     let insert_offset = ctx.insert_offset.get();
-    let last_char_is_newline = ctx.accumulated_text.ends_with('\n');
 
     // edit.c ins_esc() moves back unless the cursor is in column 0, also
     // when an o or O that typed nothing joined its line back.
-    let grapheme_len = if last_char_is_newline {
-        0 // Don't move back past newline
-    } else {
-        // Not the typed text: CTRL-W and CTRL-U can have deleted it.
-        let before_cursor = &ctx.text[..insert_offset.min(ctx.text.len())];
-        before_cursor
-            .graphemes(true)
-            .next_back()
-            .map_or(1, str::len)
-    };
+    // The text before it is not the typed text: CTRL-W and CTRL-U can have
+    // deleted that.
+    let grapheme_len = ctx.text[..insert_offset.min(ctx.text.len())]
+        .graphemes(true)
+        .next_back()
+        .map_or(1, str::len);
 
     // Clamp cursor-back to line start
     let line_start = crate::commands::helpers::line_start_for_offset(ctx.text, insert_offset);
