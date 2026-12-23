@@ -663,3 +663,4 @@ neovim_test!(motions, h_no_wrap_at_bol, "abc\ndef", cursor(1, 0), "h");
 neovim_test!(motions, l_no_wrap_at_eol, "abc\ndef", cursor(0, 2), "l");
 
 neovim_test!(motions, open_paren_count_over_empty_lines, "x\n\n\n\ny", cursor(4, 0), "2(");
+neovim_test!(motions, w_stops_on_every_empty_line, "\n\n\n\nx", "3w");

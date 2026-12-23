@@ -625,3 +625,4 @@ neovim_test!(operators, cc3_from_empty_line_to_the_last, "a\n\n\nb", cursor(1, 0
 neovim_test!(operators, yy3_from_empty_line_to_the_last, "a\n\n\nb", cursor(1, 0), "3yyp");
 neovim_test!(operators, dG_below_empty_first_line, "\nx\ny", cursor(1, 0), "dG");
 neovim_test!(operators, dd_last_line_below_empty_line, "a\n\nb\n\nc", cursor(4, 0), "dd");
+neovim_test!(operators, d3w_from_three_empty_lines, "\n\n\nx", "d3w");
