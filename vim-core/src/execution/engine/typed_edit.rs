@@ -101,7 +101,10 @@ impl VimEngine {
     /// macro selects in the live direction, to the edge of the line after
     /// `<S-Home>` or `<S-End>` (reported with
     /// [`apply_host_cursor`](Self::apply_host_cursor)); `.` selects forward
-    /// from the cursor.
+    /// from the cursor. A macro's selection over line breaks never turns
+    /// back: where no line is left in the live direction it ends at the
+    /// cursor, or further on that line. Vim swaps the ends of an area whose
+    /// end comes before its start and takes the text between them.
     ///
     /// When the engine types the key instead, `<Tab>` and `<S-Tab>` shift
     /// the lines that selection covers as `>` and `<` do, unless the host's
