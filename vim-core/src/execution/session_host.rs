@@ -75,6 +75,10 @@ fn clamp_undo_cursor(text: &str, raw: usize) -> usize {
     if text.is_empty() {
         return 0;
     }
+    // The empty line after a final line break is one to be on.
+    if raw >= text.len() && text.ends_with('\n') {
+        return text.len();
+    }
     let max = prev_char_boundary(text, text.len());
     let clamped = snap_to_char_boundary(text, raw.min(max));
     if clamped < text.len() && text.as_bytes()[clamped] == b'\n' && clamped > 0 {

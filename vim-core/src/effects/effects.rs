@@ -694,6 +694,18 @@ impl Effects<undo_state::Closed> {
         self.transition()
     }
 
+    /// Begin an undo group that restores the cursor to `offset`.
+    #[inline]
+    pub fn begin_undo_at(
+        mut self,
+        offset: crate::primitives::Offset,
+    ) -> Effects<undo_state::UndoOpen> {
+        self.inner.push(Effect::BeginUndoGroup {
+            cursor_strategy: crate::primitives::UndoCursorStrategy::At(offset),
+        });
+        self.transition()
+    }
+
     /// Wrap in `BeginUndoGroup`/`EndUndoGroup` if any edit effects are present.
     ///
     /// An "edit" is any effect that mutates document content: `Insert`, `Delete`,

@@ -119,7 +119,11 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
     // Route to registers using shared logic
     let is_multiline = ctx.spans_multiple_lines() || ctx.is_linewise();
     let effects = super::registers::route_delete_registers(
-        Effects::new().begin_undo(),
+        if ctx.is_linewise() {
+            Effects::new().begin_undo_at(undo_cursor(ctx))
+        } else {
+            Effects::new().begin_undo()
+        },
         &register_text,
         ctx.motion_type,
         ctx.register,
@@ -197,6 +201,23 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
         .end_undo();
 
     CommandResult::new(effects, new_cursor)
+}
+
+/// Where the undo of a linewise delete puts the cursor: on the start of the
+/// operator, in column 0 after linewise Visual (normal.c
+/// `do_pending_operator()`).
+fn undo_cursor(ctx: &OperatorContext<'_>) -> crate::primitives::Offset {
+    let first =
+        ctx.range.start().get() + usize::from(ctx.line_ends().leading_break && !ctx.is_empty());
+    let last = ctx.range.end().get();
+    let start = ctx.cursor.get().min(ctx.motion_target.get());
+    let in_range = (first..=last).contains(&start);
+    let at = if ctx.origin == super::types::OperatorOrigin::Motion && in_range {
+        start
+    } else {
+        first
+    };
+    crate::primitives::Offset::new(at)
 }
 
 #[cfg(test)]

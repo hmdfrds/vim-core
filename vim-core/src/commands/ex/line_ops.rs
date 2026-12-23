@@ -44,7 +44,10 @@ pub fn delete(range: &ExRange, register: Option<RegisterName>, ctx: &ExContext) 
 
     // Build delete effects (cursor + message are shared for all register paths)
     let deleting_at_end = actual_start != start_offset;
-    let mut effects = Effects::new().delete(Range::new(actual_start, actual_end));
+    let mut effects = Effects::new()
+        .begin_undo_at(start_offset)
+        .delete(Range::new(actual_start, actual_end))
+        .end_undo();
 
     // When deleting at the end of the document, the delete range was extended
     // backward to include the preceding newline. The auto-marks from
@@ -183,7 +186,7 @@ mod tests {
 
         // Should have Delete, SetRegister, SetCursor
         assert!(effects.len() >= 2);
-        assert!(matches!(effects.as_slice()[0], Effect::Delete { .. }));
+        assert!(matches!(effects.as_slice()[1], Effect::Delete { .. }));
     }
 
     #[test]

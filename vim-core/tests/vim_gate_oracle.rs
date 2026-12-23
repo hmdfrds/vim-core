@@ -175,11 +175,6 @@ const HELD: &[(&str, &str)] = &[
          only while 3{ moved the cursor past the first line",
     ),
     (
-        "counted_replace_repeats_leading_backspace",
-        "undo of a linewise delete leaves the cursor in column 0, not at \
-         the cursor before the change (undo.c u_undoredo())",
-    ),
-    (
         "V)c then dG on the line it left",
         "V)c takes both lines, as in Vim. The engine has no buffer without \
          lines apart from an empty one (memline.c ML_EMPTY), so dG on what \

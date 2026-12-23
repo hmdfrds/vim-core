@@ -117,6 +117,15 @@ fn check(
         press(&mut s, "mm");
         s.set_cursor_offset(start_of(text, from) + col);
     }
+    let before = if way.starts_with('V') || way.starts_with(':') {
+        start_of(text, first)
+    } else if way == "X'm" && from == last {
+        // To the first non-blank of the line, which can be before the cursor.
+        let blanks = lines[from].len() - lines[from].trim_start().len();
+        s.cursor_offset().min(start_of(text, from) + blanks)
+    } else {
+        s.cursor_offset()
+    };
     let wrong = |what: &str, got: &dyn std::fmt::Debug, want: &dyn std::fmt::Debug| {
         Err(format!(
             "{text:?} line {from} col {col} {keys} (lines {first} to {last}), {what}: got {got:?}, want {want:?}"
@@ -148,6 +157,7 @@ fn check(
         Some("p")
     };
     if let Some(put) = put {
+        let after = s.cursor_offset();
         press(&mut s, put);
         if s.text() != text {
             return wrong(put, &s.text(), &text);
@@ -156,19 +166,26 @@ fn check(
             return wrong("cursor line of the put", &line_of(&s), &first);
         }
         press(&mut s, "u");
-        if s.text() != want {
-            return wrong("undo of the put", &s.text(), &want);
+        if s.text() != want || line_of(&s) != line_of_at(&want, after) {
+            return wrong("undo of the put", &(s.text(), line_of(&s)), &(&want, after));
         }
     }
     press(&mut s, "u");
     if s.text() != text {
         return wrong("undo", &s.text(), &text);
     }
+    if from == first && s.cursor_offset() != before {
+        return wrong("cursor of the undo", &s.cursor_offset(), &before);
+    }
     press(&mut s, "<C-r>");
     if s.text() != want {
         return wrong("redo", &s.text(), &want);
     }
     Ok(true)
+}
+
+fn line_of_at(text: &str, at: usize) -> usize {
+    text[..at].matches('\n').count()
 }
 
 /// Every way and count, from every line of texts with and without an empty

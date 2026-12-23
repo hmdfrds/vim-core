@@ -415,6 +415,24 @@ struct UndoNode {
     redo_mark_end: Option<Offset>,
 }
 
+impl UndoNode {
+    /// Where undoing the group puts the first cursor.
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "cursors_before is always non-empty"
+    )]
+    fn undo_cursor(&self) -> Offset {
+        use crate::primitives::UndoCursorStrategy;
+        match self.cursor_strategy {
+            UndoCursorStrategy::EntryPosition => self.cursors_before[0],
+            UndoCursorStrategy::At(offset) if self.cursors_before.len() == 1 => offset,
+            UndoCursorStrategy::At(_) | UndoCursorStrategy::FirstEdit => {
+                self.first_edit_offset.unwrap_or(self.cursors_before[0])
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct PendingGroup {
     cursors_before: SmallVec<[Offset; 1]>,
@@ -1492,7 +1510,7 @@ impl UndoTree {
             if node.cursor_strategy == crate::primitives::UndoCursorStrategy::EntryPosition {
                 node.cursors_before.clone()
             } else {
-                let primary = node.first_edit_offset.unwrap_or(node.cursors_before[0]);
+                let primary = node.undo_cursor();
                 let mut result = SmallVec::with_capacity(node.cursors_before.len());
                 result.push(primary);
                 if node.cursors_before.len() > 1 {
@@ -2023,12 +2041,7 @@ impl UndoTree {
                 None => break,
             };
             actual += 1;
-            let cursor =
-                if node.cursor_strategy == crate::primitives::UndoCursorStrategy::EntryPosition {
-                    node.cursors_before[0]
-                } else {
-                    node.first_edit_offset.unwrap_or(node.cursors_before[0])
-                };
+            let cursor = node.undo_cursor();
             last_cursor = Some(cursor);
             probe = parent_id;
         }
