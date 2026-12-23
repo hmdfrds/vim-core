@@ -67,32 +67,18 @@ fn target(text: &str, at: usize, hidden: Hidden, motion: &str, count: usize) -> 
 /// `text` from `first` to `last`.
 fn want(text: &str, operator: &str, first: usize, last: usize) -> (String, Option<String>) {
     let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
-    let count = lines.len();
-    // A final line break ends the last line and starts one without text.
-    let taken = |last: usize| {
-        let mut taken = lines[first..=last].join("\n");
-        if last + 1 < count || taken.is_empty() || !taken.ends_with('\n') {
-            taken.push('\n');
-        }
-        taken
-    };
-    let register = matches!(operator, "d" | "y" | "c").then(|| taken(last));
+    let register =
+        matches!(operator, "d" | "y" | "c").then(|| lines[first..=last].join("\n") + "\n");
     let shifted = |line: &str| match line {
         "" => String::new(),
         _ => format!("    {line}"),
     };
     match operator {
         "d" => {
-            let ends = last + 1 == count || (last + 2 == count && lines[last + 1].is_empty());
-            lines.drain(first..if ends { count } else { last + 1 });
+            lines.drain(first..=last);
         }
         "c" => {
-            let end = if last + 1 == count && last > first && lines[last].is_empty() {
-                last
-            } else {
-                last + 1
-            };
-            lines.splice(first..end, ["Z".to_owned()]);
+            lines.splice(first..=last, ["Z".to_owned()]);
         }
         ">" => lines[first..=last].iter_mut().for_each(|l| *l = shifted(l)),
         "gU" => lines[first..=last]

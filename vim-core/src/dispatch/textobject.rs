@@ -463,6 +463,38 @@ pub fn dispatch_visual_textobject(
         current_mode_linewise,
     );
 
+    // The cursor is on the last line of the object.
+    let on_last_line = |object: &TextObjectRange| {
+        object.linewise
+            && crate::commands::operators::range_helpers::holds_last_line(
+                text,
+                textobject,
+                object.range,
+            )
+    };
+    // `ap` in linewise Visual goes on over the blank lines below (textobject.c
+    // `current_par()`, "extend"), also over the last line.
+    let ends_in_blanks = |object: &TextObjectRange| {
+        textobject.kind == TextObjectKind::Paragraph
+            && !textobject.scope.is_inner()
+            && object.range.end().get() == text.len()
+            && text.ends_with('\n')
+    };
+    let is_forward = selection.is_none_or(|sel| sel.is_forward() || sel.is_collapsed());
+    let extends = current_mode_linewise
+        && selection.is_some_and(|sel| {
+            crate::commands::helpers::line_start_for_offset(text, sel.head().get()) == range_start
+        });
+    if is_forward
+        && !result.needs_extend
+        && (on_last_line(&text_obj_range) || (extends && ends_in_blanks(&text_obj_range)))
+    {
+        result.cursor = Offset::new(crate::commands::helpers::line_start_for_offset(
+            text,
+            text.len(),
+        ));
+    }
+
     // 3. If selection already covers this text object, extend to next
     if result.needs_extend {
         if let Some(sel) = selection {
@@ -515,10 +547,31 @@ pub fn dispatch_visual_textobject(
                     if head >= anchor && new_cursor > new_anchor {
                         new_cursor = prev_char_boundary(text, new_cursor);
                     }
+                    if head >= anchor && (ends_in_blanks(&next_range) || on_last_line(&next_range))
+                    {
+                        new_cursor = text.len();
+                    }
                     result.anchor = Offset::new(new_anchor);
                     result.cursor = Offset::new(new_cursor);
                     result.needs_extend = false;
                 }
+            } else if textobject.kind == TextObjectKind::Paragraph
+                && sel.is_forward()
+                && text.ends_with('\n')
+            {
+                // The line after the final line break is a blank one.
+                result.cursor = Offset::new(text.len());
+                result.needs_extend = false;
+            } else if textobject.kind == TextObjectKind::Sentence
+                && head == text.len()
+                && text.ends_with('\n')
+            {
+                // One step back from the end (textobject.c
+                // `findsent_forward()`).
+                let end = head - 1;
+                let start = crate::commands::helpers::line_start_for_offset(text, end);
+                result.cursor = Offset::new(prev_char_boundary(text, end).max(start));
+                result.needs_extend = false;
             }
         }
     }

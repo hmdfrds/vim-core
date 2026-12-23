@@ -179,6 +179,17 @@ const HELD: &[(&str, &str)] = &[
         "undo of a linewise delete leaves the cursor in column 0, not at \
          the cursor before the change (undo.c u_undoredo())",
     ),
+    (
+        "V)c then dG on the line it left",
+        "V)c takes both lines, as in Vim. The engine has no buffer without \
+         lines apart from an empty one (memline.c ML_EMPTY), so dG on what \
+         is left yanks nothing",
+    ),
+    (
+        "Viwap on an empty first line",
+        "iw leaves linewise Visual in Vim (textobject.c current_word()), so \
+         ap starts anew; here it extends the lines, over the last one too",
+    ),
 ];
 
 fn held(case: &Case) -> bool {

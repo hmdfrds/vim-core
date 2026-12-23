@@ -21,6 +21,7 @@ use super::range_helpers::{
 /// Result of range computation.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
+#[allow(clippy::struct_excessive_bools)] // independent flags
 pub struct RangeResult {
     /// The computed range.
     pub range: Range,
@@ -37,6 +38,9 @@ pub struct RangeResult {
     /// The motion target byte offset (before linewise expansion).
     /// Used by yank/case operators to compute cursor position.
     pub motion_target: usize,
+    /// A linewise motion: the range is the lines from the cursor's to the
+    /// target's, not one that an exclusive motion came to.
+    pub whole_lines: bool,
 }
 
 impl RangeResult {
@@ -51,6 +55,7 @@ impl RangeResult {
             at_eof: false,
             has_preceding_newline: false,
             motion_target: 0,
+            whole_lines: false,
         }
     }
 
@@ -65,6 +70,7 @@ impl RangeResult {
             at_eof: false,
             has_preceding_newline: false,
             motion_target: 0,
+            whole_lines: false,
         }
     }
 
@@ -92,6 +98,7 @@ impl RangeResult {
             at_eof,
             has_preceding_newline,
             motion_target: 0,
+            whole_lines: false,
         }
     }
 }
@@ -316,7 +323,10 @@ pub fn compute_motion_range_with_sticky<'text>(
             if promoted {
                 Some(RangeResult::promoted(final_range, final_type).with_motion_target(target))
             } else {
-                Some(RangeResult::new(final_range, final_type).with_motion_target(target))
+                let mut result =
+                    RangeResult::new(final_range, final_type).with_motion_target(target);
+                result.whole_lines = motion_type.is_line_wise() && !exclusive_linewise_motion;
+                Some(result)
             }
         }
         MotionResult::PositionWithType {
@@ -333,10 +343,10 @@ pub fn compute_motion_range_with_sticky<'text>(
 
             if inclusivity.is_linewise() {
                 let (ls, le) = extend_to_full_lines(text, start, end);
-                Some(
-                    RangeResult::new(Range::from_raw(ls, le), MotionType::LineWise)
-                        .with_motion_target(target),
-                )
+                let mut result = RangeResult::new(Range::from_raw(ls, le), MotionType::LineWise)
+                    .with_motion_target(target);
+                result.whole_lines = true;
+                Some(result)
             } else {
                 // For inclusive motions, extend end by one char (like Vim inclusive motions)
                 let end = if inclusivity.is_inclusive() && end < text.len() {

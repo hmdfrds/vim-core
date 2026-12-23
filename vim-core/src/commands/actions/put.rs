@@ -101,7 +101,7 @@ pub fn put_after(ctx: &ActionContext<'_>) -> CommandResult {
                     // Prepend newline, strip trailing newline since we're at doc end
                     let insert_pos = ctx.line_end;
                     let mut final_text = String::from("\n");
-                    final_text.push_str(text.trim_end_matches('\n'));
+                    final_text.push_str(text.strip_suffix('\n').unwrap_or(&text));
                     let line_start = insert_pos.next().get(); // After the prepended newline
                     (insert_pos, Cow::Owned(final_text), line_start)
                 };
@@ -508,7 +508,7 @@ fn put_linewise_after_text(ctx: &ActionContext<'_>, text: &str) -> CommandResult
         } else {
             let insert_pos = ctx.line_end;
             let mut final_text = String::from("\n");
-            final_text.push_str(text.trim_end_matches('\n'));
+            final_text.push_str(text.strip_suffix('\n').unwrap_or(text));
             let ls = insert_pos.next().get();
             (insert_pos, Cow::Owned(final_text), ls)
         };

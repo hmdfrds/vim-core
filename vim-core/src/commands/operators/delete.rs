@@ -55,7 +55,7 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
     // Handles EOF edge case (leading \n separator vs blank line content)
     // and guarantees trailing \n.
     let register_text = if ctx.is_linewise() {
-        linewise_register(deleted_text.as_str(), ctx.has_leading_break())
+        linewise_register(deleted_text.as_str(), ctx.line_ends())
     } else {
         std::borrow::Cow::Owned(deleted_text.to_string())
     };
@@ -137,11 +137,7 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
     // content, not the preceding newline.
     let mark_bracket = {
         let start = ctx.range.start();
-        if ctx.is_linewise()
-            && start.get() > 0
-            && ctx.text.as_bytes().get(start.get()) == Some(&b'\n')
-            && ctx.range.end().get() == ctx.text.len()
-        {
+        if ctx.is_linewise() && start.get() > 0 && ctx.line_ends().leading_break {
             crate::primitives::Offset::new(start.get() + 1)
         } else {
             start
@@ -160,10 +156,7 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
         // the '\n' at `start` is the preceding line's terminator, not an
         // empty line's content). When start == 0, the '\n' IS content
         // (e.g. dd on a buffer that starts with an empty line), not a backup.
-        if start > 0
-            && ctx.text.as_bytes().get(start) == Some(&b'\n')
-            && ctx.range.end().get() == ctx.text.len()
-        {
+        if start > 0 && ctx.line_ends().leading_break {
             crate::primitives::Offset::new(start + 1)
         } else {
             ctx.range.start()

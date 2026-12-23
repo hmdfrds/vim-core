@@ -1,0 +1,307 @@
+//! A linewise delete takes its own lines, and the line break before them only
+//! when no line is left below. A final line break starts a last, empty line.
+
+use proptest::prelude::*;
+use proptest::test_runner::RngSeed;
+use vim_core::execution::{parse_keys_from_string, HostSession};
+use vim_core::primitives::RegisterName;
+
+fn press(s: &mut HostSession, keys: &str) {
+    for key in parse_keys_from_string(keys) {
+        let _ = s.process_key_host(key);
+    }
+}
+
+fn start_of(text: &str, line: usize) -> usize {
+    text.split('\n').take(line).map(|l| l.len() + 1).sum()
+}
+
+fn session(text: &str, line: usize, col: usize) -> HostSession {
+    let mut s = HostSession::new(text);
+    press(&mut s, ":set noautoindent<CR>");
+    s.set_cursor_offset(start_of(text, line) + col);
+    s
+}
+
+fn register(s: &HostSession) -> String {
+    let registers = s.engine().state().registers();
+    let register = registers.get(RegisterName::new('"').unwrap());
+    register.map_or_else(String::new, |r| r.text().to_string())
+}
+
+fn line_of(s: &HostSession) -> usize {
+    s.text()[..s.cursor_offset()].matches('\n').count()
+}
+
+/// Ways to take the lines `first..=last` of `count`, from the first of them.
+/// `X` stands for the operator.
+const WAYS: &[&str] = &[
+    "{n}XX", "X{j}j", "X{k}k", "VX", "XG", "Xgg", "XV{j}j", "V{j}jX", "X'm", "V'mX", ":X", ":,X",
+];
+
+/// The keys of `way` with `operator`, the line to start from and the lines
+/// taken, for up to `n` lines from `line`.
+fn keys(
+    way: &str,
+    op: char,
+    line: usize,
+    n: usize,
+    count: usize,
+) -> Option<(String, usize, usize)> {
+    let last = line + n - 1;
+    let fits = last < count;
+    let x = op.to_string();
+    let ex = matches!(op, 'd' | 'y');
+    let one = n == 1;
+    Some(match way {
+        "{n}XX" if one => (format!("{x}{x}"), line, line),
+        "{n}XX" if line + 1 < count => (format!("{n}{x}{x}"), line, last.min(count - 1)),
+        "X{j}j" if fits && !one => (format!("{x}{}j", n - 1), line, last),
+        "X{k}k" if fits && !one => (format!("{x}{}k", n - 1), last, last),
+        "VX" if one => (format!("V{x}"), line, line),
+        "XG" => (format!("{x}G"), line, count - 1),
+        "Xgg" => (format!("{x}gg"), line, line),
+        "XV{j}j" if fits && !one => (format!("{x}V{}j", n - 1), line, last),
+        "V{j}jX" if fits && !one => (format!("V{}j{x}", n - 1), line, last),
+        "X'm" if fits => (format!("{x}'m"), line, last),
+        "V'mX" if fits => (format!("V'm{x}"), line, last),
+        ":X" if ex && one => (format!(":{x}<CR>"), line, line),
+        ":,X" if ex && fits => (format!(":{},{}{x}<CR>", line + 1, last + 1), line, last),
+        _ => return None,
+    })
+}
+
+/// The first line the keys of `way` take.
+fn first_line(way: &str, line: usize) -> usize {
+    if way == "Xgg" {
+        0
+    } else {
+        line
+    }
+}
+
+/// What `way` leaves of `text`, against its lines.
+fn check(
+    text: &str,
+    line: usize,
+    n: usize,
+    col: usize,
+    way: &str,
+    op: char,
+) -> Result<bool, String> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let count = lines.len();
+    let Some((keys, from, last)) = keys(way, op, line, n, count) else {
+        return Ok(false);
+    };
+    let first = first_line(way, line);
+    // An empty text has no lines to delete here (memline.c ML_EMPTY).
+    if text.is_empty() {
+        return Ok(false);
+    }
+    let taken = lines[first..=last].join("\n") + "\n";
+    let mut left: Vec<&str> = lines.clone();
+    match op {
+        'd' => drop(left.drain(first..=last)),
+        'c' => drop(left.splice(first..=last, ["Z"])),
+        _ => {}
+    }
+    let want = left.join("\n");
+    let col = (0..=col.min(lines[from].len().saturating_sub(1)))
+        .rev()
+        .find(|&c| lines[from].is_char_boundary(c))
+        .unwrap_or(0);
+    let mut s = session(text, from, col);
+    if way.contains('\'') {
+        s.set_cursor_offset(start_of(text, last));
+        press(&mut s, "mm");
+        s.set_cursor_offset(start_of(text, from) + col);
+    }
+    let wrong = |what: &str, got: &dyn std::fmt::Debug, want: &dyn std::fmt::Debug| {
+        Err(format!(
+            "{text:?} line {from} col {col} {keys} (lines {first} to {last}), {what}: got {got:?}, want {want:?}"
+        ))
+    };
+    press(&mut s, &keys);
+    if op == 'c' {
+        press(&mut s, "Z<Esc>");
+    }
+    if s.text() != want {
+        return wrong("text", &s.text(), &want);
+    }
+    if register(&s) != taken {
+        return wrong("register", &register(&s), &taken);
+    }
+    if op != 'd' {
+        return Ok(true);
+    }
+    let at = first.min(left.len().saturating_sub(1));
+    if line_of(&s) != at {
+        return wrong("cursor line", &line_of(&s), &at);
+    }
+    // `P` puts them back, or `p` when they were the last lines.
+    let put = if left.is_empty() {
+        None
+    } else if first < left.len() {
+        Some("P")
+    } else {
+        Some("p")
+    };
+    if let Some(put) = put {
+        press(&mut s, put);
+        if s.text() != text {
+            return wrong(put, &s.text(), &text);
+        }
+        if line_of(&s) != first {
+            return wrong("cursor line of the put", &line_of(&s), &first);
+        }
+        press(&mut s, "u");
+        if s.text() != want {
+            return wrong("undo of the put", &s.text(), &want);
+        }
+    }
+    press(&mut s, "u");
+    if s.text() != text {
+        return wrong("undo", &s.text(), &text);
+    }
+    press(&mut s, "<C-r>");
+    if s.text() != want {
+        return wrong("redo", &s.text(), &want);
+    }
+    Ok(true)
+}
+
+/// Every way and count, from every line of texts with and without an empty
+/// last line.
+#[test]
+fn linewise_commands_take_their_lines() {
+    let mut cases = 0;
+    let mut wrong = Vec::new();
+    for text in [
+        "aa\nbb\ncc\n",
+        "aa\nbb\ncc",
+        "a\n\nbb\n",
+        "a\n\n",
+        "\n",
+        "\n\n",
+        "\n\n\n",
+        "a",
+        "a\n",
+        "\na",
+        "\na\n",
+        "  a\n\tb\n\n",
+        "é\n字 b\n",
+    ] {
+        let count = text.split('\n').count();
+        for line in 0..count {
+            for n in 1..=count + 1 {
+                for way in WAYS {
+                    for op in ['d', 'y', 'c'] {
+                        match check(text, line, n, 1, way, op) {
+                            Ok(ran) => cases += usize::from(ran),
+                            Err(e) => {
+                                cases += 1;
+                                wrong.push(e);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {cases}:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    assert!(cases > 1000, "{cases}");
+}
+
+/// `dd` with a count `times` over, typed again, with `.` and from a macro.
+fn repeated(text: &str, line: usize, n: usize, times: usize) {
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    let mut at = line;
+    let mut taken = String::new();
+    for _ in 0..times {
+        // A count on the last line fails, but not in an empty text.
+        if n > 1 && at + 1 >= lines.len() && lines != [""] {
+            break;
+        }
+        let end = (at + n).min(lines.len());
+        taken = lines.drain(at..end).collect::<Vec<_>>().join("\n") + "\n";
+        if lines.is_empty() {
+            lines.push("");
+        }
+        at = at.min(lines.len() - 1);
+    }
+    let want = (lines.join("\n"), at, taken);
+    let one = format!("{n}dd");
+    for keys in [
+        one.repeat(times),
+        one.clone() + &".".repeat(times - 1),
+        format!("qq{one}q{}", "@q".repeat(times - 1)),
+    ] {
+        let mut s = session(text, line, 0);
+        press(&mut s, &keys);
+        let got = (s.text().to_string(), line_of(&s), register(&s));
+        // The register of a macro that stops is its own.
+        if keys.starts_with('q') {
+            assert_eq!(
+                (&got.0, got.1),
+                (&want.0, want.1),
+                "{text:?} line {line} {keys}"
+            );
+        } else {
+            assert_eq!(got, want, "{text:?} line {line} {keys}");
+        }
+    }
+}
+
+/// `:g` with `d` takes the lines that match, and a last empty line stays.
+fn global(text: &str) {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let (gone, left): (Vec<&str>, Vec<&str>) = lines.iter().partition(|l| l.contains('a'));
+    let mut s = session(text, 0, 0);
+    press(&mut s, ":g/a/d<CR>");
+    assert_eq!(s.text(), left.join("\n"), "{text:?} :g/a/d");
+    if let Some(last) = gone.last() {
+        assert_eq!(register(&s), format!("{last}\n"), "{text:?} :g/a/d");
+        press(&mut s, "u");
+        assert_eq!(s.text(), text, ":g/a/d and undo");
+    }
+}
+
+const LINES: &[&str] = &["", "", "a", "bb", "  a b", "\tb", "é四 b", "   "];
+
+fn text() -> impl Strategy<Value = String> {
+    (
+        prop::collection::vec(prop::sample::select(LINES), 1..7),
+        any::<bool>(),
+    )
+        .prop_map(|(lines, last_is_empty)| lines.join("\n") + if last_is_empty { "\n" } else { "" })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 3000,
+        rng_seed: RngSeed::Fixed(19),
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn linewise_commands_on_random_text(
+        text in text(),
+        line in any::<prop::sample::Index>(),
+        (n, col, times) in (1usize..5, 0usize..4, 1usize..5),
+        way in prop::sample::select(WAYS),
+        op in prop::sample::select(&['d', 'd', 'd', 'y', 'c'][..]),
+    ) {
+        let line = line.index(text.split('\n').count());
+        let result = check(&text, line, n, col, way, op);
+        prop_assert!(result.is_ok(), "{}", result.unwrap_err());
+        repeated(&text, line, n, times);
+        global(&text);
+    }
+}

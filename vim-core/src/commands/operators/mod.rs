@@ -64,8 +64,8 @@ pub use range::{compute_linewise_range, compute_motion_range, RangeResult};
 pub use range_helpers::{adjust_eof_range, empty_textobject_result, maybe_promote_to_linewise};
 pub use types::{cursor_after_delete, extract_range_text, is_full_line_delete};
 pub use types::{
-    CaseTransform, OperatorContext, OperatorMotionInput, OperatorOrigin, SelectionOperatorContext,
-    ShiftDirection,
+    CaseTransform, LineEnds, OperatorContext, OperatorMotionInput, OperatorOrigin,
+    SelectionOperatorContext, ShiftDirection,
 };
 
 // NOTE: execute_operator() is in dispatch/operator.rs, not here.

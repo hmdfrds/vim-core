@@ -243,6 +243,7 @@ pub fn dispatch_operator(op: Operator, ctx: &OperatorContext<'_>) -> CommandResu
     }
 }
 
+use crate::commands::operators::types::{whole_lines, LineEnds};
 pub use crate::commands::operators::OperatorMotionInput;
 
 /// Extend a forward word motion's range that ends in hidden lines to the
@@ -270,38 +271,23 @@ fn include_hidden_lines(
     result.range = crate::primitives::Range::from_raw(start, end);
 }
 
-/// The lines from that of `from` to that of `to`, with all the hidden lines
-/// of a closed fold either is in (ops.c `do_pending_operator()`), and
-/// whether the range starts with the line break before them.
-fn whole_lines(
+/// [`whole_lines`] with all the hidden lines of a closed fold that `from` or
+/// `to` is in (ops.c `do_pending_operator()`).
+fn whole_lines_and_folds(
     text: &str,
     from: usize,
     to: usize,
     operator: Operator,
     fold: Option<&dyn crate::document::FoldProvider>,
-) -> (crate::primitives::Range, bool) {
-    use crate::commands::helpers::{fold_snap, line_end_for_offset, line_start_for_offset};
+) -> (crate::primitives::Range, LineEnds) {
+    use crate::commands::helpers::fold_snap;
     use crate::primitives::Direction;
-    let (mut from, mut to) = (from.min(text.len()), to.min(text.len()));
+    let (mut from, mut to) = (from.min(to), from.max(to));
     if let Some(fold) = fold {
-        from = fold_snap(text, from, Direction::Backward, fold);
-        to = fold_snap(text, to, Direction::Forward, fold);
+        from = fold_snap(text, from.min(text.len()), Direction::Backward, fold);
+        to = fold_snap(text, to.min(text.len()), Direction::Forward, fold);
     }
-    let start = line_start_for_offset(text, from);
-    let end = (line_end_for_offset(text, to) + 1).min(text.len());
-    let lines = crate::primitives::Range::from_raw(start, end);
-    let range = extend_range_for_eof_delete(text, lines, operator);
-    (range, range.start() < lines.start())
-}
-
-/// Whether a range of whole lines from `first` that starts at `start` starts
-/// with the line break before them. One of empty lines only that ends with
-/// the empty line after the final line break (`to_end`) keeps the break: it
-/// stands for that line, which has none.
-fn leading_break_of(text: &str, start: usize, first: usize, to_end: bool) -> Option<bool> {
-    let stands_for_last =
-        to_end && text.ends_with('\n') && text[first..].bytes().all(|b| b == b'\n');
-    (!stands_for_last).then_some(start < first)
+    whole_lines(text, from, to, operator)
 }
 
 /// Dispatch an operator applied via a motion (e.g., `dw`, `cw`, `y3j`).
@@ -468,7 +454,7 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
         range_result.range = crate::primitives::Range::from_raw(start, end);
     }
 
-    let mut leading_break = None;
+    let mut line_ends = None;
     // Apply motion force override (dv$, dVj, d<C-v>j)
     let motion_type = match input.force_type {
         Some(MotionType::CharWise) if forward_word_kind(motion).is_some() => {
@@ -524,41 +510,38 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
                     Motion::SentenceForward => range_result.motion_target.max(cursor.get()),
                     _ => range_result.motion_target,
                 };
+                let to = crate::dispatch::motion::past_end(motion, text, to);
                 (cursor.get(), to)
             };
-            let (lines, starts_with_break) = whole_lines(
-                text,
-                from.min(to),
-                from.max(to),
-                operator,
-                input.fold_provider,
-            );
+            let (lines, ends) =
+                whole_lines_and_folds(text, from, to, operator, input.fold_provider);
             range_result.range = lines;
-            leading_break = Some(starts_with_break);
+            line_ends = Some(ends);
             MotionType::LineWise
         }
         Some(force) => force,
         None => range_result.motion_type, // No force: use motion's natural type
     };
 
-    // A linewise range at the end of the text starts at the line break before
-    // it, for a delete. An operator that keeps the lines has no use for it.
-    let keeps_lines = matches!(
-        operator,
-        Operator::Indent
-            | Operator::Outdent
-            | Operator::Uppercase
-            | Operator::Lowercase
-            | Operator::ToggleCase
-            | Operator::Rot13
-            | Operator::Rot47
-    );
-    if keeps_lines && motion_type.is_line_wise() {
-        let first = cursor.get().min(range_result.motion_target);
-        let first = crate::commands::helpers::line_start_for_offset(text, first);
-        if range_result.range.start().get() + 1 == first {
-            let end = range_result.range.end().get();
-            range_result.range = crate::primitives::Range::from_raw(first, end);
+    if motion_type.is_line_wise() && line_ends.is_none() {
+        if range_result.whole_lines {
+            let (lines, ends) = whole_lines_and_folds(
+                text,
+                cursor.get(),
+                range_result.motion_target,
+                operator,
+                input.fold_provider,
+            );
+            range_result.range = lines;
+            line_ends = Some(ends);
+        } else if range_result.range.start().get()
+            == crate::commands::helpers::line_start_for_offset(
+                text,
+                range_result.range.start().get(),
+            )
+        {
+            // An exclusive motion ends before the line it stops on.
+            line_ends = Some(LineEnds::WITHIN);
         }
     }
 
@@ -569,7 +552,6 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
         use crate::commands::helpers::{
             first_non_blank_in_line, line_end_for_offset, line_of, line_start_for_offset,
         };
-        use crate::commands::operators::range_helpers::extend_to_full_lines;
         // This function (dispatch_operator_with_motion) is always called for
         // motion-based operators, never visual. So origin is always Motion.
         if operator == Operator::Delete
@@ -588,11 +570,9 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
                 let in_indent = first_non_blank_in_line(&text[ls..le]) >= (start - ls);
 
                 if after_end.trim().is_empty() && in_indent {
-                    let (ls, le) = extend_to_full_lines(text, start, end);
-                    (
-                        crate::primitives::Range::from_raw(ls, le),
-                        MotionType::LineWise,
-                    )
+                    let (lines, ends) = whole_lines(text, start, end, operator);
+                    line_ends = Some(ends);
+                    (lines, MotionType::LineWise)
                 } else {
                     (range_result.range, motion_type)
                 }
@@ -603,16 +583,6 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
             (range_result.range, motion_type)
         }
     };
-
-    if leading_break.is_none() && final_motion_type.is_line_wise() {
-        // Whole lines start at the first line, or at the break before it.
-        let (at, to) = (cursor.get(), range_result.motion_target);
-        let first = crate::commands::helpers::line_start_for_offset(text, at.min(to));
-        let start = final_range.start().get();
-        if start == first || start + 1 == first {
-            leading_break = leading_break_of(text, start, first, at.max(to) >= text.len());
-        }
-    }
 
     let mut op_ctx = OperatorContext::new(
         text,
@@ -631,7 +601,7 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
     .with_commentstring(input.options.commentstring())
     .with_sticky_column(input.sticky_column)
     .with_force_applied(input.force_type.is_some())
-    .with_leading_break(leading_break);
+    .with_line_ends(line_ends);
 
     if let Some(provider) = input.custom_operators {
         op_ctx = op_ctx.with_custom_operators(provider);
@@ -732,33 +702,6 @@ pub struct OperatorLineInput<'a> {
     pub sticky_column: Option<crate::primitives::VirtualColumn>,
 }
 
-/// Extend a linewise delete range to include the preceding newline when deleting at EOF.
-///
-/// When deleting the last line(s) of a document, the range needs to include the
-/// preceding newline so that no trailing `\n` is left behind. This logic is shared
-/// between `dispatch_operator_line` (e.g., `dd` at EOF) and `dispatch_operator_mark`
-/// (e.g., `d'a` targeting EOF).
-///
-/// Returns the range unchanged if the conditions are not met (not at EOF, no
-/// preceding newline, or not a Delete operator).
-#[inline]
-fn extend_range_for_eof_delete(
-    text: &str,
-    range: crate::primitives::Range,
-    operator: Operator,
-) -> crate::primitives::Range {
-    if !matches!(operator, Operator::Delete) {
-        return range;
-    }
-    let start = range.start().get();
-    let end = range.end().get();
-    if end >= text.len() && start > 0 && text.as_bytes().get(start - 1) == Some(&b'\n') {
-        crate::primitives::Range::from_raw(start - 1, end)
-    } else {
-        range
-    }
-}
-
 /// Dispatch an operator applied to lines (e.g., `dd`, `yy`, `cc`).
 ///
 /// Handles the empty-buffer special case and EOF range extension for delete.
@@ -800,9 +743,9 @@ pub fn dispatch_operator_line(input: &OperatorLineInput<'_>) -> CommandResult {
         }
     }
 
-    // For delete at EOF, extend range to include preceding newline.
-    // Change does NOT extend — it replaces line content in-place.
-    let range = extend_range_for_eof_delete(text, range_result.range, operator);
+    let last = crate::commands::helpers::line_of(text, cursor) + (count as usize).max(1) - 1;
+    let to = crate::commands::helpers::line_start(text, last).unwrap_or(text.len());
+    let (range, line_ends) = whole_lines(text, cursor, to, operator);
 
     // For case operators (gUU, guu, g~~, g??), Neovim moves cursor to the
     // first non-blank character of the line (beginline(BL_WHITE|BL_FIX)).
@@ -876,13 +819,7 @@ pub fn dispatch_operator_line(input: &OperatorLineInput<'_>) -> CommandResult {
     .with_format_options(options)
     .with_commentstring(commentstring)
     .with_sticky_column(input.sticky_column)
-    .with_leading_break(leading_break_of(
-        text,
-        range.start().get(),
-        range_result.range.start().get(),
-        crate::commands::helpers::line_of(text, cursor) + count as usize
-            >= crate::commands::helpers::line_count(text),
-    ));
+    .with_line_ends(Some(line_ends));
 
     // Format operators (gqq, gww) use text-object cursor placement:
     // cursor goes to start of range rather than preserving column.
@@ -1029,12 +966,17 @@ pub fn dispatch_operator_mark(input: &OperatorMarkInput<'_>) -> CommandResult {
     let linewise = mark_type == crate::grammar::types::MarkType::JumpLine;
     let mark_result = compute_mark_range(text, cursor, mark_offset, linewise);
 
-    // For linewise delete at EOF, extend range to include preceding newline
-    // (same logic as dispatch_operator_line). Prevents trailing \n in result.
-    let range = if linewise {
-        extend_range_for_eof_delete(text, mark_result.range, operator)
+    let (range, line_ends) = if linewise {
+        let (lines, ends) = whole_lines(
+            text,
+            cursor.min(mark_offset),
+            cursor.max(mark_offset),
+            operator,
+        );
+        (lines, Some(ends))
     } else {
-        mark_result.range
+        let promoted = mark_result.motion_type.is_line_wise();
+        (mark_result.range, promoted.then_some(LineEnds::WITHIN))
     };
 
     // Per Vim docs, ` and ' motions always force numbered register usage
@@ -1047,7 +989,7 @@ pub fn dispatch_operator_mark(input: &OperatorMarkInput<'_>) -> CommandResult {
         1,
         Offset::new(cursor),
     )
-    .with_leading_break(linewise.then_some(range.start() < mark_result.range.start()))
+    .with_line_ends(line_ends)
     .with_motion_target({
         if linewise {
             // For 'a (linewise mark), motion goes to first non-blank of mark's line
@@ -1125,7 +1067,7 @@ pub struct OperatorTextObjectInput<'a> {
 #[inline]
 pub fn dispatch_operator_textobject(input: &OperatorTextObjectInput<'_>) -> CommandResult {
     use super::textobject::{dispatch_textobject_with_count, TextObjectContext};
-    use crate::commands::operators::range_helpers::{adjust_eof_range, empty_textobject_result};
+    use crate::commands::operators::range_helpers::{empty_textobject_result, textobject_lines};
     use crate::primitives::Offset;
 
     let operator = input.operator;
@@ -1208,7 +1150,11 @@ pub fn dispatch_operator_textobject(input: &OperatorTextObjectInput<'_>) -> Comm
         crate::primitives::MotionType::CharWise
     };
 
-    let range = adjust_eof_range(text, operator, &text_obj_range);
+    let (range, line_ends) = if text_obj_range.linewise {
+        textobject_lines(text, operator, textobject, text_obj_range.range)
+    } else {
+        (text_obj_range.range, None)
+    };
     let mut op_ctx = OperatorContext::new(
         text,
         range,
@@ -1223,6 +1169,7 @@ pub fn dispatch_operator_textobject(input: &OperatorTextObjectInput<'_>) -> Comm
     .with_textwidth(textwidth)
     .with_format_options(options)
     .with_commentstring(commentstring)
+    .with_line_ends(line_ends)
     .with_textobject_flag();
     if let Some(provider) = input.custom_operators {
         op_ctx = op_ctx.with_custom_operators(provider);
@@ -1281,6 +1228,7 @@ pub fn dispatch_operator_selection(ctx: &SelectionOperatorContext<'_>) -> Comman
     .with_format_options(ctx.options)
     .with_commentstring(ctx.commentstring)
     .with_sticky_column(ctx.sticky_column)
+    .with_line_ends(ctx.line_ends)
     .with_from_visual();
     if let Some(provider) = ctx.custom_operators {
         op_ctx = op_ctx.with_custom_operators(provider);

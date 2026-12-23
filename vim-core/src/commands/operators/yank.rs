@@ -40,10 +40,7 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
     // Uses shared linewise normalization (handles EOF separator vs blank line content).
     let yanked_text = extract_range_text(ctx.text, ctx.range);
     let yanked_text = if is_linewise {
-        crate::VimString::from(linewise_register(
-            yanked_text.as_str(),
-            ctx.has_leading_break(),
-        ))
+        crate::VimString::from(linewise_register(yanked_text.as_str(), ctx.line_ends()))
     } else {
         yanked_text
     };
@@ -76,7 +73,7 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
             // Skip the preceding '\n' only when it was added by
             // extend_to_full_lines (EOF adjustment). When start == 0,
             // the '\n' IS content (e.g., empty first line in "\n").
-            if ctx.is_linewise() && start > 0 && ctx.text.as_bytes().get(start) == Some(&b'\n') {
+            if ctx.is_linewise() && start > 0 && ctx.line_ends().leading_break {
                 Offset::new(start + 1)
             } else {
                 ctx.range.start()

@@ -3,7 +3,8 @@
 //! Delete and yank lines by range.
 
 use super::range::resolve_range;
-use super::types::{ExContext, ExResult};
+use super::types::{ExContext, ExResult, ResolvedRange};
+use crate::commands::operators::LineEnds;
 use crate::effects::Effects;
 use crate::grammar::types::ExRange;
 use crate::primitives::RegisterName;
@@ -27,7 +28,8 @@ pub fn delete(range: &ExRange, register: Option<RegisterName>, ctx: &ExContext) 
     // even on the last line or an empty buffer. If the slice is empty
     // (empty buffer `:d`), use "\n" to match Neovim convention.
     let raw_text = Range::new(start_offset, end_offset).slice(ctx.text);
-    let deleted_text: &str = if raw_text.is_empty() { "\n" } else { raw_text };
+    let ends = line_ends(&resolved, ctx);
+    let deleted_text = &*crate::commands::operators::types::linewise_register(raw_text, ends);
 
     // If we're deleting the last line(s) and there's a preceding newline,
     // extend the range backward to include the newline separator.
@@ -99,6 +101,14 @@ pub fn delete(range: &ExRange, register: Option<RegisterName>, ctx: &ExContext) 
     Ok(effects)
 }
 
+/// Whether the lines of `range` reach the last line of the text.
+const fn line_ends(range: &ResolvedRange, ctx: &ExContext) -> LineEnds {
+    LineEnds {
+        leading_break: false,
+        last_line: range.end() + 1 >= ctx.total_lines,
+    }
+}
+
 /// Yank lines in range (`:y`).
 ///
 /// Copies the specified line range to register without deleting.
@@ -116,7 +126,8 @@ pub fn yank(range: &ExRange, register: Option<RegisterName>, ctx: &ExContext) ->
     // In Neovim, linewise operations always include a trailing newline,
     // even on the last line or an empty buffer. Use "\n" for empty slices.
     let raw_text = Range::new(start_offset, end_offset).slice(ctx.text);
-    let yanked_text: &str = if raw_text.is_empty() { "\n" } else { raw_text };
+    let ends = line_ends(&resolved, ctx);
+    let yanked_text = &*crate::commands::operators::types::linewise_register(raw_text, ends);
 
     let reg = register.unwrap_or(RegisterName::UNNAMED);
 

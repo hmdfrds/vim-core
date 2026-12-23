@@ -1481,8 +1481,25 @@ fn execute_operator_selection<D: Document>(
     }
 
     // Resolve range from live selection or LastVisualInfo
-    let Some((range, motion_type, cursor_pos)) = resolve_selection_range(text, ctx) else {
+    let Some((mut range, motion_type, cursor_pos)) = resolve_selection_range(text, ctx) else {
         return Effects::new();
+    };
+    let line_ends = if motion_type.is_line_wise() {
+        use crate::commands::helpers::{line_of, line_start};
+        let from = cursor_pos.get();
+        let to = ctx.selection().map_or_else(
+            || {
+                let lines = ctx.state.last_visual().map_or(1, |v| v.lines().max(1));
+                line_start(text, line_of(text, from) + lines - 1).unwrap_or(text.len())
+            },
+            |sel| sel.end().get(),
+        );
+        let (lines, ends) =
+            crate::commands::operators::types::whole_lines(text, from, to, operator);
+        range = lines;
+        Some(ends)
+    } else {
+        None
     };
 
     // Build visual exit info for live visual mode
@@ -1516,6 +1533,7 @@ fn execute_operator_selection<D: Document>(
         options: ctx.options,
         viewport: ctx.viewport(),
         sticky_column: ctx.state.sticky_column(),
+        line_ends,
     };
 
     let mut result_effects = dispatch_operator_selection(&sel_ctx).effects;

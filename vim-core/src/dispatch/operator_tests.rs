@@ -961,6 +961,7 @@ mod indent_options {
             expandtab: opts.expandtab(),
             options: &opts,
             sticky_column: None,
+            line_ends: None,
         });
         assert_eq!(shifted(&result), SHIFTED);
     }

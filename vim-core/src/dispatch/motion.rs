@@ -307,24 +307,15 @@ fn dispatch_insert_key_motion(motion: Motion, ctx: &MotionContext<'_>) -> Motion
 pub use crate::commands::motions::MotionEffectsContext;
 
 /// `)`, `e` and `E` that run off the end of the text return the newline that
-/// ends it, which an operator needs as its end. Normal mode cannot hold the
-/// cursor there: Vim stops on the empty line after it (textobject.c
-/// `findsent()`, `end_word()`).
-fn past_end_in_normal(
-    ctx: &MotionEffectsContext<'_>,
-    offset: crate::primitives::Offset,
-) -> crate::primitives::Offset {
-    let text = ctx.motion_ctx.text;
+/// ends it, which a charwise operator needs as its end. Vim stops on the empty
+/// line after it (textobject.c `findsent()`, `end_word()`).
+pub(crate) fn past_end(motion: Motion, text: &str, offset: usize) -> usize {
     let runs_off_end = matches!(
-        ctx.motion,
+        motion,
         Motion::SentenceForward | Motion::WordEnd | Motion::WORDEnd
     );
-    if runs_off_end
-        && !ctx.motion_ctx.inclusive_end
-        && text.ends_with('\n')
-        && offset.get() + 1 == text.len()
-    {
-        crate::primitives::Offset::new(text.len())
+    if runs_off_end && text.ends_with('\n') && offset + 1 == text.len() {
+        text.len()
     } else {
         offset
     }
@@ -559,10 +550,19 @@ pub fn dispatch_motion_with_effects(
                     .mode
                     .visual_type()
                     .map_or(SelectionShape::Char, SelectionShape::from);
+                let new_offset = if shape == SelectionShape::Line {
+                    Offset::new(past_end(ctx.motion, ctx.motion_ctx.text, new_offset.get()))
+                } else {
+                    new_offset
+                };
                 let sel_effects = vs::extend_selection(sel, new_offset, shape);
                 effects.extend(sel_effects);
             } else {
-                let new_offset = past_end_in_normal(&ctx, new_offset);
+                let new_offset = if ctx.motion_ctx.inclusive_end {
+                    new_offset
+                } else {
+                    Offset::new(past_end(ctx.motion, ctx.motion_ctx.text, new_offset.get()))
+                };
                 let is_cross_line = ctx.motion.is_jump_motion() && {
                     let text = ctx.motion_ctx.text;
                     crate::commands::helpers::line_of(text, ctx.cursor_offset.get())

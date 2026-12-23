@@ -106,8 +106,9 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
         let mut start_offset = ctx.range.start().get();
         let mut end_offset = ctx.range.end().get();
 
-        // Strip trailing newline from deletion
-        if range_text.ends_with('\n') {
+        // Strip trailing newline from deletion. Before an empty last line it
+        // is not the last line's.
+        if range_text.ends_with('\n') && !ctx.line_ends().last_line {
             end_offset = end_offset.saturating_sub(1);
         }
 
@@ -116,7 +117,7 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
         // (so that a linewise delete doesn't leave a trailing \n).
         // For *change* this is wrong: we want to keep the preceding newline
         // and just replace the line content.  Detect and skip it.
-        if start_offset < end_offset && ctx.has_leading_break() {
+        if start_offset < end_offset && ctx.line_ends().leading_break {
             start_offset += 1;
         }
 
@@ -144,7 +145,7 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
     // Uses shared linewise normalization (handles EOF separator vs blank line content).
     let raw_text = extract_range_text(ctx.text, ctx.range);
     let register_text = if ctx.is_linewise() {
-        linewise_register(raw_text.as_str(), ctx.has_leading_break())
+        linewise_register(raw_text.as_str(), ctx.line_ends())
     } else {
         std::borrow::Cow::Owned(raw_text.to_string())
     };
