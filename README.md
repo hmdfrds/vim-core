@@ -98,16 +98,18 @@ again. Where config loading still differs from Vim is listed in
 
 ## A note on failing tests
 
-**53 tests across 9 targets fail, and that is the expected state.** Each of
-them also fails on the bare upstream `v0.7.1` tag, before any change made
-here. 29 more that failed there now pass.
+**54 tests across 9 targets fail, and that is the expected state.** 51 of
+them also fail on the bare upstream `v0.7.1` tag, before any change made
+here. 31 more that failed there now pass. The other three are recordings of
+`d}` near the end of a file: `}` goes on to the empty line after the final
+line break, and Vim's stops in the last line.
 
 They are red on purpose:
 
 - **`mc_ideal_*` (29 failures)**: written-first specifications for
   multi-cursor behaviour that is not implemented yet. The tests describe the
   intended semantics; the engine has not caught up.
-- **`fidelity_tests` (20)**: 6,372 pass. The 20 are known points where the
+- **`fidelity_tests` (21)**: 6,423 pass. The 21 are known points where the
   engine diverges from real Vim.
 - **`block_visual_undo_bug` (1)**: says so in the target name.
 - **Three singles** in `edge_case_tests`, `engine_property_tests`, and
@@ -165,8 +167,8 @@ was v0.7.1's, and the full test suite agreed: 82 failures, the same 82 as
 the bare tag, with all 6,241 passing fidelity tests still matching real Vim.
 But the text and regex implementations underneath were newer than the ones
 a released godot-vim binary was built against. It was verified equivalent,
-not bit-identical. 29 of those 82 have passed since, as the engine was
-fixed; the other 53 stay pinned.
+not bit-identical. 31 of those 82 have passed since, as the engine was
+fixed; the other 51 stay pinned.
 
 Upstream development continues privately. This repository tracks what
 godot-vim is built from; it is not where new work lands.

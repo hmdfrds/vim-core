@@ -123,7 +123,7 @@ fn execute_visual_replace(
     let effects = open
         .clear_selection()
         .set_mode(Mode::Normal)
-        .set_cursor(Offset::new(selection.start().get()))
+        .set_cursor(Offset::new(start))
         .end_undo();
 
     CommandResult::effects_only(effects)

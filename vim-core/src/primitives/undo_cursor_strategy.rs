@@ -20,4 +20,10 @@ pub enum UndoCursorStrategy {
     /// Used by commands like `o`/`O` and `p`/`P` where the structural
     /// newline insert or paste position shouldn't determine the undo cursor.
     EntryPosition,
+    /// Restore cursor to this place in the text before the group.
+    ///
+    /// Used by a linewise delete, which starts at a line but goes back to the
+    /// column the cursor had there (undo.c `u_undoredo()`, `uh_cursor`). Redo
+    /// goes to the first text edit.
+    At(super::Offset),
 }

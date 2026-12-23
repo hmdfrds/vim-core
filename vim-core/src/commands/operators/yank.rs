@@ -13,7 +13,7 @@
 //! - Always updates `"` (unnamed) and `0` (yank register)
 //! - If register specified: only updates that register
 
-use super::types::{extract_range_text, normalize_linewise_register, OperatorContext};
+use super::types::{extract_range_text, linewise_register, OperatorContext};
 use crate::commands::CommandResult;
 use crate::effects::Effects;
 use crate::primitives::{MarkName, MotionType, Offset};
@@ -40,11 +40,7 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
     // Uses shared linewise normalization (handles EOF separator vs blank line content).
     let yanked_text = extract_range_text(ctx.text, ctx.range);
     let yanked_text = if is_linewise {
-        crate::VimString::from(normalize_linewise_register(
-            yanked_text.as_str(),
-            ctx.text,
-            ctx.range,
-        ))
+        crate::VimString::from(linewise_register(yanked_text.as_str(), ctx.line_ends()))
     } else {
         yanked_text
     };
@@ -77,7 +73,7 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
             // Skip the preceding '\n' only when it was added by
             // extend_to_full_lines (EOF adjustment). When start == 0,
             // the '\n' IS content (e.g., empty first line in "\n").
-            if ctx.is_linewise() && start > 0 && ctx.text.as_bytes().get(start) == Some(&b'\n') {
+            if ctx.is_linewise() && start > 0 && ctx.line_ends().leading_break {
                 Offset::new(start + 1)
             } else {
                 ctx.range.start()

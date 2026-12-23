@@ -60,7 +60,7 @@ pub use command_line::{CommandLinePrompt, CommandLineState, CompletionCandidate}
 // === Insert ===
 pub(crate) use insert::CursorInsert;
 pub use insert::{BlockInsertContext, InsertStart, InsertState};
-pub use insert_record::{InsertRecord, InsertStroke, SelectionEnd};
+pub use insert_record::{InsertRecord, InsertStroke, SelectionEnd, SelectionExtent};
 
 // === Jump List ===
 pub use jumplist::{JumpEntry, JumpList};

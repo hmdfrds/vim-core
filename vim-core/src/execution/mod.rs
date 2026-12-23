@@ -93,6 +93,7 @@ mod host_response;
 mod host_session;
 mod host_typing;
 mod key_notation;
+mod mark_columns;
 pub mod multi_cursor;
 mod multi_cursor_executor;
 #[cfg(test)]

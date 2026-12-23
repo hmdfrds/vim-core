@@ -30,6 +30,8 @@ use crate::primitives::{MarkName, RegisterName};
 use crate::primitives::{MotionType, Offset, Range, SelectionShape, VirtualColumn};
 use crate::state::CommandLinePrompt;
 
+use super::mark_columns::TextEdit;
+
 /// Structured result from the executor.
 ///
 /// Carries undo intent as explicit metadata alongside effects.
@@ -243,6 +245,7 @@ fn execute_raw<D: Document>(command: Command, ctx: &ExecutionContext<'_, D>) -> 
                     commentstring: ctx.options.commentstring(),
                     custom_operators: ctx.providers().custom_operators,
                     sticky_column: ctx.state.sticky_column(),
+                    fold_provider: ctx.providers().fold,
                 })
                 .effects,
             )
@@ -292,6 +295,7 @@ fn execute_raw<D: Document>(command: Command, ctx: &ExecutionContext<'_, D>) -> 
                     register,
                     options: ctx.options,
                     custom_operators: ctx.providers().custom_operators,
+                    fold_provider: ctx.providers().fold,
                 })
                 .effects,
             );
@@ -488,7 +492,8 @@ fn execute_raw<D: Document>(command: Command, ctx: &ExecutionContext<'_, D>) -> 
                         if let Some(entry) = jl_sim.entries().get(target_idx).copied() {
                             let nav_count = byte_delta::to_u32(jl_sim.position() - target_idx);
                             let mut effects = Effects::new().push_jump_list(cursor_off);
-                            let nav = jump_effects_for_entry(&entry, ctx.state.current_buffer_id());
+                            let nav =
+                                jump_effects_for_entry(&entry, ctx.state.current_buffer_id(), text);
                             effects.extend(nav);
                             return effects.jump_older(nav_count);
                         }
@@ -497,7 +502,8 @@ fn execute_raw<D: Document>(command: Command, ctx: &ExecutionContext<'_, D>) -> 
 
                     // Not at present: navigate count steps back.
                     if let Some(entry) = jl_sim.peek_older(count_u32) {
-                        let effects = jump_effects_for_entry(&entry, ctx.state.current_buffer_id());
+                        let effects =
+                            jump_effects_for_entry(&entry, ctx.state.current_buffer_id(), text);
                         return effects.jump_older(count_u32);
                     }
                     return Effects::new();
@@ -520,7 +526,8 @@ fn execute_raw<D: Document>(command: Command, ctx: &ExecutionContext<'_, D>) -> 
 
                     let target_idx = pos + count_u32 as usize;
                     if let Some(entry) = jl_sim.entries().get(target_idx).copied() {
-                        let nav = jump_effects_for_entry(&entry, ctx.state.current_buffer_id());
+                        let nav =
+                            jump_effects_for_entry(&entry, ctx.state.current_buffer_id(), text);
                         return nav.jump_newer(count_u32);
                     }
                     return Effects::new();
@@ -539,6 +546,7 @@ fn execute_raw<D: Document>(command: Command, ctx: &ExecutionContext<'_, D>) -> 
                     // g& in normal mode: repeat last substitution on all lines with original flags
                     return super::executor_ex::execute_repeat_substitute(ctx, true);
                 }
+                Action::Join if joins_hidden_line(ctx, text, cursor) => return Effects::new(),
                 _ => {}
             }
 
@@ -640,11 +648,10 @@ fn execute_raw<D: Document>(command: Command, ctx: &ExecutionContext<'_, D>) -> 
                 && matches!(mark_type, MarkType::JumpLine | MarkType::JumpExact)
             {
                 if let Some(target) = target_mark {
-                    let raw_offset = if target.offset().get() >= text.len() && !text.is_empty() {
-                        crate::commands::helpers::prev_char_boundary(text, text.len())
-                    } else {
-                        target.offset().get()
-                    };
+                    let raw_offset = crate::commands::actions::mark::position_in_text(
+                        text,
+                        target.offset().get(),
+                    );
                     let final_offset = if mark_type == MarkType::JumpLine {
                         let line_text = crate::commands::helpers::current_line(text, raw_offset);
                         let offset_in_line =
@@ -689,7 +696,11 @@ fn execute_raw<D: Document>(command: Command, ctx: &ExecutionContext<'_, D>) -> 
                         .marks()
                         .get(crate::primitives::MarkName::INSERT_STOP)
                         .map(|m| m.offset().get());
-                    enter_insert_at(cursor, target, text.len(), count_u32).effects
+                    let effects = enter_insert_at(cursor, target, text.len(), count_u32).effects;
+                    clear_visual_selection(effects, ctx)
+                }
+                PrefixCommand::JoinNoSpace if joins_hidden_line(ctx, text, cursor) => {
+                    Effects::new()
                 }
                 // gJ — join without spaces
                 PrefixCommand::JoinNoSpace => {
@@ -1008,7 +1019,7 @@ fn execute_raw<D: Document>(command: Command, ctx: &ExecutionContext<'_, D>) -> 
                 entry_type,
                 ctx.providers().fold,
             );
-            dispatch_insert_entry(
+            let effects = dispatch_insert_entry(
                 text,
                 cursor,
                 entry_type,
@@ -1019,7 +1030,8 @@ fn execute_raw<D: Document>(command: Command, ctx: &ExecutionContext<'_, D>) -> 
                 ctx.options.autoindent(),
                 ctx.providers().indent,
             )
-            .effects
+            .effects;
+            clear_visual_selection(effects, ctx)
         }
 
         // Insert-mode-specific commands bypass the executor entirely —
@@ -1174,7 +1186,7 @@ fn execute_motion<D: Document>(
                 pos - count as usize
             };
             if let Some(entry) = cl.entries().get(target) {
-                let offset = entry[0];
+                let offset = on_character(ctx.doc().text(), entry[0]);
                 let nav_steps = byte_delta::to_u32(pos - target);
                 return Effects::new()
                     .set_cursor(offset)
@@ -1201,7 +1213,7 @@ fn execute_motion<D: Document>(
                 pos + count as usize
             };
             if let Some(entry) = cl.entries().get(target) {
-                let offset = entry[0];
+                let offset = on_character(ctx.doc().text(), entry[0]);
                 // When clamping from past-end (pos > target), we actually
                 // move backward, so emit changelist_older to sync state.
                 if target < pos {
@@ -1345,13 +1357,11 @@ fn execute_visual_command<D: Document>(cmd: &Command, ctx: &ExecutionContext<'_,
     let start_mark = ctx
         .state
         .marks()
-        .get(crate::primitives::MarkName::VISUAL_START)
-        .map(Mark::offset);
+        .get(crate::primitives::MarkName::VISUAL_START);
     let end_mark = ctx
         .state
         .marks()
-        .get(crate::primitives::MarkName::VISUAL_END)
-        .map(Mark::offset);
+        .get(crate::primitives::MarkName::VISUAL_END);
 
     let mut visual_ctx = VisualContext::from_cursor_and_selection(
         ctx.doc().text(),
@@ -1359,10 +1369,14 @@ fn execute_visual_command<D: Document>(cmd: &Command, ctx: &ExecutionContext<'_,
         selection,
         current_visual_type,
         last_visual_type,
-        start_mark,
-        end_mark,
+        start_mark.map(Mark::offset),
+        end_mark.map(Mark::offset),
         last_visual_lines,
         last_visual_cursor_at_start,
+    );
+    visual_ctx.last_visual_past_end = (
+        start_mark.map_or(0, Mark::past_end),
+        end_mark.map_or(0, Mark::past_end),
     );
     visual_ctx.tabstop = ctx.options.tabstop();
     visual_ctx.fold_provider = ctx.providers().fold;
@@ -1469,8 +1483,27 @@ fn execute_operator_selection<D: Document>(
     }
 
     // Resolve range from live selection or LastVisualInfo
-    let Some((range, motion_type, cursor_pos)) = resolve_selection_range(text, ctx) else {
+    let Some((mut range, motion_type, cursor_pos)) = resolve_selection_range(text, ctx) else {
         return Effects::new();
+    };
+    let line_ends = if motion_type.is_line_wise() {
+        use crate::commands::helpers::{line_of, line_start};
+        let from = cursor_pos.get();
+        let to = ctx.selection().map_or_else(
+            || {
+                let lines = ctx.state.last_visual().map_or(1, |v| v.lines().max(1));
+                line_start(text, line_of(text, from) + lines - 1).unwrap_or(text.len())
+            },
+            |sel| sel.end().get(),
+        );
+        let caret = ctx.selection().map_or(from, |sel| sel.anchor().get());
+        let to = crate::commands::operators::types::last_in_file(text, caret, to);
+        let (lines, ends) =
+            crate::commands::operators::types::whole_lines(text, from, to, operator);
+        range = lines;
+        Some(ends)
+    } else {
+        None
     };
 
     // Build visual exit info for live visual mode
@@ -1504,6 +1537,7 @@ fn execute_operator_selection<D: Document>(
         options: ctx.options,
         viewport: ctx.viewport(),
         sticky_column: ctx.state.sticky_column(),
+        line_ends,
     };
 
     let mut result_effects = dispatch_operator_selection(&sel_ctx).effects;
@@ -1520,17 +1554,26 @@ fn execute_operator_selection<D: Document>(
             .map_or(cursor_pos, crate::primitives::SelectionRange::start)
             .get();
         let oap_start_line = crate::commands::helpers::line_start_for_offset(text, oap_start);
-        let old_col = ctx.state.sticky_column().map_or_else(
-            || {
-                let cur = ctx.cursor_offset();
-                let cur_line_start = crate::commands::helpers::line_start_for_offset(text, cur);
-                cur.saturating_sub(cur_line_start)
-            },
+        let tabstop = ctx.options.tabstop();
+        let curswant = ctx.state.sticky_column().map_or_else(
+            || crate::commands::helpers::curswant_of(text, ctx.cursor_offset(), tabstop),
             crate::primitives::VirtualColumn::get,
         );
-        let line_text = &text[oap_start_line..];
-        let line_len = line_text.find('\n').unwrap_or(line_text.len());
-        let clamped_col = old_col.min(line_len.saturating_sub(1));
+        let line = text[oap_start_line..]
+            .split('\n')
+            .next()
+            .unwrap_or_default();
+        // The line as the shift leaves it.
+        let mut line = line.to_owned();
+        let edit = result_effects
+            .iter()
+            .filter_map(TextEdit::of)
+            .find(|e| e.pos == oap_start_line && e.old_len <= line.len());
+        if let Some(edit) = edit {
+            line.replace_range(..edit.old_len, &edit.new);
+        }
+        let clamped_col = crate::commands::helpers::vcol_to_byte(&line, curswant, tabstop)
+            .min(crate::primitives::prev_char_boundary(&line, line.len()));
         let new_cursor = crate::primitives::Offset::new(oap_start_line + clamped_col);
         result_effects = result_effects.set_cursor(new_cursor);
     }
@@ -1687,6 +1730,7 @@ fn reconstruct_block_selection(
 fn jump_effects_for_entry(
     entry: &crate::state::JumpEntry,
     current_buffer_id: Option<crate::primitives::BufferId>,
+    text: &str,
 ) -> Effects {
     if let Some(bid) = entry.buffer_id() {
         if Some(bid) != current_buffer_id {
@@ -1695,7 +1739,16 @@ fn jump_effects_for_entry(
         }
     }
     // Same buffer (or no buffer tracking): move cursor directly
-    Effects::new().set_cursor(entry.offset())
+    Effects::new().set_cursor(on_character(text, entry.offset()))
+}
+
+/// Where a jump to `offset` goes: edits since can have put a character
+/// around it.
+const fn on_character(text: &str, offset: Offset) -> Offset {
+    Offset::new(crate::primitives::text_util::snap_to_char_boundary(
+        text,
+        offset.get(),
+    ))
 }
 
 /// Compute the first non-blank character offset on the current line.
@@ -2035,6 +2088,19 @@ fn execute_syntax_fan_out<D: Document>(
 // Change marks (`[` and `]`) — auto-set after operator execution
 // ═══════════════════════════════════════════════════════════════════════
 
+/// Whether a join at `cursor` would take in a hidden line: the cursor is on
+/// the line shown for a closed fold. It fails there, as on the last line.
+fn joins_hidden_line<D: Document>(
+    ctx: &ExecutionContext<'_, D>,
+    text: &str,
+    cursor: usize,
+) -> bool {
+    ctx.selection().is_none()
+        && ctx.providers().fold.is_some_and(|fold| {
+            crate::commands::helpers::shown_line_end(text, cursor, fold).is_some()
+        })
+}
+
 /// Append `[` (CHANGE_START) and `]` (CHANGE_END) marks to effects after
 /// an operator executes. Scans the effects for mutation primitives
 /// (Delete, Replace, Insert) and derives the changed region.
@@ -2132,6 +2198,16 @@ fn prepend_visual_exit_marks<D: Document>(
     );
     combined.extend(inner);
     combined
+}
+
+/// `gi` and `gI` in Visual mode start Insert without the selection.
+fn clear_visual_selection<D: Document>(inner: Effects, ctx: &ExecutionContext<'_, D>) -> Effects {
+    if !ctx.state.mode().is_visual() {
+        return inner;
+    }
+    let mut effects = Effects::new().clear_selection();
+    effects.extend(inner);
+    effects
 }
 
 /// E20 for a jump or an operator to an unset mark. normal.c

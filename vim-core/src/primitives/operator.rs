@@ -55,8 +55,9 @@ pub enum Operator {
 
     /// Two operators composed into a single operation (e.g., `y>w` = yank + indent).
     ///
-    /// Created when a DIFFERENT operator key is pressed during operator-pending state.
-    /// Same-key doubling (`dd`, `yy`) still produces `OperatorLine` as before.
+    /// No key makes one: an operator key after another operator cancels it,
+    /// as in Vim. Both compute their edits on the same text, so a pair is
+    /// safe only when at most one of them changes it.
     ///
     /// Both sub-operators are stored in a `ComposedPair`, which is `Copy`
     /// and avoids heap allocation.

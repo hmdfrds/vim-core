@@ -3,8 +3,10 @@
 //! Delete and yank lines by range.
 
 use super::range::resolve_range;
-use super::types::{ExContext, ExResult};
+use super::types::{ExContext, ExResult, ResolvedRange};
+use crate::commands::operators::LineEnds;
 use crate::effects::Effects;
+use crate::errors::VimError;
 use crate::grammar::types::ExRange;
 use crate::primitives::RegisterName;
 use crate::primitives::{MarkName, MotionType, Offset, Range};
@@ -17,17 +19,18 @@ use crate::primitives::{MarkName, MotionType, Offset, Range};
 ///
 /// Returns `VimError::InvalidRange` if range is invalid.
 pub fn delete(range: &ExRange, register: Option<RegisterName>, ctx: &ExContext) -> ExResult {
-    let resolved = resolve_range(range, ctx)?;
+    let resolved = lines_in_file(range, ctx)?;
     let (start_offset, end_offset) = ctx
         .lines_range(resolved.start(), resolved.end())
-        .ok_or(crate::errors::VimError::InvalidRange)?;
+        .ok_or(VimError::InvalidRange)?;
 
     // Get deleted text (for register, use original range).
     // In Neovim, linewise operations always include a trailing newline,
     // even on the last line or an empty buffer. If the slice is empty
     // (empty buffer `:d`), use "\n" to match Neovim convention.
     let raw_text = Range::new(start_offset, end_offset).slice(ctx.text);
-    let deleted_text: &str = if raw_text.is_empty() { "\n" } else { raw_text };
+    let ends = line_ends(&resolved, ctx);
+    let deleted_text = &*crate::commands::operators::types::linewise_register(raw_text, ends);
 
     // If we're deleting the last line(s) and there's a preceding newline,
     // extend the range backward to include the newline separator.
@@ -40,9 +43,32 @@ pub fn delete(range: &ExRange, register: Option<RegisterName>, ctx: &ExContext) 
             (start_offset, end_offset)
         };
 
-    // Build delete effects (cursor + message are shared for all register paths)
     let deleting_at_end = actual_start != start_offset;
-    let mut effects = Effects::new().delete(Range::new(actual_start, actual_end));
+
+    // Cursor position after delete: if we deleted at end of document, go to
+    // start of the new last line; otherwise stay at original start.
+    let delete_len = actual_start.distance(actual_end);
+    let new_text_len = ctx.text.len() - delete_len;
+    let cursor_pos = if actual_start.get() >= new_text_len && new_text_len > 0 {
+        let remaining = &ctx.text[..actual_start.get()];
+        // A final line break ends the last line, but for a range that is the
+        // empty line after it.
+        let remaining = if deleting_at_end || !ctx.text.ends_with('\n') {
+            remaining
+        } else {
+            remaining.strip_suffix('\n').unwrap_or(remaining)
+        };
+        let last_nl = remaining.rfind('\n').map_or(0, |p| p + 1);
+        Offset::new(last_nl)
+    } else {
+        start_offset
+    };
+    // Build delete effects (cursor + message are shared for all register paths)
+    let mut effects = Effects::new()
+        .begin_undo_at(start_offset)
+        .delete(Range::new(actual_start, actual_end))
+        .set_cursor(cursor_pos)
+        .end_undo();
 
     // When deleting at the end of the document, the delete range was extended
     // backward to include the preceding newline. The auto-marks from
@@ -71,21 +97,9 @@ pub fn delete(range: &ExRange, register: Option<RegisterName>, ctx: &ExContext) 
         );
     }
 
-    // Cursor position after delete: if we deleted at end of document, go to
-    // start of the new last line; otherwise stay at original start.
-    let delete_len = actual_start.distance(actual_end);
-    let new_text_len = ctx.text.len() - delete_len;
-    let cursor_pos = if actual_start.get() >= new_text_len && new_text_len > 0 {
-        let remaining = &ctx.text[..actual_start.get()];
-        let last_nl = remaining.rfind('\n').map_or(0, |p| p + 1);
-        Offset::new(last_nl)
-    } else {
-        start_offset
-    };
     // Neovim resets curswant after :d because the cursor lands at column 0
     // (or the first non-blank). Emit SetStickyColumn to match.
     let cursor_col = crate::commands::helpers::column_of(ctx.text, cursor_pos.get());
-    effects = effects.set_cursor(cursor_pos);
     effects.push(crate::effects::Effect::SetStickyColumn {
         column: Some(crate::primitives::VirtualColumn::new(cursor_col)),
     });
@@ -99,6 +113,27 @@ pub fn delete(range: &ExRange, register: Option<RegisterName>, ctx: &ExContext) 
     Ok(effects)
 }
 
+/// The lines of `range`, without the empty line after a final line break
+/// unless it starts there.
+fn lines_in_file(range: &ExRange, ctx: &ExContext) -> Result<ResolvedRange, VimError> {
+    let resolved = resolve_range(range, ctx)?;
+    let last = ctx.total_lines.saturating_sub(1);
+    let to_end = resolved.end() >= last && resolved.start() < last && ctx.text.ends_with('\n');
+    Ok(if to_end {
+        ResolvedRange::new(resolved.start(), last - 1)
+    } else {
+        resolved
+    })
+}
+
+/// Whether the lines of `range` reach the last line of the text.
+const fn line_ends(range: &ResolvedRange, ctx: &ExContext) -> LineEnds {
+    LineEnds {
+        leading_break: false,
+        last_line: range.end() + 1 >= ctx.total_lines,
+    }
+}
+
 /// Yank lines in range (`:y`).
 ///
 /// Copies the specified line range to register without deleting.
@@ -107,16 +142,17 @@ pub fn delete(range: &ExRange, register: Option<RegisterName>, ctx: &ExContext) 
 ///
 /// Returns `VimError::InvalidRange` if range is invalid.
 pub fn yank(range: &ExRange, register: Option<RegisterName>, ctx: &ExContext) -> ExResult {
-    let resolved = resolve_range(range, ctx)?;
+    let resolved = lines_in_file(range, ctx)?;
     let (start_offset, end_offset) = ctx
         .lines_range(resolved.start(), resolved.end())
-        .ok_or(crate::errors::VimError::InvalidRange)?;
+        .ok_or(VimError::InvalidRange)?;
 
     // Get yanked text.
     // In Neovim, linewise operations always include a trailing newline,
     // even on the last line or an empty buffer. Use "\n" for empty slices.
     let raw_text = Range::new(start_offset, end_offset).slice(ctx.text);
-    let yanked_text: &str = if raw_text.is_empty() { "\n" } else { raw_text };
+    let ends = line_ends(&resolved, ctx);
+    let yanked_text = &*crate::commands::operators::types::linewise_register(raw_text, ends);
 
     let reg = register.unwrap_or(RegisterName::UNNAMED);
 
@@ -172,7 +208,7 @@ mod tests {
 
         // Should have Delete, SetRegister, SetCursor
         assert!(effects.len() >= 2);
-        assert!(matches!(effects.as_slice()[0], Effect::Delete { .. }));
+        assert!(matches!(effects.as_slice()[1], Effect::Delete { .. }));
     }
 
     #[test]
@@ -307,7 +343,7 @@ pub fn goto_line(range: &ExRange, ctx: &ExContext) -> ExResult {
     let target_line = resolved.end();
     let offset = ctx
         .line_start_offset(target_line)
-        .ok_or(crate::errors::VimError::InvalidRange)?;
+        .ok_or(VimError::InvalidRange)?;
     let line_start = offset.get();
     let line_text_from_start = &ctx.text[line_start..];
     let line_end = line_text_from_start
@@ -329,7 +365,7 @@ pub(crate) fn set_mark(range: &ExRange, mark: MarkName, ctx: &ExContext) -> ExRe
     let resolved = resolve_range(range, ctx)?;
     let line_start = ctx
         .line_start_offset(resolved.end())
-        .ok_or(crate::errors::VimError::InvalidRange)?
+        .ok_or(VimError::InvalidRange)?
         .get();
     let line = ctx.text[line_start..].split('\n').next().unwrap_or("");
     let offset = Offset::new(line_start + crate::commands::helpers::first_non_blank_in_line(line));
@@ -363,7 +399,7 @@ pub fn join(range: &ExRange, bang: bool, ctx: &ExContext) -> ExResult {
 
     let (start, end) = ctx
         .lines_range(resolved.start(), resolved.end())
-        .ok_or(crate::errors::VimError::InvalidRange)?;
+        .ok_or(VimError::InvalidRange)?;
     let text = &ctx.text[start.get()..end.get()];
     let is_last_range = resolved.end() + 1 >= ctx.total_lines;
     let joined = compute_join_text_inner(text, is_last_range, bang);

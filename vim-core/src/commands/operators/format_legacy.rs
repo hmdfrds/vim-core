@@ -15,6 +15,7 @@ use crate::commands::helpers::{
 };
 use crate::commands::CommandResult;
 use crate::effects::Effects;
+use crate::primitives::text_util::snap_to_char_boundary;
 use crate::primitives::{MarkName, Offset};
 use crate::VimString;
 use unicode_width::UnicodeWidthChar;
@@ -206,15 +207,17 @@ pub(super) fn execute_keep_cursor(ctx: &OperatorContext<'_>) -> CommandResult {
         let mark_end_changed =
             Offset::new(find_first_non_blank(&new_text, ctx.range.start().get()));
 
+        let cursor = Offset::new(snap_to_char_boundary(&new_text, ctx.cursor.get()));
+
         let effects = Effects::new()
             .begin_undo()
             .replace(ctx.range, VimString::new(&formatted))
             .set_mark(MarkName::CHANGE_START, mark_start, None)
             .set_mark(MarkName::CHANGE_END, mark_end_changed, None)
-            .set_cursor(ctx.cursor)
+            .set_cursor(cursor)
             .end_undo();
 
-        CommandResult::new(effects, ctx.cursor)
+        CommandResult::new(effects, cursor)
     }
 }
 

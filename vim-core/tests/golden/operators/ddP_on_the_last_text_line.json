@@ -1,0 +1,33 @@
+{
+  "nvim_version": "vim-9.1-source",
+  "generated_at": "0",
+  "input": {
+    "text": "aa\nbb\ncc\n",
+    "cursor": [
+      2,
+      0
+    ],
+    "mode": "Normal",
+    "keys": "ddP"
+  },
+  "expected": {
+    "text": "aa\ncc\nbb\n",
+    "cursor_offset": 3,
+    "cursor_line": 1,
+    "cursor_col": 0,
+    "mode": "Normal",
+    "registers": {
+      "\"": {
+        "text": "cc\n",
+        "regtype": "V"
+      }
+    },
+    "window": {
+      "topline": 1,
+      "botline": 4,
+      "height": 22,
+      "width": 80
+    },
+    "curswant": 0
+  }
+}

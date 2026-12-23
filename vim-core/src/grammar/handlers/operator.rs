@@ -216,11 +216,9 @@ impl Parser {
         }
     }
 
-    /// Handle same-operator doubling for linewise commands (dd, yy, cc).
-    ///
-    /// When `composed-operators` is enabled, pressing a DIFFERENT operator key
-    /// during OP composes the two operators instead of returning Invalid.
-    /// Pressing the SAME operator key still produces a linewise operation.
+    /// An operator key while an operator waits: the operator's own key makes
+    /// it linewise (`dd`, `>>`), any other cancels it (normal.c
+    /// `nv_operator()`; `nv_optrans()` for `x X D C Y`).
     fn handle_operator_same(
         count: Option<u32>,
         register: Option<RegisterName>,
@@ -228,33 +226,17 @@ impl Parser {
         count2: Option<u32>,
         key: KeyEvent,
     ) -> GrammarResult {
-        let Some(key_op) = super::helpers::operator_from_key(key) else {
-            return GrammarResult::Invalid;
-        };
-        if key_op == operator {
-            // Same operator doubled (dd, yy, >>): linewise operation.
-            let total = compute_count(count, count2);
-            GrammarResult::Execute(Command::OperatorLine {
-                count: total,
-                register,
-                operator,
-            })
-        } else {
-            // Different operator: attempt composition (composed-operators feature).
-            {
-                let total = compute_count(count, count2);
-                if let Some(composed) = operator.compose(key_op) {
-                    return GrammarResult::Continue(InputState::Operator {
-                        count: Some(total.get()),
-                        register,
-                        operator: composed,
-                        count2: None,
-                        force_type: None,
-                    });
-                }
-            }
-            GrammarResult::Invalid
+        let own_key = key
+            .as_char()
+            .is_some_and(|c| operator.key_notation().chars().eq([c]));
+        if !own_key {
+            return GrammarResult::Cancel;
         }
+        GrammarResult::Execute(Command::OperatorLine {
+            count: compute_count(count, count2),
+            register,
+            operator,
+        })
     }
 
     /// Handle mark trigger in operator-pending mode (e.g., `y'a`, `d`b`).
@@ -514,66 +496,13 @@ mod tests {
     use crate::grammar::input_state::InputState;
     use crate::grammar::parser::Parser;
     use crate::grammar::result::GrammarResult;
-    use crate::grammar::types::{Motion, Operator, TextObjectKind, TextObjectScope};
+    use crate::grammar::types::{Operator, TextObjectKind, TextObjectScope};
     use crate::keymap::{KeyEvent, Keymap};
     use crate::primitives::Mode;
     use std::num::NonZeroU32;
 
     fn keymap() -> Keymap {
         Keymap::default()
-    }
-
-    // ═══════════════════════════════════════════════════════════════════
-    // Composed operator grammar tests
-    // ═══════════════════════════════════════════════════════════════════
-
-    /// `y>w` composes Yank+Indent into a Composed operator, then resolves with
-    /// `WordForward` motion to produce an `OperatorMotion { operator: Composed(..), .. }`.
-    #[test]
-    fn y_indent_w_composes_and_produces_operator_motion() {
-        let mut p = Parser::new();
-        let km = keymap();
-
-        // 'y' → Operator { operator: Yank }
-        let r = p.process(KeyEvent::char('y'), &km, Mode::Normal);
-        assert!(
-            matches!(
-                r,
-                GrammarResult::Continue(InputState::Operator {
-                    operator: Operator::Yank,
-                    ..
-                })
-            ),
-            "expected Yank operator pending"
-        );
-
-        // '>' (Indent operator key) → should compose Yank + Indent → Composed pending
-        let r = p.process(KeyEvent::char('>'), &km, Mode::Normal);
-        assert!(
-            matches!(
-                r,
-                GrammarResult::Continue(InputState::Operator {
-                    operator: Operator::Composed(_),
-                    ..
-                })
-            ),
-            "expected Composed operator pending after y>, got {r:?}"
-        );
-
-        // 'w' → OperatorMotion with the Composed operator
-        let r = p.process(KeyEvent::char('w'), &km, Mode::Normal);
-        match r {
-            GrammarResult::Execute(Command::OperatorMotion {
-                operator: Operator::Composed(pair),
-                motion: Motion::WordForward,
-                count: NonZeroU32::MIN,
-                ..
-            }) => {
-                assert_eq!(pair.first(), Operator::Yank, "first should be Yank");
-                assert_eq!(pair.second(), Operator::Indent, "second should be Indent");
-            }
-            other => panic!("expected OperatorMotion with Composed(Yank, Indent), got {other:?}"),
-        }
     }
 
     /// `dd` still produces `OperatorLine { operator: Delete }` — same-key doubling
@@ -599,39 +528,56 @@ mod tests {
         );
     }
 
-    /// `Operator::Delete.compose(Operator::Delete)` returns `None` — both-destructive
-    /// combinations are rejected at the type level.
+    /// normal.c `nv_operator()`: an operator key takes whole lines after
+    /// the same operator and cancels any other one.
     #[test]
-    fn compose_delete_plus_delete_returns_none() {
-        assert!(
-            Operator::Delete.compose(Operator::Delete).is_none(),
-            "Delete+Delete must be rejected by compose()"
-        );
+    fn an_operator_key_after_another_operator_cancels_it() {
+        const OPERATORS: &[&str] = &[
+            "d", "c", "y", ">", "<", "!", "=", "gu", "gU", "g~", "g?", "gq", "gw", "g@",
+        ];
+        // Keys of their own that a waiting operator does not take.
+        const OTHERS: &[&str] = &["x", "X", "D", "C", "Y"];
+        let km = keymap();
+        for first in OPERATORS {
+            for second in OPERATORS.iter().chain(OTHERS) {
+                let mut p = Parser::new();
+                let mut last = GrammarResult::Invalid;
+                for c in first.chars().chain(second.chars()) {
+                    last = p.process(KeyEvent::char(c), &km, Mode::Normal);
+                }
+                if first == second {
+                    assert!(
+                        matches!(last, GrammarResult::Execute(Command::OperatorLine { .. })),
+                        "{first}{second}: {last:?}"
+                    );
+                } else {
+                    assert!(
+                        matches!(last, GrammarResult::Cancel),
+                        "{first}{second}: {last:?}"
+                    );
+                    assert_eq!(*p.state(), InputState::default(), "{first}{second}");
+                }
+            }
+        }
     }
 
-    /// `Operator::Change.compose(anything)` returns `None` — Change is not composable.
+    /// The short forms of the doubled `g` operators (normal.c `nv_undo()`,
+    /// `nv_Undo()`, `nv_tilde()`, `nv_record()`, `nv_search()`), and `d` with
+    /// a forced motion type.
     #[test]
-    fn compose_change_plus_anything_returns_none() {
-        assert!(
-            Operator::Change.compose(Operator::Yank).is_none(),
-            "Change+Yank must be None"
-        );
-        assert!(
-            Operator::Change.compose(Operator::Indent).is_none(),
-            "Change+Indent must be None"
-        );
-        assert!(
-            Operator::Change.compose(Operator::Delete).is_none(),
-            "Change+Delete must be None"
-        );
-        assert!(
-            Operator::Yank.compose(Operator::Change).is_none(),
-            "Yank+Change must be None"
-        );
-        assert!(
-            Operator::Indent.compose(Operator::Change).is_none(),
-            "Indent+Change must be None"
-        );
+    fn short_doublings_and_forced_types_stay() {
+        let km = keymap();
+        for keys in ["guu", "gUU", "g~~", "g??", "gqq", "dvd", "dVd", "d2d"] {
+            let mut p = Parser::new();
+            let mut last = GrammarResult::Invalid;
+            for c in keys.chars() {
+                last = p.process(KeyEvent::char(c), &km, Mode::Normal);
+            }
+            assert!(
+                matches!(last, GrammarResult::Execute(Command::OperatorLine { .. })),
+                "{keys}: {last:?}"
+            );
+        }
     }
 
     // ═══════════════════════════════════════════════════════════════════

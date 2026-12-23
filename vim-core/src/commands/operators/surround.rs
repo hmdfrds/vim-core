@@ -137,11 +137,12 @@ pub fn add_surround(text: &str, range: Range, ch: char) -> Effects {
     // This avoids offset shifting issues — inserting at a later position
     // first means the earlier position is still valid.
     let effects = Effects::new()
+        .begin_undo_force_entry()
         .insert(Offset::new(end), &close_str)
         .insert(Offset::new(start), &open_str);
 
     // Cursor goes to the start of the opening delimiter (standard vim-surround behavior)
-    effects.set_cursor(Offset::new(start))
+    effects.set_cursor(Offset::new(start)).end_undo()
 }
 
 /// Delete surrounds identified by `ch` around the cursor position.
@@ -157,11 +158,12 @@ pub fn delete_surround(text: &str, cursor: usize, ch: char) -> Effects {
     // Delete close first (higher offset), then open (lower offset).
     // This avoids offset shifting issues.
     let effects = Effects::new()
+        .begin_undo_force_entry()
         .delete(Range::from_raw(close_start, close_end))
         .delete(Range::from_raw(open_start, open_end));
 
     // Cursor goes to where the opening delimiter was
-    effects.set_cursor(Offset::new(open_start))
+    effects.set_cursor(Offset::new(open_start)).end_undo()
 }
 
 /// Change surrounds from `old_char` to `new_char` around the cursor.
@@ -194,10 +196,11 @@ pub fn change_surround(text: &str, cursor: usize, old_char: char, new_char: char
 
     // Replace close first (higher offset), then open (lower offset).
     let effects = Effects::new()
+        .begin_undo_force_entry()
         .replace(Range::from_raw(close_start, close_end), &new_close)
         .replace(Range::from_raw(open_start, open_end), &new_open);
 
-    effects.set_cursor(Offset::new(open_start))
+    effects.set_cursor(Offset::new(open_start)).end_undo()
 }
 
 /// Find the surrounding pair delimiters around the cursor position.
@@ -295,10 +298,8 @@ fn find_bracket_surround(
     let mut depth: i32 = 0;
     let mut open_pos = None;
 
-    for (i, c) in text[..=cursor.min(text.len().saturating_sub(1))]
-        .char_indices()
-        .rev()
-    {
+    let through = crate::primitives::next_char_boundary(text, cursor);
+    for (i, c) in text[..through].char_indices().rev() {
         if c == close_char {
             depth += 1;
         } else if c == open_char {
@@ -1149,5 +1150,10 @@ mod tests {
         let result = find_surrounding(text, cursor, '"');
         // Should find the pair on line 1 only: positions 0 and 6
         assert_eq!(result, Some((0, 1, 6, 7)));
+    }
+
+    #[test]
+    fn surround_around_a_multibyte_cursor() {
+        assert_eq!(find_surrounding("(é)", 1, ')'), Some((0, 1, 3, 4)));
     }
 }

@@ -2,13 +2,14 @@
 //! had typed them.
 
 use super::recording::HostRecord;
+use super::text_move::LineEdge;
 use super::{Response, VimEngine};
 use crate::document::Document;
 use crate::effects::Effect;
 use crate::execution::{ExternalEdit, ExternalEditKind};
 use crate::keymap::{Key, KeyEvent, Modifiers};
 use crate::primitives::{Mode, Offset, Range};
-use crate::state::InsertState;
+use crate::state::{InsertState, InsertStroke, SelectionExtent};
 
 /// A host edit inside the Insert session, in pre-edit byte offsets.
 pub(super) struct SessionEdit<'a> {
@@ -47,10 +48,13 @@ impl VimEngine {
     /// The host typed `key` itself (`NativeInsert`) and reports the edit it
     /// made with the caret it left. The engine does not run the key: it
     /// updates marks, the change list, the undo group and the Insert session
-    /// as if it had typed it, and `.` repeats it. A macro being recorded
-    /// records `key`, or the edit when Insert mode does not act on `key`
-    /// (Ctrl+Backspace), made again where the replay's cursor is then. The
-    /// edit's kind is taken as [`ExternalEditKind::Typed`].
+    /// as if it had typed it. `.` and a macro being recorded keep `key`,
+    /// which the host is asked to type again
+    /// ([`HostTypeRequest::Key`](crate::execution::HostTypeRequest::Key)),
+    /// also when Insert mode does not act on it (`<C-BS>`, a line command).
+    /// They keep the edit when it is not what typing `key` makes, as an
+    /// accepted completion is not. The edit's kind is taken as
+    /// [`ExternalEditKind::Typed`].
     ///
     /// Outside a single-cursor Insert session (Replace, Visual-block insert,
     /// several cursors) the edit is applied like any other external edit.
@@ -78,8 +82,7 @@ impl VimEngine {
     /// Reconcile an edit the host made for `key` typed over a selection.
     ///
     /// As [`Self::reconcile_typed_edit`], with `edit` deleting the selection
-    /// from the caret to its other end. `.` deletes as many characters from
-    /// the caret again and types `key`. For an edit that reaches beyond the
+    /// from the caret to its other end. For an edit that reaches beyond the
     /// selection, use [`Self::reconcile_edit_over_selection`].
     pub fn reconcile_selected_edit(&mut self, edit: ExternalEdit, key: KeyEvent) -> Response {
         let selection = edit.deleted;
@@ -92,13 +95,24 @@ impl VimEngine {
     ///
     /// As [`Self::reconcile_selected_edit`], for an edit that need not
     /// be the selection replaced: `<Tab>` or `<S-Tab>` indenting or
-    /// dedenting the lines the selection covers. `.` and a macro ask the
-    /// host to select as far from the cursor and type `key` there. When
-    /// the engine types it instead, `<Tab>` and `<S-Tab>` shift the lines
-    /// that selection covers as `>` and `<` do, unless the host's `<Tab>`
-    /// replaced the selection with blanks; another key whose edit reached
-    /// beyond the selection stops the replay with a message; any other key
-    /// deletes the selection and is typed.
+    /// dedenting the lines the selection covers. A replay selects on its own
+    /// lines and asks the host to type `key` there: a selection inside a
+    /// line stays inside the line, one over line breaks takes as many. A
+    /// macro selects in the live direction, to the edge of the line after
+    /// `<S-Home>` or `<S-End>` (reported with
+    /// [`apply_host_cursor`](Self::apply_host_cursor)); `.` selects forward
+    /// from the cursor. A macro's selection over line breaks never turns
+    /// back: where no line is left in the live direction it ends at the
+    /// cursor, or further on that line. Vim swaps the ends of an area whose
+    /// end comes before its start and takes the text between them.
+    ///
+    /// When the engine types the key instead, `<Tab>` and `<S-Tab>` shift
+    /// the lines that selection covers as `>` and `<` do, unless the host's
+    /// `<Tab>` replaced the selection with blanks; `<BS>` and `<Del>` delete
+    /// the selection; a key whose edit reached beyond the selection, or that
+    /// Insert mode does not act on, stops the replay with a message; any
+    /// other key deletes the selection and is typed. Where nothing can be
+    /// selected the key is typed, but `<BS>` and `<Del>` delete nothing.
     pub fn reconcile_edit_over_selection(
         &mut self,
         edit: ExternalEdit,
@@ -121,18 +135,16 @@ impl VimEngine {
         }
         let caret = self.state.insert_state().and_then(session_caret);
         let start = selection.start().get();
-        let selected = self.shadow.as_ref().map_or(0, |shadow| {
+        let extent = self.shadow.as_ref().map(|shadow| {
             let end = selection.end().get().min(shadow.text().len());
-            shadow
-                .text()
-                .get(start.min(end)..end)
-                .map_or(0, |s| u32::try_from(s.chars().count()).unwrap_or(u32::MAX))
+            SelectionExtent::of(
+                shadow.text(),
+                start.min(end),
+                end,
+                caret == Some(end) && self.shift_edge_at(end) == Some(LineEdge::End),
+                caret == Some(start),
+            )
         });
-        let other_end = if caret == Some(start) {
-            crate::state::SelectionEnd::After(selected)
-        } else {
-            crate::state::SelectionEnd::Before(selected)
-        };
         // An indent may report an edit inside the selection (a minimal diff,
         // or whole lines selected): only a Tab that replaced the selection
         // with blanks typed over it.
@@ -146,11 +158,11 @@ impl VimEngine {
         self.record_host_key(
             key,
             &edit,
-            HostRecord::Selected(other_end, beyond),
+            HostRecord::Selected(selection, beyond),
             &mut recorded,
         );
-        self.typeahead.stroke_note = Some(crate::state::InsertStroke::Selected {
-            other_end,
+        self.typeahead.stroke_note = extent.map(|extent| InsertStroke::Selected {
+            extent,
             key,
             beyond,
         });
@@ -261,6 +273,13 @@ impl VimEngine {
             self.options.tabstop(),
             self.options.undo_auto_group_ms(),
             self.resolved_options.cursor_shape_overrides(),
+        );
+        super::mode_dispatch::correct_sticky_column_for_mutations(
+            pre,
+            caret_after,
+            &mut response,
+            &mut self.state,
+            self.options.tabstop(),
         );
         if host_applied {
             response.effects.retain(|e| {

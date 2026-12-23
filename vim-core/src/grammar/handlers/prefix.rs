@@ -214,6 +214,9 @@ impl Parser {
                         register,
                         operator: op,
                     })
+                } else if operator.is_some() {
+                    // normal.c `nv_operator()`: `checkclearop()`.
+                    GrammarResult::Cancel
                 } else {
                     GrammarResult::Continue(InputState::Operator {
                         count,

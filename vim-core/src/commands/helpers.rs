@@ -1297,6 +1297,60 @@ pub fn fold_snap(
     }
 }
 
+/// `from` and `to` moved to the ends of the closed folds they are in: to the
+/// start of the line shown for the fold, and to the end of the last line it
+/// hides (ops.c `do_pending_operator()`, "Include folded lines completely").
+pub(crate) fn whole_folds(
+    text: &str,
+    from: usize,
+    to: usize,
+    fold: Option<&dyn crate::document::FoldProvider>,
+) -> (usize, usize) {
+    use crate::primitives::LineNumber;
+    let Some(fold) = fold else {
+        return (from, to);
+    };
+    let first = line_of(text, from);
+    let from = fold
+        .enclosing_fold(LineNumber::new(first))
+        .and_then(|(hidden, _)| line_start(text, hidden.get().saturating_sub(1)))
+        .unwrap_or(from);
+    let last = line_of(text, to);
+    let to = fold
+        .enclosing_fold(LineNumber::new(last))
+        .or_else(|| fold.enclosing_fold(LineNumber::new(last + 1)))
+        .map_or(to, |(_, hidden)| {
+            line_end(text, hidden.get()).unwrap_or(text.len()).max(to)
+        });
+    (from, to)
+}
+
+/// Whether the line of `at` is in a closed fold: shown for it or hidden.
+pub(crate) fn in_closed_fold(
+    text: &str,
+    at: usize,
+    fold: Option<&dyn crate::document::FoldProvider>,
+) -> bool {
+    use crate::primitives::LineNumber;
+    let line = line_of(text, at);
+    fold.is_some_and(|fold| {
+        fold.is_folded(LineNumber::new(line)) || fold.is_folded(LineNumber::new(line + 1))
+    })
+}
+
+/// The end of the line of `at`, when that line is the one shown for a closed
+/// fold: the lines hidden start below it.
+pub(crate) fn shown_line_end(
+    text: &str,
+    at: usize,
+    fold: &dyn crate::document::FoldProvider,
+) -> Option<usize> {
+    use crate::primitives::LineNumber;
+    let line = line_of(text, at);
+    let shown = !fold.is_folded(LineNumber::new(line)) && fold.is_folded(LineNumber::new(line + 1));
+    shown.then(|| line_end_for_offset(text, at))
+}
+
 #[cfg(test)]
 #[path = "helpers_tests.rs"]
 mod helpers_tests;

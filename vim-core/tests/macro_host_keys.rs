@@ -82,6 +82,10 @@ impl Pad {
         let at = self.cursor;
         match key.key() {
             Key::Char(c) => self.edit(at, at, &c.to_string(), at + c.len_utf8()),
+            Key::Backspace if key.modifiers() == Modifiers::CTRL => {
+                let start = self.text[..at].rfind([' ', '\n']).map_or(0, |i| i + 1);
+                self.edit(start, at, "", start)
+            }
             Key::Backspace => {
                 let prev = self.text[..at]
                     .chars()
@@ -291,9 +295,9 @@ fn text(s: &VimSession<Pad>) -> &str {
 
 /// `qa`, `A`, ` foo bar` typed by the host, Ctrl+Backspace,
 /// `x`, `<Esc>`, `q`, then `j0@a`. vim-core has no Ctrl+Backspace: the
-/// macro holds the word deletion the host made, and makes it again.
+/// macro holds the key, and the host makes its word deletion again.
 #[test]
-fn a_macro_makes_the_word_deletion_the_host_made() {
+fn a_macro_asks_the_host_for_its_word_deletion() {
     let mut s = typist("\ta\n\ta\n", 0);
     feed(&mut s, "qaA");
     host_types_str(&mut s, " foo bar");
@@ -301,7 +305,7 @@ fn a_macro_makes_the_word_deletion_the_host_made() {
     host_types(&mut s, KeyEvent::char('x'));
     feed(&mut s, "<Esc>q");
     assert_eq!(text(&s), "\ta foo x\n\ta\n");
-    assert_eq!(register(&s, 'a'), "A foo bar\x16\x16e0:3:0:0:0:x\x1b");
+    assert_eq!(register(&s, 'a'), "A foo bar<C-BS>x\x1b");
 
     feed(&mut s, "j0@a");
     assert_eq!(text(&s), "\ta foo x\n\ta foo x\n");
@@ -338,15 +342,18 @@ fn an_edit_is_recorded_relative_to_the_replay_cursor() {
     let mut s = typist("abcd\nabcd\n", 0);
     feed(&mut s, "qaA");
     // The host's caret moves two characters left unseen by the macro, and
-    // the host deletes the character before it there.
+    // a completion replaces the character before it there.
     s.host_mut().cursor = 2;
-    let edit = s.host_mut().edit(1, 2, "", 1);
-    let _ = s.reconcile_typed_edit(edit, KeyEvent::new(Key::Backspace, Modifiers::CTRL));
+    let edit = ExternalEdit {
+        kind: ExternalEditKind::Completion,
+        ..s.host_mut().edit(1, 2, "XY", 3)
+    };
+    let _ = s.engine_mut().apply_external_edit_with_recording(edit, "b");
     feed(&mut s, "<Esc>q");
-    assert_eq!(text(&s), "acd\nabcd\n");
-    assert_eq!(register(&s, 'a'), "A\x16\x16e-2:1:0:0:0:\x1b");
+    assert_eq!(text(&s), "aXYcd\nabcd\n");
+    assert_eq!(register(&s, 'a'), "A\x16\x16e-2:1:0:2:2:XY\x1b");
     feed(&mut s, "j0@a");
-    assert_eq!(text(&s), "acd\nacd\n");
+    assert_eq!(text(&s), "aXYcd\naXYcd\n");
 }
 
 /// A completion the host accepted is recorded as its edit, the typed

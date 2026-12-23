@@ -488,14 +488,14 @@ fn dirty_engine_reset_preserves_user_data_clears_transient() {
         .marks()
         .get(mark_b)
         .expect("mark 'b' must survive");
-    assert_eq!(got_mark.offset().get(), 77);
+    assert_eq!(got_mark.offset().get() + got_mark.past_end(), 77);
 
     let got_global = engine
         .state()
         .marks()
         .get(mark_g)
         .expect("global mark 'G' must survive");
-    assert_eq!(got_global.offset().get(), 300);
+    assert_eq!(got_global.offset().get() + got_global.past_end(), 300);
 
     assert_eq!(
         engine.state().jump_list().len(),
@@ -857,6 +857,7 @@ fn emergency_reset_field_inventory() {
         ref pending_host_type,
         ref macro_anchor,
         ref macro_jump_due,
+        ref shift_edge,
         ref replayed,
         ref typed,
         ref external_edit_undo,
@@ -1074,7 +1075,7 @@ fn emergency_reset_field_inventory() {
     let _ = handler_map; // Per-key handler delegation (:sethandler).
     let _ = keystroke_seq; // Monotonic counter — harmless if stale.
     assert!(macro_anchor.is_none(), "macro_anchor must be cleared");
-    assert!(!macro_jump_due);
+    assert!(!macro_jump_due && shift_edge.is_none());
     assert!(!replayed && !typed && external_edit_undo.is_none());
     let _ = whole_text_copies; // A running count (preserved).
     let _ = shadow_enabled; // User toggle for shadow execution.

@@ -1914,6 +1914,17 @@ impl VimEngine {
         self.shadow_generation = None;
     }
 
+    /// Put the marks on characters of the text after a call: the shadow, or
+    /// without one the text of `host`.
+    pub(crate) fn keep_marks_on_characters(&mut self, host: &impl crate::document::Document) {
+        use crate::document::Document;
+        let text = self
+            .shadow
+            .as_ref()
+            .map_or_else(|| host.text(), Document::text);
+        self.state.marks_mut().keep_on_characters(text);
+    }
+
     /// Clear the shadow document and generation counter.
     #[inline]
     pub fn clear_shadow(&mut self) {
@@ -2187,6 +2198,7 @@ impl VimEngine {
         self.pending_host_type = None;
         self.macro_anchor = None;
         self.macro_jump_due = false;
+        self.shift_edge = None;
         self.replayed = false;
         self.typed = false;
         self.external_edit_undo = None;
@@ -2745,6 +2757,7 @@ impl From<VimState> for VimEngine {
             last_force_committed_node: None,
             macro_anchor: None,
             macro_jump_due: false,
+            shift_edge: None,
             whole_text_copies: 0,
             replayed: false,
             typed: false,

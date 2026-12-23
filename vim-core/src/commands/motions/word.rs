@@ -265,34 +265,20 @@ fn find_next_word_start<'a>(
     // Step 3: Skip whitespace, but stop at empty lines (Vim behavior).
     // Uses CharClass for whitespace detection so that Neovim-blank characters
     // like ZWSP (U+200B) are treated as whitespace consistently.
-    // An empty line is a \n that starts a blank line — detected by:
-    //   (a) current \n is followed by another \n (next line is empty), or
-    //   (b) current \n is preceded by another \n or is at text start (this line is empty)
     while pos < text.len() {
         if let Some(c) = char_at(text, pos) {
             if CharClass::classify(c, kind, word_chars_at(pos)) != CharClass::Whitespace {
                 break;
             }
             if c == '\n' {
-                // Check if this \n represents an empty line:
-                // Either the next char is \n (forward empty line detection)
-                // or the previous char is \n / we're at start (this IS an empty line)
-                let next = next_char_boundary(text, pos);
-                let next_is_nl = next < text.len() && char_at(text, next) == Some('\n');
-                let prev_is_nl = pos == 0
-                    || (pos > 0 && char_at(text, prev_char_boundary(text, pos)) == Some('\n'));
-
-                if next_is_nl {
-                    // Next line is empty — stop at its start
-                    pos = next;
+                // An empty line reached from above, or the next one if empty.
+                if char_at(text, prev_char_boundary(text, pos)) == Some('\n') {
                     break;
                 }
-                if prev_is_nl {
-                    // Current position is an empty line — stop here
-                    // but only if we've actually moved (avoid infinite loop at start)
-                    if pos > start {
-                        break;
-                    }
+                let next = next_char_boundary(text, pos);
+                if char_at(text, next) == Some('\n') {
+                    pos = next;
+                    break;
                 }
             }
             pos = next_char_boundary(text, pos);
@@ -1340,7 +1326,7 @@ mod tests {
     //
     // In Vim, `cw` is equivalent to `ce` (change to end of word, not
     // to start of next word). The special case is in
-    // `dispatch_operator_with_motion` via `adjust_change_word_range`.
+    // `dispatch_operator_with_motion`.
     // Since operator dispatch doesn't propagate word_char_fn, the
     // adjustment uses global classification. Verify this at the motion
     // level by comparing `e` with and without provider.

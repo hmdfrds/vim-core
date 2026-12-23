@@ -18,45 +18,28 @@ use unicode_segmentation::UnicodeSegmentation;
 /// - Block insert cursor return override
 pub fn compute_exit_cursor(ctx: &InsertExitContext<'_>) -> usize {
     let insert_offset = ctx.insert_offset.get();
-    let last_char_is_newline = ctx.accumulated_text.ends_with('\n');
 
     // edit.c ins_esc() moves back unless the cursor is in column 0, also
     // when an o or O that typed nothing joined its line back.
-    let grapheme_len = if last_char_is_newline {
-        0 // Don't move back past newline
-    } else if !ctx.accumulated_text.is_empty() {
-        ctx.accumulated_text
-            .graphemes(true)
-            .next_back()
-            .map_or(1, str::len)
-    } else {
-        // Use grapheme length from document text for multibyte chars
-        let before_cursor = &ctx.text[..insert_offset.min(ctx.text.len())];
-        before_cursor
-            .graphemes(true)
-            .next_back()
-            .map_or(1, str::len)
-    };
+    // The text before it is not the typed text: CTRL-W and CTRL-U can have
+    // deleted that.
+    let grapheme_len = ctx.text[..insert_offset.min(ctx.text.len())]
+        .graphemes(true)
+        .next_back()
+        .map_or(1, str::len);
 
     // Clamp cursor-back to line start
     let line_start = crate::commands::helpers::line_start_for_offset(ctx.text, insert_offset);
     let new_cursor = insert_offset.saturating_sub(grapheme_len).max(line_start);
 
-    // Clamp to valid normal-mode position, but only when insert_offset
-    // is within the original text. Count-repeat (e.g. 3iword<Esc>) extends
-    // insert_offset beyond ctx.text via queued Insert effects; clamping
-    // against the pre-repeat text length would be wrong in that case.
-    let new_cursor = if insert_offset <= ctx.text.len() && !ctx.text.is_empty() {
-        let max_cursor = if ctx.text.ends_with('\n') {
-            ctx.text.len()
-        } else {
-            // Last char may be multi-byte; walk back to its start.
-            crate::primitives::text_util::prev_char_boundary(ctx.text, ctx.text.len())
-        };
-        new_cursor.min(max_cursor)
+    // Clamp to a valid normal-mode position.
+    let max_cursor = if ctx.text.ends_with('\n') {
+        ctx.text.len()
     } else {
-        new_cursor
+        // Last char may be multi-byte; walk back to its start.
+        crate::primitives::text_util::prev_char_boundary(ctx.text, ctx.text.len())
     };
+    let new_cursor = new_cursor.min(max_cursor);
 
     // For block insert/append, override cursor to original block's top-left corner
     if let Some(block_ctx) = ctx.block_insert {

@@ -537,3 +537,5 @@ neovim_test!(insert, ctrl_c_drops_count, "hello", "3ix<C-c>");
 neovim_test!(insert, ctrl_c_skips_abbreviation, "", ":iab foo bar<CR>ifoo<C-c>");
 neovim_test!(insert, ctrl_c_block_insert_not_copied, "abc\nabc", "<C-v>jIx<C-c>");
 neovim_test!(insert, ctrl_c_block_change_not_copied, "abc\nabc", "<C-v>jcx<C-c>");
+neovim_test!(insert, exit_after_erased_text_multibyte, "字)", cursor(0, 3), "iab<C-w><Esc>");
+neovim_test!(insert, delete_word_joins_the_typed_line, "abc\n", "A<CR><C-w><Esc>");

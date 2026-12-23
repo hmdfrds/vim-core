@@ -18,6 +18,7 @@ use crate::commands::helpers::{
 };
 use crate::commands::CommandResult;
 use crate::effects::Effects;
+use crate::primitives::text_util::snap_to_char_boundary;
 use crate::primitives::{Offset, Range, WordEraseStyle, WordKind};
 
 /// Delete backward in insert mode (Backspace).
@@ -105,6 +106,7 @@ pub fn delete_word(ctx: &InsertContext<'_>) -> CommandResult {
 
     let text = ctx.text;
     let boundary = ctx.entry_offset.map_or(0, Offset::get);
+    let boundary = snap_to_char_boundary(text, boundary);
 
     match ctx.word_erase_style {
         WordEraseStyle::Vi => delete_word_vi(text, cursor, boundary, ctx),
@@ -333,7 +335,8 @@ pub(crate) fn line_erase_start(text: &str, cursor: usize, rules: &LineErase) -> 
     // passes it.
     match rules.insert_start {
         Some(start) if rules.at_start != AtInsertStart::Pass && start > min && start < cursor => {
-            start
+            // A CTRL-D since can have put a character around it.
+            snap_to_char_boundary(text, start)
         }
         _ => min,
     }

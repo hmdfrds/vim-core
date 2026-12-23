@@ -695,6 +695,7 @@
   },
   {
    "name": "2cc over the empty last line leaves one empty line",
+   "final_newline": true,
    "lines": [
     "e",
     ""
@@ -727,6 +728,7 @@
   },
   {
    "name": "c<CR> over the empty last line then dd",
+   "final_newline": true,
    "lines": [
     "e",
     ""

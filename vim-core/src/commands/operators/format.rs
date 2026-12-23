@@ -38,6 +38,7 @@ use crate::commands::insert::wrap::{
 };
 use crate::commands::CommandResult;
 use crate::effects::Effects;
+use crate::primitives::text_util::snap_to_char_boundary;
 use crate::primitives::{
     CommentFlags, CommentPart, CommentSpec, FormatFlags, LeaderMatch, MarkName, Offset, Range,
     VimOptions,
@@ -79,15 +80,6 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
     let mut cursor_line = formatted.first_line + formatted.last_line;
     if formatted.end_adjusted && cursor_line < line_count(&new_text) - 1 {
         cursor_line += 1;
-    }
-    // A count that takes `gqq` onto the empty line after a final newline
-    // formats that line too, and Vim leaves the cursor on it.
-    if ctx.origin == OperatorOrigin::TextObject
-        && ctx.motion_target.get() == ctx.text.len()
-        && ctx.motion_target > ctx.cursor
-        && ctx.text.ends_with('\n')
-    {
-        cursor_line = line_count(&new_text) - 1;
     }
     let new_cursor = Offset::new(begin_line(&new_text, cursor_line));
 
@@ -235,7 +227,7 @@ pub fn execute_keep_cursor(ctx: &OperatorContext<'_>) -> CommandResult {
     let cursor = if from_empty_last_line(ctx) {
         Offset::new(new_text.len())
     } else if ctx.text.as_bytes().get(ctx.cursor.get()) == Some(&b'\n') {
-        Offset::new(cursor.min(new_text.len()))
+        Offset::new(snap_to_char_boundary(&new_text, cursor))
     } else {
         Offset::new(clamp_to_line(&new_text, cursor))
     };
@@ -401,6 +393,7 @@ fn format_range<'t>(ctx: &OperatorContext<'t>, keep: Option<usize>) -> Formatted
     let end_adjusted = ctx.origin == OperatorOrigin::Motion
         && range_end > range_start
         && (range_end == motion_end || (backward && range_end < motion_end))
+        && motion_end < text.len()
         && text.as_bytes().get(motion_end.wrapping_sub(1)) == Some(&b'\n')
         && crate::commands::helpers::line_of(text, motion_end)
             > crate::commands::helpers::line_of(text, motion_start);

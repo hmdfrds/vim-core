@@ -86,6 +86,7 @@ impl VimEngine {
         let pos = Offset::new(char_floor(text, pos.get()));
         self.resolve_host_prefix_by_caret(pos.get(), cause == HostCursorCause::Other);
         self.state.clear_transient();
+        self.follow_shift_edge(text, pos.get(), cause);
         let mut recorded = Response::consumed_empty();
         let mut keeps_curswant = false;
         if self.state.mode().is_insert() || self.state.mode().is_replace() {
@@ -169,6 +170,30 @@ impl VimEngine {
         response
     }
 
+    /// Note the line edge `<S-Home>` or `<S-End>` left the caret at. An
+    /// arrow that only drops the selection there keeps it.
+    fn follow_shift_edge(&mut self, text: &str, pos: usize, cause: HostCursorCause) {
+        let HostCursorCause::Key(key) = cause else {
+            self.shift_edge = None;
+            return;
+        };
+        let edge = match key.key() {
+            Key::Home | Key::End if key.modifiers() == Modifiers::SHIFT => {
+                super::text_move::LineEdge::reached(text, pos, key.key() == Key::Home)
+            }
+            Key::Left | Key::Right if key.modifiers().is_empty() => self.shift_edge_at(pos),
+            _ => None,
+        };
+        self.shift_edge = edge.map(|edge| (pos, edge));
+    }
+
+    /// The line edge a Shift key left the caret at, when that is `at`.
+    pub(super) fn shift_edge_at(&self, at: usize) -> Option<super::text_move::LineEdge> {
+        self.shift_edge
+            .filter(|&(pos, _)| pos == at)
+            .map(|(_, edge)| edge)
+    }
+
     /// A macro entry that only moves the caret to `pos` in Insert mode: the
     /// move of a host's keys, made as an arrow key makes one.
     pub(super) fn replay_caret_jump<D: Document>(
@@ -233,6 +258,8 @@ impl VimEngine {
                     crate::state::InsertStroke::Edit {
                         back: 0,
                         forward: n,
+                        back_lines: 0,
+                        forward_lines: 0,
                         text: typed,
                         cursor: n,
                     },

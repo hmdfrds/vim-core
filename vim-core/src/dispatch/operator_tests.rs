@@ -575,23 +575,32 @@ mod fold_aware_operator {
         assert!(compared > 500, "{compared}");
     }
 
-    /// One that goes past the hidden lines takes all of them, from the
-    /// cursor on.
+    /// One that would go on past the hidden lines ends at the end of the
+    /// shown line, whatever the operator and the count.
     #[test]
-    fn a_word_operator_past_a_closed_fold_takes_the_hidden_lines() {
-        for motion in [Motion::WordForward, Motion::WORDForward] {
-            assert_eq!(
-                yanked(motion, 9, 2),
-                ("x\nL2\nL3\nL4\nL5 ".to_owned(), false)
-            );
-            assert_eq!(left(Operator::Change, motion, 9, 2), "aa bb\nL1  y\n");
+    fn a_word_operator_stops_before_the_hidden_lines() {
+        for motion in [
+            Motion::WordForward,
+            Motion::WORDForward,
+            Motion::WordEnd,
+            Motion::WORDEnd,
+        ] {
+            for count in 2..6 {
+                assert_eq!(yanked(motion, 9, count), ("x".to_owned(), false));
+                assert_eq!(yanked(motion, 7, 1 + count), ("1 x".to_owned(), false));
+                let delete = left(Operator::Delete, motion, 9, count);
+                assert_eq!(delete, FOLDED.replacen('x', "", 1), "{motion:?} {count}");
+                assert_eq!(left(Operator::Change, motion, 9, count), delete);
+                let upper = left(Operator::Uppercase, motion, 9, count);
+                assert_eq!(upper, FOLDED.replacen('x', "X", 1), "{motion:?} {count}");
+            }
+            for operator in [Operator::Indent, Operator::Outdent] {
+                let one = run(operator, Motion::LineEnd, 9, 1);
+                let result = run(operator, motion, 9, 4);
+                assert_eq!(result.effects, one.effects, "{operator:?} {motion:?}");
+            }
         }
-        for motion in [Motion::WordEnd, Motion::WORDEnd] {
-            assert_eq!(
-                yanked(motion, 9, 1),
-                ("x\nL2\nL3\nL4\nL5".to_owned(), false)
-            );
-        }
+        assert_eq!(yanked(Motion::WordEnd, 9, 1), ("x".to_owned(), false));
     }
 
     /// An empty shown line, and a fold at the end of the text.
@@ -599,19 +608,17 @@ mod fold_aware_operator {
     fn a_word_operator_at_the_edges_of_a_closed_fold() {
         let text = "aa\n\nL2\nL3\nL4\nL5\n";
         let plain = run_on(text, Operator::Delete, Motion::WordForward, 3, 1, None);
-        let folded = run_on(
-            text,
-            Operator::Delete,
-            Motion::WordForward,
-            3,
-            1,
-            Some(&FoldLines2To4),
-        );
-        assert_eq!(
-            apply(text, &folded),
-            apply(text, &plain),
-            "as on any empty line"
-        );
+        for motion in [Motion::WordForward, Motion::WordEnd] {
+            for count in [1, 3] {
+                let fold = Some(&FoldLines2To4 as &dyn FoldProvider);
+                let folded = run_on(text, Operator::Delete, motion, 3, count, fold);
+                assert_eq!(
+                    apply(text, &folded),
+                    apply(text, &plain),
+                    "as one w on any empty line"
+                );
+            }
+        }
 
         let text = "aa\nL1 x\nL2\nL3\nL4";
         let to_end = |motion, count| {
@@ -626,8 +633,8 @@ mod fold_aware_operator {
             apply(text, &result)
         };
         assert_eq!(to_end(Motion::WordForward, 1), "aa\nL1 \nL2\nL3\nL4");
-        assert_eq!(to_end(Motion::WordForward, 2), "aa\nL1 ");
-        assert_eq!(to_end(Motion::WordEnd, 1), "aa\nL1 ");
+        assert_eq!(to_end(Motion::WordForward, 2), "aa\nL1 \nL2\nL3\nL4");
+        assert_eq!(to_end(Motion::WordEnd, 1), "aa\nL1 \nL2\nL3\nL4");
     }
 
     /// A backward charwise motion takes the words only: the other branch of
@@ -872,6 +879,7 @@ mod indent_options {
             commentstring: opts.commentstring(),
             custom_operators: None,
             sticky_column: None,
+            fold_provider: None,
         });
         assert_eq!(shifted(&result), SHIFTED);
     }
@@ -905,6 +913,7 @@ mod indent_options {
             register: None,
             options: &opts,
             custom_operators: None,
+            fold_provider: None,
         });
         assert_eq!(shifted(&result), SHIFTED);
     }
@@ -954,6 +963,7 @@ mod indent_options {
             expandtab: opts.expandtab(),
             options: &opts,
             sticky_column: None,
+            line_ends: None,
         });
         assert_eq!(shifted(&result), SHIFTED);
     }

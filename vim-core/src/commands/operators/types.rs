@@ -120,6 +120,14 @@ pub struct OperatorContext<'text> {
     /// Neovim's `motion_force == NUL` check in `op_delete`).
     pub force_applied: bool,
 
+    /// What a linewise range holds beyond its text. `None` when only the text
+    /// can tell.
+    pub line_ends: Option<LineEnds>,
+
+    /// Whether the first line is in a closed fold. Vim starts in column 0
+    /// there.
+    pub starts_in_fold: bool,
+
     /// Whether `virtualedit` contains "block" or "all".
     /// When true, block visual operations pad short lines with spaces.
     pub virtualedit_block: bool,
@@ -176,6 +184,8 @@ impl<'text> OperatorContext<'text> {
             tree: None,
             end_adjusted: false,
             force_applied: false,
+            line_ends: None,
+            starts_in_fold: false,
             virtualedit_block: false,
         }
     }
@@ -237,6 +247,8 @@ impl<'text> OperatorContext<'text> {
             tree: None,
             end_adjusted: false,
             force_applied: false,
+            line_ends: None,
+            starts_in_fold: false,
             virtualedit_block: false,
         }
     }
@@ -255,6 +267,30 @@ impl<'text> OperatorContext<'text> {
     pub const fn with_force_applied(mut self, applied: bool) -> Self {
         self.force_applied = applied;
         self
+    }
+
+    /// Builder method: set what a linewise range holds beyond its text.
+    #[inline]
+    #[must_use]
+    pub const fn with_line_ends(mut self, ends: Option<LineEnds>) -> Self {
+        self.line_ends = ends;
+        self
+    }
+
+    /// Builder method: set [`starts_in_fold`](Self::starts_in_fold).
+    #[inline]
+    #[must_use]
+    pub const fn with_starts_in_fold(mut self, starts: bool) -> Self {
+        self.starts_in_fold = starts;
+        self
+    }
+
+    /// The ends of a linewise range, read from the text when not given.
+    pub(crate) fn line_ends(&self) -> LineEnds {
+        self.line_ends.unwrap_or_else(|| LineEnds {
+            leading_break: has_leading_separator(self.text, self.range),
+            last_line: false,
+        })
     }
 
     /// Builder method: enable virtualedit=block padding.
@@ -424,7 +460,8 @@ pub(super) fn adjust_to_char_boundaries(text: &str, start: usize, end: usize) ->
 /// Compute the cursor position after a deletion.
 ///
 /// - For linewise: first non-blank of the line that will be at the deletion start
-///   (or previous line if deleting at end of document)
+///   (or previous line if deleting at end of document). `ends` is what the
+///   deleted lines hold there.
 /// - For charwise: start of deleted range, clamped to line end
 #[inline]
 #[must_use]
@@ -433,7 +470,9 @@ pub fn cursor_after_delete(
     range: Range,
     motion_type: MotionType,
     cursor: Offset,
+    ends: LineEnds,
 ) -> Offset {
+    use crate::primitives::text_util::{prev_char_boundary, snap_to_char_boundary};
     let raw_start = range.start().get();
     let raw_end = range.clamp_end(Offset::new(text.len())).end().get();
 
@@ -454,14 +493,13 @@ pub fn cursor_after_delete(
             if new_doc_len == 0 {
                 return Offset::ZERO;
             }
-            let remaining = &text[..new_doc_len];
-            let last_line_start = if remaining.ends_with('\n') {
-                new_doc_len
-            } else if let Some(last_nl) = remaining.rfind('\n') {
-                last_nl + 1
-            } else {
-                0
-            };
+            // The line break left at the end ends the last line, unless the
+            // empty line after it was deleted or the operator given there.
+            let mut remaining = &text[..new_doc_len];
+            if !ends.leading_break && cursor.get() < text.len() {
+                remaining = remaining.strip_suffix('\n').unwrap_or(remaining);
+            }
+            let last_line_start = remaining.rfind('\n').map_or(0, |nl| nl + 1);
             // Preserve cursor column (matching Neovim's coladvance(old_col))
             let cursor_pos = cursor.get();
             let cursor_line_start = text[..cursor_pos.min(text.len())]
@@ -473,7 +511,8 @@ pub fn cursor_after_delete(
             if last_line_len == 0 {
                 Offset::new(last_line_start)
             } else {
-                let clamped_col = old_col.min(last_line_len.saturating_sub(1));
+                let last = prev_char_boundary(last_line_text, last_line_len);
+                let clamped_col = snap_to_char_boundary(last_line_text, old_col.min(last));
                 Offset::new(last_line_start + clamped_col)
             }
         } else {
@@ -508,7 +547,8 @@ pub fn cursor_after_delete(
                 let old_col = cursor_pos.saturating_sub(cursor_line_start);
 
                 // Clamp old column to surviving line length
-                let new_col = old_col.min(surviving_line_len.saturating_sub(1));
+                let last = prev_char_boundary(surviving_content, surviving_line_len);
+                let new_col = snap_to_char_boundary(surviving_content, old_col.min(last));
                 Offset::new(start + new_col)
             }
         }
@@ -570,6 +610,76 @@ pub fn extract_range_text(text: &str, range: Range) -> VimString {
     VimString::new(&text[start..end])
 }
 
+/// What a linewise range at the end of the text holds. The text cannot tell:
+/// in `"a\n\n"` the last two bytes are the empty line and its break, or the
+/// break before the last line and that line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineEnds {
+    /// The range starts with the break of the line before its lines.
+    pub leading_break: bool,
+    /// The last line of the text is in the range. After a final line break
+    /// that is an empty line.
+    pub last_line: bool,
+}
+
+impl LineEnds {
+    /// Lines that end with their own line break.
+    pub(crate) const WITHIN: Self = Self {
+        leading_break: false,
+        last_line: false,
+    };
+}
+
+/// Where the lines of an operator given at `caret` end, for a range that goes
+/// to `to`. The empty line after a final line break is the end of the file,
+/// not a line, unless the operator was given there.
+pub(crate) fn last_in_file(text: &str, caret: usize, to: usize) -> usize {
+    if caret < text.len() && to >= text.len() && text.ends_with('\n') {
+        text.len() - 1
+    } else {
+        to
+    }
+}
+
+/// The lines from that of `from` to that of `to`. A delete that leaves no
+/// line below them takes the break before them instead.
+pub(crate) fn whole_lines(
+    text: &str,
+    from: usize,
+    to: usize,
+    operator: crate::grammar::types::Operator,
+) -> (Range, LineEnds) {
+    use crate::commands::helpers::{line_end_for_offset, line_start_for_offset};
+    let (from, to) = (from.min(text.len()), to.min(text.len()));
+    let start = line_start_for_offset(text, from);
+    let end = line_end_for_offset(text, to);
+    let last_line = end == text.len();
+    let leading_break =
+        last_line && start > 0 && operator == crate::grammar::types::Operator::Delete;
+    (
+        Range::from_raw(
+            start - usize::from(leading_break),
+            end + usize::from(!last_line),
+        ),
+        LineEnds {
+            leading_break,
+            last_line,
+        },
+    )
+}
+
+/// Whether a linewise `range` starts with the line break that ends the line
+/// before it, taken in to delete the last line, rather than with an empty
+/// line.
+pub(crate) fn has_leading_separator(text: &str, range: Range) -> bool {
+    let (start, end) = (range.start().get(), range.end().get());
+    let bytes = text.as_bytes();
+    start > 0
+        && start < end
+        && bytes.get(start) == Some(&b'\n')
+        && (bytes.get(start - 1) != Some(&b'\n') || (end >= text.len() && !text.ends_with('\n')))
+}
+
 /// Normalize extracted text for linewise register storage.
 ///
 /// Handles the EOF edge case: when an operator range extends backward
@@ -593,31 +703,25 @@ pub fn normalize_linewise_register<'a>(
     full_text: &str,
     range: Range,
 ) -> std::borrow::Cow<'a, str> {
+    let ends = LineEnds {
+        leading_break: has_leading_separator(full_text, range),
+        last_line: false,
+    };
+    linewise_register(extracted, ends)
+}
+
+/// The lines of `extracted`, each with its line break.
+pub(crate) fn linewise_register(extracted: &str, ends: LineEnds) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
-
-    let is_leading_separator = extracted.starts_with('\n')
-        && range.start().get() > 0
-        && (full_text.as_bytes().get(range.start().prev().get()) != Some(&b'\n')
-            // Also treat as separator at EOF-extended ranges: when the range
-            // reaches EOF and text doesn't end with '\n', the leading '\n'
-            // was added by range extension (e.g., dip on last paragraph).
-            || (range.end().get() >= full_text.len() && !full_text.ends_with('\n')));
-
-    // SAFETY: '\n' is always 1 byte in UTF-8, so &text[1..] is valid.
-    let content = if is_leading_separator {
-        &extracted[1..]
+    let lines = if ends.leading_break {
+        extracted.strip_prefix('\n').unwrap_or(extracted)
     } else {
         extracted
     };
-
-    if content.ends_with('\n') {
-        if is_leading_separator {
-            Cow::Owned(content.to_owned())
-        } else {
-            Cow::Borrowed(extracted)
-        }
+    if ends.last_line || !lines.ends_with('\n') {
+        Cow::Owned(format!("{lines}\n"))
     } else {
-        Cow::Owned(format!("{content}\n"))
+        Cow::Borrowed(lines)
     }
 }
 
@@ -720,7 +824,13 @@ mod tests {
     fn test_cursor_after_delete_charwise() {
         let text = "hello world";
         let range = Range::from_raw(0, 5);
-        let cursor = cursor_after_delete(text, range, MotionType::CharWise, Offset::new(0));
+        let cursor = cursor_after_delete(
+            text,
+            range,
+            MotionType::CharWise,
+            Offset::new(0),
+            LineEnds::WITHIN,
+        );
         assert_eq!(cursor.get(), 0);
     }
 
@@ -805,6 +915,8 @@ pub struct SelectionOperatorContext<'text> {
     pub options: &'text crate::primitives::VimOptions,
     /// Sticky column (curswant) for nosol cursor placement after linewise delete.
     pub sticky_column: Option<crate::primitives::VirtualColumn>,
+    /// What a linewise range holds. `None` when only the text can tell.
+    pub line_ends: Option<LineEnds>,
 }
 
 /// Input context for operator+motion dispatch.

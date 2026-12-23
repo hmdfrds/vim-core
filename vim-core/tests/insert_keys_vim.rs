@@ -240,3 +240,24 @@ fn a_cancelled_ctrl_o_command_line_returns_to_insert() {
         assert_eq!(session.text(), "abfoox\n", "{keys}");
     }
 }
+
+/// `CTRL-T`, `CTRL-D` and `0 CTRL-D` move the insert start with the text
+/// (indent.c `change_indent()`), so `CTRL-U` and `CTRL-W` after them stop
+/// where the Insert began.
+#[test]
+fn indent_keys_move_the_insert_start() {
+    for (text, keys, want) in [
+        ("foo", ":set sw=4 et<CR>A bar<C-t><C-u>", "    foo"),
+        ("foo", ":set sw=8 ts=8 noet<CR>A bar<C-t><C-u>", "\tfoo"),
+        ("    foo", ":set sw=4 et<CR>A bar<C-d><C-u>", "foo"),
+        ("\t\tfoo", ":set sw=8 ts=8 noet<CR>A bar<C-d><C-u>", "\tfoo"),
+        ("foo", ":set sw=4 et<CR>Abar<C-t><C-w>", "    foo"),
+        ("    foo", ":set sw=4 et<CR>Abar<C-d><C-w>", "foo"),
+        // Text the Insert did not type stays when the cursor is before it.
+        ("foo", ":set sw=4 et<CR>Ibar<C-t><C-u>", "    foo"),
+    ] {
+        let mut s = HostSession::new(text);
+        feed(&mut s, keys);
+        assert_eq!(s.text(), want, "{text:?} {keys}");
+    }
+}

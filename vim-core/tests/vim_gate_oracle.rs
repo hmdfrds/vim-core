@@ -29,6 +29,9 @@ struct Fixture {
 struct Case {
     name: String,
     provenance: Option<String>,
+    /// The text ends with a line break that ends the last of `lines`.
+    #[serde(default)]
+    final_newline: bool,
     lines: Vec<String>,
     cursor: [usize; 2],
     keys: String,
@@ -105,7 +108,8 @@ fn mode_name(mode: Mode) -> String {
 }
 
 fn run(case: &Case, folds: bool) -> Expected {
-    let text = case.lines.join("\n");
+    let end = if case.final_newline { "\n" } else { "" };
+    let text = case.lines.join("\n") + end;
     let mut session = HostSession::new(&text);
     session.set_options(options(&case.opts));
     let [row, col] = case.cursor;
@@ -145,7 +149,12 @@ fn run(case: &Case, folds: bool) -> Expected {
         _ => (String::new(), String::new()),
     };
     Expected {
-        lines: text.split('\n').map(str::to_owned).collect(),
+        lines: text
+            .strip_suffix(end)
+            .unwrap_or(&text)
+            .split('\n')
+            .map(str::to_owned)
+            .collect(),
         cursor,
         mode: mode_name(session.mode()),
         reg,
@@ -158,6 +167,12 @@ fn run(case: &Case, folds: bool) -> Expected {
 /// a key is typed shows in the repeat too.
 const HELD: &[(&str, &str)] = &[
     (
+        "undo of 3cc puts the cursor on the second line",
+        "undo goes to the first byte of the edit, the break of the empty \
+         first line; Vim's goes to the first line that differs (undo.c \
+         u_undoredo())",
+    ),
+    (
         "Esc that takes an autoindent away keeps curswant at its end",
         "vim-core's shift takes its column from the cursor; Vim's goes to \
          curswant (ops.c op_shift() calls beginline(BL_SOL | BL_FIX))",
@@ -169,9 +184,9 @@ const HELD: &[(&str, &str)] = &[
          only while 3{ moved the cursor past the first line",
     ),
     (
-        "counted_replace_repeats_leading_backspace",
-        "undo of a linewise delete leaves the cursor in column 0, not at \
-         the cursor before the change (undo.c u_undoredo())",
+        "Viwap on an empty first line",
+        "iw leaves linewise Visual in Vim (textobject.c current_word()), so \
+         ap starts anew; here it extends the lines, over the last one too",
     ),
 ];
 

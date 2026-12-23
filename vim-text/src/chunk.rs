@@ -135,7 +135,10 @@ pub fn chunk_text(text: &str) -> Vec<TextChunk> {
         }
 
         // Prefer splitting at a newline in the last 25% of the chunk.
-        let search_start = split * 3 / 4;
+        let mut search_start = split * 3 / 4;
+        while !remaining.is_char_boundary(search_start) {
+            search_start -= 1;
+        }
         if let Some(nl_pos) = remaining[search_start..split].rfind('\n') {
             split = search_start + nl_pos + 1; // split AFTER the newline
         }
@@ -328,5 +331,17 @@ mod tests {
         assert_eq!(chunks.len(), 2);
         let reconstructed: String = chunks.iter().map(|c| c.as_str()).collect();
         assert_eq!(reconstructed, text);
+    }
+
+    #[test]
+    fn multibyte_text_splits_on_characters() {
+        for unit in ["字", "字\t"] {
+            for lead in 0..8 {
+                let text = format!("{}{}", "a".repeat(lead), unit.repeat(CHUNK_MAX_BYTES));
+                let chunks = chunk_text(&text);
+                let joined: String = chunks.iter().map(TextChunk::as_str).collect();
+                assert_eq!(joined, text);
+            }
+        }
     }
 }

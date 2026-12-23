@@ -28,6 +28,10 @@ pub struct Mark {
     ///
     /// `Some(offset)` for user-set marks; `None` for auto-marks.
     topline_offset: Option<i32>,
+    /// Bytes of the mark's column past `offset`, where its line is shorter
+    /// than the column or has a character across it.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    past_end: usize,
 }
 
 impl Mark {
@@ -38,6 +42,7 @@ impl Mark {
         Self {
             offset,
             topline_offset: None,
+            past_end: 0,
         }
     }
 
@@ -50,7 +55,27 @@ impl Mark {
         Self {
             offset,
             topline_offset,
+            past_end: 0,
         }
+    }
+
+    /// The same mark with a column that reaches `past_end` bytes past its
+    /// offset.
+    #[inline]
+    #[must_use]
+    pub const fn with_past_end(mut self, past_end: usize) -> Self {
+        self.past_end = past_end;
+        self
+    }
+
+    /// How far the mark's column reaches past its offset, in bytes. The
+    /// offset is always on a character of the mark's line; Vim keeps the
+    /// column of a line that got shorter, and `]` is the last byte of a
+    /// change (`:help getpos()` gives such columns too).
+    #[inline]
+    #[must_use]
+    pub const fn past_end(self) -> usize {
+        self.past_end
     }
 
     /// Get the byte offset.
@@ -77,6 +102,7 @@ impl Mark {
         Self {
             offset: Offset::new(offset),
             topline_offset: None,
+            past_end: 0,
         }
     }
 }

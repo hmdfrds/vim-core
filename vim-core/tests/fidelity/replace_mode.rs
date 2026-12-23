@@ -118,3 +118,4 @@ neovim_test!(replace_mode, r_dot_repeat, "hello world", "rXw.");
 neovim_test!(replace_mode, r_undo, "hello", "rXu");
 neovim_test!(replace_mode, r_visual, "hello", "vlrX");
 neovim_test!(replace_mode, r_visual_line, "hello\nworld", "VjrX");
+neovim_test!(replace_mode, r_visual_line_goes_to_line_start, "abc\nx", cursor(0, 2), "Vr€");

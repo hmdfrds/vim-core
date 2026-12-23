@@ -208,4 +208,5 @@ neovim_test!(undo, undo_edit_motion_edit, "aaa bbb\nccc ddd", "ciwXXX<Esc>jciwYY
 neovim_test!(undo, undo_ciw_then_append, "aaa bbb\nccc ddd", "ciwXXX<Esc>eaYYY<Esc>uu");
 // Three edits, three undos
 neovim_test!(undo, undo_three_edits_consecutive, "aaa bbb ccc", "ciwXXX<Esc>wciwYYY<Esc>wciwZZZ<Esc>uuu");
-
+neovim_test!(undo, undo_dd_restores_the_column, "aa\nbb\ncc\n", cursor(2, 1), "ddu");
+neovim_test!(undo, undo_line_visual_delete_goes_to_column_0, "aa\nbb\ncc\n", cursor(2, 1), "Vdu");

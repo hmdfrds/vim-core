@@ -16,12 +16,13 @@ pub(crate) fn extend_to_full_lines(text: &str, start: usize, end: usize) -> (usi
     let line_start = line_start_for_offset(text, start);
 
     // Find end of last line (including newline if present)
-    let line_end = text[end..].find('\n').map_or(text.len(), |i| end + i + 1); // To end of buffer if no newline
+    let line_break = text[end..].find('\n');
+    let line_end = line_break.map_or(text.len(), |i| end + i + 1); // To end of buffer if no newline
 
-    // EOF case: when deleting the last line(s) of the file (line_end == text.len())
+    // EOF case: when deleting the last line(s) of the file (no line break after `end`)
     // and the range doesn't start at the beginning of the file (line_start > 0),
     // include the preceding newline so the remaining text doesn't have a trailing \n.
-    if line_end == text.len() && line_start > 0 {
+    if line_break.is_none() && line_start > 0 {
         (line_start - 1, line_end)
     } else {
         (line_start, line_end)
@@ -206,6 +207,53 @@ pub fn adjust_eof_range(
     } else {
         text_obj_range.range
     }
+}
+
+/// Whether a linewise text object that ends with the text holds its last line,
+/// also when that is the empty line after a final line break.
+pub(crate) fn holds_last_line(
+    text: &str,
+    object: crate::grammar::types::TextObject,
+    range: Range,
+) -> bool {
+    use crate::grammar::types::TextObjectKind;
+    if range.end().get() < text.len() {
+        return false;
+    }
+    let Some(above) = text.strip_suffix('\n') else {
+        return true;
+    };
+    let blank = above[line_start_for_offset(above, above.len())..]
+        .trim()
+        .is_empty();
+    match object.kind {
+        TextObjectKind::Entire => blank || !object.scope.is_inner(),
+        TextObjectKind::Paragraph => blank,
+        _ => false,
+    }
+}
+
+/// The range of a linewise text object for `operator`, and what it holds.
+#[must_use]
+pub(crate) fn textobject_lines(
+    text: &str,
+    operator: crate::grammar::types::Operator,
+    object: crate::grammar::types::TextObject,
+    range: Range,
+    cursor: usize,
+) -> (Range, Option<super::types::LineEnds>) {
+    let (start, end) = (range.start().get(), range.end().get());
+    if end < text.len() {
+        return (range, Some(super::types::LineEnds::WITHIN));
+    }
+    if start != line_start_for_offset(text, start) {
+        return (range, None);
+    }
+    let last_line = holds_last_line(text, object, range);
+    let to = if last_line { text.len() } else { end - 1 };
+    let to = super::types::last_in_file(text, cursor, to);
+    let (range, ends) = super::types::whole_lines(text, start, to, operator);
+    (range, Some(ends))
 }
 
 /// Handle empty text object range (e.g., `di(` on `()`).

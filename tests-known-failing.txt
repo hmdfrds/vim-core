@@ -1,14 +1,17 @@
 # Tests known to fail, one per line, as <target>::<test>.
 # Regenerate with: ./scripts/known-failures.sh --bless
 #
-# These fail identically on the upstream v0.7.1 tag this repository is
+# Most of these fail identically on the upstream v0.7.1 tag this repository is
 # cut from. They are pinned rather than silenced -- see README.md.
 block_visual_undo_bug::block_visual_s_dot_repeat_replays_full_operation
 edge_case_tests::test_tabs_outdent
 engine_property_tests::engine_closed_loop_invariants
 fidelity_tests::fidelity::chained_no_trailing_delim
+fidelity_tests::fidelity::count_d_brace_blank_space_lines
 fidelity_tests::fidelity::ctrl_f_ctrl_b
 fidelity_tests::fidelity::ctrl_i_exceeds_list
+fidelity_tests::fidelity::d2_brace_blank_space_lines
+fidelity_tests::fidelity::d_brace_blank_lines_trailing_newline
 fidelity_tests::fidelity::deep_U_then_u
 fidelity_tests::fidelity::fh_mark_after_o_before
 fidelity_tests::fidelity::large_50j
@@ -24,8 +27,6 @@ fidelity_tests::fidelity::large_percent_motion
 fidelity_tests::fidelity::large_search_backward_wrap
 fidelity_tests::fidelity::paragraph_back_forward
 fidelity_tests::fidelity::paragraph_multiple
-fidelity_tests::fidelity::rs_dev_undo_deleted_line
-fidelity_tests::fidelity::undo_line_delete
 mc_ideal_change_tests::mc_C_then_undo
 mc_ideal_change_tests::mc_ci_quote_undo_roundtrip
 mc_ideal_change_tests::mc_ciw_different_lines

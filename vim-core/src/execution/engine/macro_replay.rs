@@ -11,6 +11,8 @@
 
 use std::num::NonZeroU32;
 
+use super::insert_redo::ReplayStroke;
+use super::text_move::TextMove;
 use super::Response;
 use crate::commands::ex::effects as ex_effects;
 use crate::errors::VimError;
@@ -53,27 +55,35 @@ pub(in crate::execution::engine) enum MacroEntry {
     },
     /// An edit the host made, relative to where the replay's cursor is.
     Edit(MacroEdit),
-    /// A key the host typed over a selection: the cursor moves `jump`
-    /// characters, then `key` is typed over the selection from there to
-    /// `other_end`, the live edit reaching `beyond` it when set.
-    Selected {
-        jump: i64,
-        other_end: crate::state::SelectionEnd,
-        key: KeyEvent,
-        beyond: bool,
-    },
+    /// A key the host typed over a selection.
+    Selected(MacroSelected),
 }
 
-/// An edit a macro makes again: the cursor moves `jump` characters, then
-/// `back` characters before it and `forward` after it are replaced by
-/// `text`, with the cursor left `cursor` characters into `text`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// An edit a macro makes again: the cursor moves by `jump`, then `back`
+/// characters before it and `forward` after it are replaced by `text`, with
+/// the cursor left `cursor` characters into `text`. `back_lines` and
+/// `forward_lines` are as for
+/// [`InsertStroke::Edit`](crate::state::InsertStroke::Edit).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(in crate::execution::engine) struct MacroEdit {
-    pub jump: i64,
+    pub jump: TextMove,
     pub back: u32,
+    pub back_lines: u32,
     pub forward: u32,
+    pub forward_lines: u32,
     pub text: crate::VimString,
     pub cursor: u32,
+}
+
+/// A key a macro types over a selection: from the cursor to where `to`
+/// takes it, with the caret there when it `caret_moves`, else at the
+/// cursor. The live edit reached `beyond` the selection when set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::execution::engine) struct MacroSelected {
+    pub to: TextMove,
+    pub caret_moves: bool,
+    pub key: KeyEvent,
+    pub beyond: bool,
 }
 
 impl MacroEdit {
@@ -85,11 +95,9 @@ impl MacroEdit {
             at -= 1;
         }
         Self {
-            jump: 0,
-            back: 0,
-            forward: 0,
             text: text.into(),
             cursor: u32::try_from(text[..at].chars().count()).unwrap_or(u32::MAX),
+            ..Self::default()
         }
     }
 }
@@ -304,14 +312,12 @@ pub(in crate::execution::engine) fn notation_len(text: &str) -> Option<usize> {
 /// The text block that starts at `pos`, and where it ends.
 ///
 /// Two Ctrl-V bytes start one: `<len>:<offset>:<text>` inserts `text` and
-/// moves the cursor `offset` bytes into it; `e<jump>:<back>:<forward>:<cursor>:<len>:<text>`
-/// moves the cursor `jump` characters, deletes `back` characters before
-/// it and `forward` after it, inserts `text` and leaves the cursor
-/// `cursor` characters into it; `s<jump>:<b|a><n>:<len>:<key>` moves the
-/// cursor `jump` characters and types `key`, in key notation, over the
-/// `n` characters before (`b`) or after (`a`) it, `B` or `A` when the live
-/// edit reached beyond the selection. `len` counts the bytes
-/// of `text` or `key`. A third Ctrl-V byte makes the first one a key.
+/// moves the cursor `offset` bytes into it. The entries
+/// [`append_edit`](super::recording::append_edit) and
+/// [`append_selected`](super::recording::append_selected) write are the
+/// others; `s<jump>:<b|a><n>:<len>:<key>`, which selected `n` characters
+/// before or after the cursor, is read too. A third Ctrl-V byte makes the
+/// first one a key.
 pub(in crate::execution::engine) fn parse_text_block(
     bytes: &[u8],
     pos: usize,
@@ -331,51 +337,75 @@ pub(in crate::execution::engine) fn parse_text_block(
         let text = String::from_utf8_lossy(bytes.get(at..end)?).into_owned();
         Some((text, end))
     };
+    let take_move = |at: &mut usize| -> Option<TextMove> {
+        let len = bytes.get(*at..)?.iter().position(|&b| b == b':')?;
+        let name = std::str::from_utf8(bytes.get(*at..*at + len)?).ok()?;
+        *at += len + 1;
+        TextMove::parse(name)
+    };
     if bytes.get(at) == Some(&b's') {
         at += 1;
-        let negative = bytes.get(at) == Some(&b'-');
-        if negative {
-            at += 1;
-        }
-        let jump = i64::try_from(field(&mut at)?).ok()?;
+        let mut to = take_move(&mut at)?;
         let side = *bytes.get(at)?;
         at += 1;
-        let n = u32::try_from(field(&mut at)?).ok()?;
-        let other_end = match side.to_ascii_lowercase() {
-            b'b' => crate::state::SelectionEnd::Before(n),
-            b'a' => crate::state::SelectionEnd::After(n),
+        let mut caret_moves = side.eq_ignore_ascii_case(&b't');
+        match side.to_ascii_lowercase() {
+            b't' | b'o' => {
+                (bytes.get(at) == Some(&b':')).then_some(())?;
+                at += 1;
+            }
+            // The jump before the selection was made by its keys.
+            b'b' | b'a' => {
+                let n = i64::try_from(field(&mut at)?).ok()?;
+                let end = TextMove::chars(if side.eq_ignore_ascii_case(&b'b') {
+                    -n
+                } else {
+                    n
+                });
+                caret_moves = !to.is_none();
+                if to.is_none() {
+                    to = end;
+                }
+            }
             _ => return None,
-        };
+        }
         let len = field(&mut at)?;
         let (name, end) = take_text(at, len)?;
         let key = match name.chars().count() {
             1 => KeyEvent::char(name.chars().next()?),
             _ => KeyEvent::from_vim_notation(&name)?,
         };
-        let entry = MacroEntry::Selected {
-            jump: if negative { -jump } else { jump },
-            other_end,
+        let entry = MacroEntry::Selected(MacroSelected {
+            to,
+            caret_moves,
             key,
             beyond: side.is_ascii_uppercase(),
-        };
+        });
         return Some((entry, end));
     }
-    if bytes.get(at) == Some(&b'e') {
+    if let Some(b'e' | b'E') = bytes.get(at) {
+        let joins = bytes.get(at) == Some(&b'E');
         at += 1;
-        let negative = bytes.get(at) == Some(&b'-');
-        if negative {
-            at += 1;
-        }
-        let jump = i64::try_from(field(&mut at)?).ok()?;
+        let mut lines = || -> Option<u32> {
+            if joins {
+                u32::try_from(field(&mut at)?).ok()
+            } else {
+                Some(0)
+            }
+        };
+        let (back_lines, forward_lines) = (lines()?, lines()?);
+        let jump = take_move(&mut at)?;
         let back = u32::try_from(field(&mut at)?).ok()?;
         let forward = u32::try_from(field(&mut at)?).ok()?;
         let cursor = u32::try_from(field(&mut at)?).ok()?;
         let len = field(&mut at)?;
         let (text, end) = take_text(at, len)?;
         let edit = MacroEdit {
-            jump: if negative { -jump } else { jump },
+            jump,
             back,
+            back_lines,
             forward,
+            forward_lines,
             text: text.as_str().into(),
             cursor,
         };
@@ -425,9 +455,7 @@ pub fn parse_keys_from_string(text: &str) -> Vec<KeyEvent> {
         .into_iter()
         .filter_map(|entry| match entry {
             MacroEntry::Key(key) => Some(key),
-            MacroEntry::TextBlock { .. } | MacroEntry::Edit(_) | MacroEntry::Selected { .. } => {
-                None
-            }
+            MacroEntry::TextBlock { .. } | MacroEntry::Edit(_) | MacroEntry::Selected(_) => None,
         })
         .collect()
 }
@@ -465,30 +493,14 @@ impl super::VimEngine {
                         cursor_offset,
                     } => MacroEdit::from_text_block(text, *cursor_offset),
                     MacroEntry::Edit(edit) => edit.clone(),
-                    MacroEntry::Selected {
-                        jump,
-                        other_end,
-                        key,
-                        beyond,
-                    } => {
-                        self.typeahead.last_drained_jump = *jump;
+                    MacroEntry::Selected(selected) => {
+                        let key = selected.key;
                         self.typeahead.last_drained_stroke =
-                            Some(Box::new(crate::state::InsertStroke::Selected {
-                                other_end: *other_end,
-                                key: *key,
-                                beyond: *beyond,
-                            }));
-                        return Some(MacroOutput::Key(*key));
+                            Some(Box::new(ReplayStroke::MacroSelected(*selected)));
+                        return Some(MacroOutput::Key(key));
                     }
                 };
-                self.typeahead.last_drained_jump = edit.jump;
-                self.typeahead.last_drained_stroke =
-                    Some(Box::new(crate::state::InsertStroke::Edit {
-                        back: edit.back,
-                        forward: edit.forward,
-                        text: edit.text,
-                        cursor: edit.cursor,
-                    }));
+                self.typeahead.last_drained_stroke = Some(Box::new(ReplayStroke::MacroEdit(edit)));
                 return Some(MacroOutput::Key(KeyEvent::new(
                     crate::keymap::Key::Insert,
                     crate::keymap::Modifiers::NONE,
@@ -909,13 +921,12 @@ mod tests {
         ))
     }
 
-    fn edit_stroke(text: &str, cursor: u32) -> crate::state::InsertStroke {
-        crate::state::InsertStroke::Edit {
-            back: 0,
-            forward: 0,
+    fn edit_stroke(text: &str, cursor: u32) -> ReplayStroke {
+        ReplayStroke::MacroEdit(MacroEdit {
             text: text.into(),
             cursor,
-        }
+            ..MacroEdit::default()
+        })
     }
 
     fn engine_with_frame(
@@ -1012,15 +1023,17 @@ mod tests {
         let mut engine =
             engine_with_frame('d', parse_macro_entries("\x16\x16e-2:3:1:1:2:\u{e9}b"), 1);
         assert_eq!(engine.pump_macro_key(), Some(insert_key()));
-        assert_eq!(engine.typeahead.last_drained_jump, -2);
         assert_eq!(
             engine.typeahead.last_drained_stroke,
-            Some(Box::new(crate::state::InsertStroke::Edit {
+            Some(Box::new(ReplayStroke::MacroEdit(MacroEdit {
+                jump: TextMove::chars(-2),
                 back: 3,
+                back_lines: 0,
                 forward: 1,
+                forward_lines: 0,
                 text: "\u{e9}".into(),
                 cursor: 1,
-            }))
+            })))
         );
         assert_eq!(
             engine.pump_macro_key(),
@@ -1033,24 +1046,49 @@ mod tests {
     #[test]
     fn edit_entries_round_trip() {
         use super::super::recording::append_edit;
-        let edit = MacroEdit {
-            jump: -4,
-            back: 3,
-            forward: 0,
-            text: "a:b\u{16}\u{16}".into(),
-            cursor: 2,
-        };
-        let mut buf = String::from("x");
-        append_edit(&mut buf, &edit);
-        buf.push('y');
-        assert_eq!(
-            parse_macro_entries(&buf),
-            [
-                MacroEntry::Key(KeyEvent::char('x')),
-                MacroEntry::Edit(edit),
-                MacroEntry::Key(KeyEvent::char('y')),
-            ]
-        );
+        for (back_lines, forward_lines) in [(0, 0), (2, 0), (0, 1), (12, 3)] {
+            let edit = MacroEdit {
+                jump: TextMove::chars(-4),
+                back: 3,
+                back_lines,
+                forward: 0,
+                forward_lines,
+                text: "a:b\u{16}\u{16}".into(),
+                cursor: 2,
+            };
+            let mut buf = String::from("x");
+            append_edit(&mut buf, &edit);
+            buf.push('y');
+            assert_eq!(
+                parse_macro_entries(&buf),
+                [
+                    MacroEntry::Key(KeyEvent::char('x')),
+                    MacroEntry::Edit(edit),
+                    MacroEntry::Key(KeyEvent::char('y')),
+                ]
+            );
+        }
+    }
+
+    /// The entries v0.11.0-rc.5 wrote, where a jump took the cursor to the
+    /// caret and the selection was counted from there.
+    #[test]
+    fn older_selected_entries_are_read() {
+        for (old, to, caret_moves, key, beyond) in [
+            ("s-3:a3:1:Z", "-3", true, KeyEvent::char('Z'), false),
+            ("s2:B2:5:<Tab>", "2", true, KeyEvent::tab(), true),
+            ("s0:b4:1:Z", "-4", false, KeyEvent::char('Z'), false),
+        ] {
+            assert_eq!(
+                parse_macro_entries(&format!("\x16\x16{old}")),
+                [MacroEntry::Selected(MacroSelected {
+                    to: TextMove::parse(to).unwrap(),
+                    caret_moves,
+                    key,
+                    beyond,
+                })]
+            );
+        }
     }
 
     /// Typed U+0016 characters with no modifier are recorded as keys too:
@@ -1058,7 +1096,7 @@ mod tests {
     #[test]
     fn typed_ctrl_v_characters_make_no_entry() {
         use super::super::recording::record_key;
-        for tail in ["s0:b1:1:x", "e0:1:0:0:1:Z", "2:1:()"] {
+        for tail in ["s0:b1:1:x", "s$:t:1:x", "e0:1:0:0:1:Z", "2:1:()"] {
             let typed: Vec<KeyEvent> = ['\u{16}', '\u{16}']
                 .into_iter()
                 .chain(tail.chars())
@@ -1082,7 +1120,6 @@ mod tests {
     #[test]
     fn selected_entries_round_trip() {
         use super::super::recording::append_selected;
-        use crate::state::SelectionEnd;
         let keys = [
             KeyEvent::char('('),
             KeyEvent::char('<'),
@@ -1093,27 +1130,27 @@ mod tests {
             KeyEvent::enter(),
             KeyEvent::backspace(),
         ];
-        for (i, key) in keys.into_iter().enumerate() {
-            let n = u32::try_from(i).unwrap_or(0);
-            for (jump, other_end, beyond) in [
-                (-3, SelectionEnd::Before(n), false),
-                (12, SelectionEnd::After(n), false),
-                (0, SelectionEnd::Before(n), true),
-                (-7, SelectionEnd::After(n), true),
+        for key in keys {
+            for (to, caret_moves, beyond) in [
+                ("-3", true, false),
+                ("12", false, false),
+                ("$", true, true),
+                ("-1j^", false, true),
             ] {
+                let entry = MacroSelected {
+                    to: TextMove::parse(to).unwrap(),
+                    caret_moves,
+                    key,
+                    beyond,
+                };
                 let mut buf = String::from("x");
-                append_selected(&mut buf, jump, other_end, beyond, key);
+                append_selected(&mut buf, &entry);
                 buf.push('y');
                 assert_eq!(
                     parse_macro_entries(&buf),
                     [
                         MacroEntry::Key(KeyEvent::char('x')),
-                        MacroEntry::Selected {
-                            jump,
-                            other_end,
-                            key,
-                            beyond
-                        },
+                        MacroEntry::Selected(entry),
                         MacroEntry::Key(KeyEvent::char('y')),
                     ],
                     "{buf:?}"

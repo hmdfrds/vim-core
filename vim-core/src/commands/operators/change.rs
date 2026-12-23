@@ -10,7 +10,7 @@
 //!
 //! This is essentially delete + enter insert mode.
 
-use super::types::{extract_range_text, normalize_linewise_register, OperatorContext};
+use super::types::{extract_range_text, linewise_register, OperatorContext};
 use crate::commands::CommandResult;
 use crate::effects::Effects;
 use crate::primitives::InsertEntryType;
@@ -51,6 +51,13 @@ fn begin_change_undo(
                 .set_cursor(Offset::new(saved))
                 .begin_undo_force_entry();
         }
+    }
+    // `cV` leaves the cursor at the start of its motion.
+    if ctx.is_linewise() && ctx.origin == super::types::OperatorOrigin::Motion && ctx.force_applied
+    {
+        return Effects::new()
+            .set_cursor(ctx.cursor.min(ctx.motion_target))
+            .begin_undo_force_entry();
     }
     Effects::new().begin_undo()
 }
@@ -99,8 +106,9 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
         let mut start_offset = ctx.range.start().get();
         let mut end_offset = ctx.range.end().get();
 
-        // Strip trailing newline from deletion
-        if range_text.ends_with('\n') {
+        // Strip trailing newline from deletion. Before an empty last line it
+        // is not the last line's.
+        if range_text.ends_with('\n') && !ctx.line_ends().last_line {
             end_offset = end_offset.saturating_sub(1);
         }
 
@@ -109,7 +117,7 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
         // (so that a linewise delete doesn't leave a trailing \n).
         // For *change* this is wrong: we want to keep the preceding newline
         // and just replace the line content.  Detect and skip it.
-        if start_offset < end_offset && ctx.text.as_bytes().get(start_offset) == Some(&b'\n') {
+        if start_offset < end_offset && ctx.line_ends().leading_break {
             start_offset += 1;
         }
 
@@ -137,7 +145,7 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
     // Uses shared linewise normalization (handles EOF separator vs blank line content).
     let raw_text = extract_range_text(ctx.text, ctx.range);
     let register_text = if ctx.is_linewise() {
-        normalize_linewise_register(raw_text.as_str(), ctx.text, ctx.range)
+        linewise_register(raw_text.as_str(), ctx.line_ends())
     } else {
         std::borrow::Cow::Owned(raw_text.to_string())
     };

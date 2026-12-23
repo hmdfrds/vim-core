@@ -302,7 +302,8 @@ pub fn resolve_live_selection(
     crate::primitives::MotionType,
     Offset,
 ) {
-    use crate::primitives::{MotionType, Range};
+    use crate::commands::operators::types::{last_in_file, whole_lines};
+    use crate::primitives::MotionType;
 
     // Linewise selections always use inclusive range — the exclusive flag only
     // affects charwise selections. This prevents the exclusive adjustment from
@@ -324,30 +325,9 @@ pub fn resolve_live_selection(
             let line_start =
                 crate::commands::helpers::line_start_for_offset(text, range.start().get());
             linewise_first_line_start = line_start;
-            let last_selected = if range.end().get() > 0 {
-                crate::primitives::text_util::prev_char_boundary(text, range.end().get())
-            } else {
-                0
-            };
-            let ls_line = crate::commands::helpers::line_of(text, last_selected);
-            let ls_eol = crate::commands::helpers::line_end(text, ls_line).unwrap_or(text.len());
-            let line_end = if ls_eol < text.len() {
-                ls_eol + 1
-            } else {
-                ls_eol
-            };
-
-            // When the selection covers the last line (no trailing newline),
-            // extend backward to include the preceding \n — same as
-            // compute_linewise_range's at_eof logic. Without this, deleting
-            // the last line would leave a trailing newline in the text.
-            let final_start = if line_end >= text.len() && line_start > 0 {
-                line_start - 1
-            } else {
-                line_start
-            };
-
-            range = Range::from_raw(final_start, line_end);
+            let to = last_in_file(text, selection.anchor().get(), selection.end().get());
+            let delete = crate::grammar::types::Operator::Delete;
+            range = whole_lines(text, line_start, to, delete).0;
             MotionType::LineWise
         }
         _ => MotionType::CharWise,

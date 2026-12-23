@@ -71,15 +71,20 @@ fn line_range_of(text: &str, line: usize) -> (usize, usize) {
 /// When the undo cursor lands on a newline at end of a non-empty line,
 /// backs up to the last character before the newline.
 fn clamp_undo_cursor(text: &str, raw: usize) -> usize {
+    use crate::primitives::text_util::{prev_char_boundary, snap_to_char_boundary};
     if text.is_empty() {
         return 0;
     }
-    let max = crate::primitives::text_util::prev_char_boundary(text, text.len());
-    let clamped = raw.min(max);
+    // The empty line after a final line break is one to be on.
+    if raw >= text.len() && text.ends_with('\n') {
+        return text.len();
+    }
+    let max = prev_char_boundary(text, text.len());
+    let clamped = snap_to_char_boundary(text, raw.min(max));
     if clamped < text.len() && text.as_bytes()[clamped] == b'\n' && clamped > 0 {
         let before = clamped - 1;
         if text.as_bytes()[before] != b'\n' {
-            return before;
+            return prev_char_boundary(text, clamped);
         }
     }
     clamped
@@ -178,6 +183,20 @@ impl SessionHost {
             #[cfg(feature = "testing")]
             captured_effects: Vec::new(),
         }
+    }
+
+    /// Undo in Visual mode can leave the selection past the text.
+    fn keep_selection_on_characters(&mut self) {
+        let text = self.document.text();
+        let keep = |at: Offset| {
+            Offset::new(crate::primitives::text_util::snap_to_char_boundary(
+                text,
+                at.get(),
+            ))
+        };
+        self.selection = self
+            .selection
+            .map(|sel| SelectionRange::new(keep(sel.anchor()), keep(sel.head())));
     }
 }
 
@@ -364,6 +383,7 @@ impl VimHost for SessionHost {
                             self.document.text(),
                             last.cursor().get(),
                         );
+                        self.keep_selection_on_characters();
                         self.dirty_tracker.record_full_redraw();
                     }
                 }
@@ -384,6 +404,7 @@ impl VimHost for SessionHost {
                             self.document.text(),
                             last.cursor().get(),
                         );
+                        self.keep_selection_on_characters();
                         self.dirty_tracker.record_full_redraw();
                     }
                 }
@@ -420,7 +441,10 @@ impl VimHost for SessionHost {
                         );
 
                         self.cursor_offset =
-                            line_start.min(new_text.len().saturating_sub(1));
+                            line_start.min(crate::primitives::prev_char_boundary(
+                                &new_text,
+                                new_text.len(),
+                            ));
                         self.u_line_content = Some(current_content);
                         self.dirty_tracker.record_full_redraw();
                     }

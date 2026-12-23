@@ -15,9 +15,7 @@
 //! - If <1 line deleted: updates `"` and `-`
 //! - If register specified: only updates that register
 
-use super::types::{
-    cursor_after_delete, extract_range_text, normalize_linewise_register, OperatorContext,
-};
+use super::types::{cursor_after_delete, extract_range_text, linewise_register, OperatorContext};
 use crate::commands::CommandResult;
 use crate::effects::Effects;
 use crate::primitives::MarkName;
@@ -57,13 +55,19 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
     // Handles EOF edge case (leading \n separator vs blank line content)
     // and guarantees trailing \n.
     let register_text = if ctx.is_linewise() {
-        normalize_linewise_register(deleted_text.as_str(), ctx.text, ctx.range)
+        linewise_register(deleted_text.as_str(), ctx.line_ends())
     } else {
         std::borrow::Cow::Owned(deleted_text.to_string())
     };
 
     let new_cursor = {
-        let mut base = cursor_after_delete(ctx.text, ctx.range, ctx.motion_type, ctx.cursor);
+        let mut base = cursor_after_delete(
+            ctx.text,
+            ctx.range,
+            ctx.motion_type,
+            ctx.cursor,
+            ctx.line_ends(),
+        );
         // Neovim's nosol + linewise delete: coladvance(curwin->w_curswant).
         // When a sticky column (curswant) is provided and differs from the
         // column derived from ctx.cursor, recompute the target column using
@@ -121,7 +125,11 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
     // Route to registers using shared logic
     let is_multiline = ctx.spans_multiple_lines() || ctx.is_linewise();
     let effects = super::registers::route_delete_registers(
-        Effects::new().begin_undo(),
+        if ctx.is_linewise() {
+            Effects::new().begin_undo_at(undo_cursor(ctx))
+        } else {
+            Effects::new().begin_undo()
+        },
         &register_text,
         ctx.motion_type,
         ctx.register,
@@ -139,11 +147,7 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
     // content, not the preceding newline.
     let mark_bracket = {
         let start = ctx.range.start();
-        if ctx.is_linewise()
-            && start.get() > 0
-            && ctx.text.as_bytes().get(start.get()) == Some(&b'\n')
-            && ctx.range.end().get() == ctx.text.len()
-        {
+        if ctx.is_linewise() && start.get() > 0 && ctx.line_ends().leading_break {
             crate::primitives::Offset::new(start.get() + 1)
         } else {
             start
@@ -162,10 +166,7 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
         // the '\n' at `start` is the preceding line's terminator, not an
         // empty line's content). When start == 0, the '\n' IS content
         // (e.g. dd on a buffer that starts with an empty line), not a backup.
-        if start > 0
-            && ctx.text.as_bytes().get(start) == Some(&b'\n')
-            && ctx.range.end().get() == ctx.text.len()
-        {
+        if start > 0 && ctx.line_ends().leading_break {
             crate::primitives::Offset::new(start + 1)
         } else {
             ctx.range.start()
@@ -206,6 +207,24 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
         .end_undo();
 
     CommandResult::new(effects, new_cursor)
+}
+
+/// Where the undo of a linewise delete puts the cursor: on the start of the
+/// operator, in column 0 after linewise Visual or in a closed fold (ops.c
+/// `do_pending_operator()`).
+fn undo_cursor(ctx: &OperatorContext<'_>) -> crate::primitives::Offset {
+    let first =
+        ctx.range.start().get() + usize::from(ctx.line_ends().leading_break && !ctx.is_empty());
+    let last = ctx.range.end().get();
+    let start = ctx.cursor.get().min(ctx.motion_target.get());
+    let in_range = (first..=last).contains(&start);
+    let at =
+        if ctx.origin == super::types::OperatorOrigin::Motion && in_range && !ctx.starts_in_fold {
+            start
+        } else {
+            first
+        };
+    crate::primitives::Offset::new(at)
 }
 
 #[cfg(test)]

@@ -4,18 +4,60 @@
 
 use std::num::NonZeroU32;
 
+use super::macro_replay::{MacroEdit, MacroSelected};
+use super::text_move::{extent_back, extent_forward, reach_back, reach_forward};
 use super::typeahead::{TypeaheadEntry, TypeaheadFlags};
 use super::{Response, VimEngine};
 use crate::commands::actions::indent::shift_indent;
 use crate::commands::insert::auto_pairs;
 use crate::commands::operators::ShiftDirection;
+use crate::document::Document;
 use crate::effects::Effect;
 use crate::execution::response::ResponseKind;
-use crate::execution::{ExternalEdit, ExternalEditKind};
+use crate::execution::{ExternalEdit, ExternalEditKind, InputContext, Validated};
 use crate::grammar::{Command, Parser};
 use crate::keymap::{Key, KeyEvent, Modifiers};
 use crate::primitives::{AutoPairs, InsertEntryType, Mode, Offset, Range};
-use crate::state::{InsertStroke, SelectionEnd, VimState};
+use crate::state::{InsertStroke, SelectionEnd, SelectionExtent, VimState};
+
+/// What a replay makes instead of running a key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::execution::engine) enum ReplayStroke {
+    /// A stroke of an Insert record. A selection is made forward from the
+    /// cursor, as Vim repeats a Visual operator (ops.c `redo_VIsual`).
+    Record(InsertStroke),
+    /// A macro's edit.
+    MacroEdit(MacroEdit),
+    /// A macro's key over a selection, made in the live direction.
+    MacroSelected(MacroSelected),
+    /// A key over a selection from the caret to the end given, which the
+    /// host could not type.
+    HandedBack(SelectionEnd, SelectedKey),
+}
+
+/// A key typed over a selection, as the Insert record keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::execution::engine) struct SelectedKey {
+    pub key: KeyEvent,
+    /// The live edit reached beyond the selection.
+    pub beyond: bool,
+    pub extent: SelectionExtent,
+}
+
+impl SelectedKey {
+    pub(super) const fn stroke(self) -> InsertStroke {
+        InsertStroke::Selected {
+            extent: self.extent,
+            key: self.key,
+            beyond: self.beyond,
+        }
+    }
+
+    /// Whether the key only deletes the selection, as `<BS>` and `<Del>` do.
+    const fn deletes(self) -> bool {
+        !self.beyond && matches!(self.key.key(), Key::Backspace | Key::Delete)
+    }
+}
 
 const fn insert_like(mode: Mode) -> bool {
     mode.is_insert() || mode.is_replace()
@@ -78,12 +120,10 @@ pub(crate) fn edit_stroke(
     caret_after: usize,
 ) -> (InsertStroke, bool) {
     let end = offset.saturating_add(old_len).min(pre.len());
-    let span = |a: usize, b: usize| pre.get(a..b).map_or(0, char_count);
     let at = caret.filter(|&c| offset <= c && c <= end && pre.is_char_boundary(c));
-    let (back, forward) = match at {
-        Some(c) => (span(offset, c), span(c, end)),
-        None => (span(offset, end), 0),
-    };
+    let from = at.unwrap_or(end);
+    let (back, back_lines) = extent_back(pre.get(offset..from).unwrap_or_default());
+    let (forward, forward_lines) = extent_forward(pre.get(from..end).unwrap_or_default());
     let rel = caret_after.saturating_sub(offset).min(inserted.len());
     let cursor = inserted
         .get(..rel)
@@ -91,7 +131,9 @@ pub(crate) fn edit_stroke(
     (
         InsertStroke::Edit {
             back,
+            back_lines,
             forward,
+            forward_lines,
             text: inserted.into(),
             cursor,
         },
@@ -114,12 +156,15 @@ fn caret_step(
         return None;
     }
     let (from, to) = (offset.min(caret_after), offset.max(caret_after));
-    let passed = pre.get(from..to)?;
+    // Over a line break there is no text of the replay's lines to put back.
+    let passed = pre.get(from..to).filter(|s| !s.contains('\n'))?;
     let n = char_count(passed);
     let forward = caret_after > offset;
     Some(InsertStroke::Edit {
         back: if forward { 0 } else { n },
+        back_lines: 0,
         forward: if forward { n } else { 0 },
+        forward_lines: 0,
         text: passed.into(),
         cursor: if forward { n } else { 0 },
     })
@@ -129,8 +174,9 @@ fn caret_step(
 /// any typing rules: for a character, the character alone, after blanks
 /// that replace blanks before the caret (a dedent), or before the closer
 /// `pairs` (the default pairs when unset) adds for it; a deletion back from
-/// the caret for `<BS>`; blanks for `<Tab>` and `<S-Tab>`. A completion
-/// accepted by the key is not, and a replay makes the edit again.
+/// the caret for `<BS>`, of the character after it for `<Del>`; blanks for
+/// `<Tab>` and `<S-Tab>`. A completion accepted by the key is not, and a
+/// replay makes the edit again.
 pub(super) fn typing_edit(
     key: KeyEvent,
     pre: &str,
@@ -176,10 +222,36 @@ pub(super) fn typing_edit(
                 && (lead.is_empty() || !deleted.is_empty())
         }
         Key::Backspace => inserted.is_empty() && offset < caret && caret <= end,
+        // Also over a line break (edit.c `ins_del()`).
+        Key::Delete => {
+            inserted.is_empty()
+                && offset == caret
+                && pre.get(offset..end).is_some_and(|d| d.chars().count() == 1)
+        }
         Key::Tab => pre.get(offset..end).is_some_and(blanks) && blanks(inserted),
         Key::Enter => enter_edit(pre, caret, edit),
         _ => false,
     }
+}
+
+/// Whether `edit`, made for a key Insert mode does not act on, put a
+/// completion in at `caret`: text on its line. A replay makes that text
+/// again, where it types any other such key again. A Ctrl or Alt character
+/// accepts nothing (`<C-/>` adding a comment sign at the caret).
+pub(super) fn accepts_text(
+    key: KeyEvent,
+    pre: &str,
+    caret: Option<usize>,
+    edit: &ExternalEdit,
+) -> bool {
+    let offset = edit.deleted.start().get().min(pre.len());
+    let end = edit.deleted.end().get().min(pre.len());
+    let inserted = edit.inserted.as_str();
+    !matches!(key.key(), Key::Char(c) if c != ' ')
+        && caret.is_some_and(|c| offset <= c && c <= end)
+        && !inserted.trim().is_empty()
+        && !inserted.contains('\n')
+        && !pre.get(offset..end).unwrap_or_default().contains('\n')
 }
 
 /// Whether `edit` is what Enter makes at `caret`: a line break and an
@@ -221,7 +293,7 @@ pub(crate) enum Retype<'a> {
 
 /// The stroke for `key` the host typed: the key, when a replay typing it
 /// again makes this edit (the host types it, or the engine's own typing of
-/// it makes the edit), else the edit.
+/// it makes the edit) or Insert mode does not act on it, else the edit.
 pub(crate) fn typed_key_stroke(
     key: KeyEvent,
     pre: &str,
@@ -229,6 +301,9 @@ pub(crate) fn typed_key_stroke(
     edit: &ExternalEdit,
     retype: Retype<'_>,
 ) -> (InsertStroke, bool) {
+    if !super::key_claim::insert_acts(&key) && !accepts_text(key, pre, caret, edit) {
+        return (InsertStroke::Key(key), true);
+    }
     let offset = edit.deleted.start().get().min(pre.len());
     let old_len = edit.deleted.len().min(pre.len() - offset);
     let inserted = edit.inserted.as_str();
@@ -239,8 +314,6 @@ pub(crate) fn typed_key_stroke(
     };
     let typed_at_end = old_len == 0 && caret == Some(offset) && after == offset + inserted.len();
     let blank = |s: &str| !s.is_empty() && s.chars().all(|c| c == ' ' || c == '\t');
-    // Ctrl+Backspace and the like are no keys of Insert mode: their edit
-    // is what `.` and a macro make again.
     let plain = key.modifiers() & !Modifiers::SHIFT == Modifiers::NONE;
     let paired = |result: Option<crate::commands::CommandResult>| {
         result.map(|r| r.effects.as_slice() == edit_effects(offset, old_len, inserted, after))
@@ -352,35 +425,26 @@ fn effects_stroke(pre: &str, caret: usize, effects: &[Effect]) -> Option<InsertS
     at.then_some(stroke)
 }
 
-/// Byte offset `n` characters before (`back`) or after `at` in `text`.
+/// Byte offset `n` characters before (`back`) or after `at` in `text`, on
+/// any line.
 fn step_chars(text: &str, at: usize, n: u32, back: bool) -> usize {
-    let n = n as usize;
-    if back {
-        if n == 0 {
-            return at;
-        }
-        text[..at]
-            .char_indices()
-            .rev()
-            .nth(n - 1)
-            .map_or(0, |(i, _)| i)
-    } else {
-        text[at..]
-            .char_indices()
-            .nth(n)
-            .map_or(text.len(), |(i, _)| at + i)
+    let mut to = at;
+    for _ in 0..n {
+        let c = if back {
+            text[..to].chars().next_back()
+        } else {
+            text[to..].chars().next()
+        };
+        let Some(c) = c else {
+            break;
+        };
+        to = if back {
+            to - c.len_utf8()
+        } else {
+            to + c.len_utf8()
+        };
     }
-}
-
-/// Byte offset `jump` characters after (before, when negative) `at` in
-/// `text`, on a character boundary.
-pub(super) fn jump_chars(text: &str, at: usize, jump: i64) -> usize {
-    let mut at = at.min(text.len());
-    while !text.is_char_boundary(at) {
-        at -= 1;
-    }
-    let n = u32::try_from(jump.unsigned_abs()).unwrap_or(u32::MAX);
-    step_chars(text, at, n, jump < 0)
+    to
 }
 
 /// The lines `from..to` covers shifted one `shiftwidth` right or left, as
@@ -437,35 +501,105 @@ fn shift_selected_lines(
     (start, end, new, caret)
 }
 
-/// `forward` characters after `caret`, stopped at the line's end: a typed
-/// key's edit after the caret (a completion that replaced the rest of a
-/// word) takes no line break where nothing follows the caret.
-fn forward_in_line(text: &str, caret: usize, forward: u32) -> u32 {
-    let rest = text.get(caret..).unwrap_or_default();
-    let line = rest.find('\n').map_or(rest, |eol| &rest[..eol]);
-    forward.min(u32::try_from(line.chars().count()).unwrap_or(u32::MAX))
-}
-
 impl VimEngine {
-    /// Make a macro's edit outside Insert and Replace: the edit at `caret`
-    /// with the cursor left after it, as a text block was inserted.
-    pub(super) fn replay_macro_edit(
+    /// Make what the drained `key` stands for.
+    pub(super) fn replay_drained<D: Document>(
         &mut self,
-        stroke: InsertStroke,
-        text: &str,
-        caret: usize,
+        stroke: ReplayStroke,
+        key: KeyEvent,
+        flags: TypeaheadFlags,
+        ctx: &InputContext<'_, D, Validated>,
     ) -> Response {
-        match stroke {
-            InsertStroke::Edit {
-                back,
-                forward,
-                text: inserted,
-                cursor,
-            } => {
-                let forward = forward_in_line(text, caret, forward);
-                self.replay_edit(text, caret, back, forward, &inserted, cursor)
+        let text = ctx.doc().text();
+        let mut at = ctx.cursor_offset().get().min(text.len());
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        let inserting = insert_like(self.state.mode());
+        if inserting && self.fork_active {
+            if let Some(response) = self.leave_fork_for_selected(&stroke, key, flags) {
+                return response;
             }
-            InsertStroke::Key(_) | InsertStroke::Selected { .. } => Response::consumed_empty(),
+        }
+        match stroke {
+            // A macro's edit is made in any mode, the others only in Insert
+            // or Replace.
+            ReplayStroke::MacroEdit(edit) => {
+                let caret = edit.jump.from(text, at);
+                let moved =
+                    (inserting && !edit.jump.is_none()).then(|| self.replay_caret_jump(caret, ctx));
+                let made = InsertStroke::Edit {
+                    back: edit.back,
+                    back_lines: edit.back_lines,
+                    forward: edit.forward,
+                    forward_lines: edit.forward_lines,
+                    text: edit.text,
+                    cursor: edit.cursor,
+                };
+                let only_moves = moved.is_some()
+                    && matches!(&made, InsertStroke::Edit { back: 0, forward: 0, text, .. } if text.is_empty());
+                if only_moves {
+                    return moved.unwrap_or_else(Response::consumed_empty);
+                }
+                after_move(moved, self.replay_edit(made, flags, text, caret))
+            }
+            _ if !inserting => Response::consumed_empty(),
+            ReplayStroke::Record(InsertStroke::Key(_)) => Response::ignored(),
+            ReplayStroke::Record(edit @ InsertStroke::Edit { .. }) => {
+                self.replay_edit(edit, flags, text, at)
+            }
+            ReplayStroke::Record(InsertStroke::Selected {
+                extent,
+                key,
+                beyond,
+            }) => {
+                let end = extent.end_from(text, at);
+                let (caret, other) = if extent.caret_first {
+                    (at, end)
+                } else {
+                    (end, at)
+                };
+                let typed = SelectedKey {
+                    key,
+                    beyond,
+                    extent,
+                };
+                self.replay_selected(typed, flags, text, caret, other)
+            }
+            ReplayStroke::MacroSelected(MacroSelected {
+                to,
+                caret_moves,
+                key,
+                beyond,
+            }) => {
+                let target = to.from(text, at);
+                let (caret, other) = if caret_moves {
+                    (target, at)
+                } else {
+                    (at, target)
+                };
+                let typed = SelectedKey {
+                    key,
+                    beyond,
+                    extent: SelectionExtent::of(
+                        text,
+                        caret.min(other),
+                        caret.max(other),
+                        to.to_line_end() && caret > other,
+                        caret < other,
+                    ),
+                };
+                let moved = (caret != at).then(|| self.replay_caret_jump(caret, ctx));
+                let response = self.replay_selected(typed, flags, text, caret, other);
+                after_move(moved, response)
+            }
+            ReplayStroke::HandedBack(end, typed) => {
+                let other = match end {
+                    SelectionEnd::Before(n) => step_chars(text, at, n, true),
+                    SelectionEnd::After(n) => step_chars(text, at, n, false),
+                };
+                self.replay_selected(typed, flags, text, at, other)
+            }
         }
     }
 
@@ -654,153 +788,119 @@ impl VimEngine {
         }
     }
 
-    /// Replay a stroke that is not a key: make its edit at the caret.
-    pub(super) fn replay_stroke(
+    /// Make an edit again at `caret`.
+    fn replay_edit(
         &mut self,
         stroke: InsertStroke,
         flags: TypeaheadFlags,
         text: &str,
         caret: usize,
     ) -> Response {
-        let caret = caret.min(text.len());
-        match stroke {
-            InsertStroke::Key(_) => Response::ignored(),
-            InsertStroke::Edit {
-                back,
-                forward,
-                text: inserted,
-                cursor,
-            } => {
-                let forward = forward_in_line(text, caret, forward);
-                let response = self.replay_edit(text, caret, back, forward, &inserted, cursor);
-                if flags.contains(TypeaheadFlags::RETRACT) {
-                    self.restore_after_retract();
-                }
-                if !flags.intersects(TypeaheadFlags::REDO | TypeaheadFlags::RETRACT) {
-                    record_insert_stroke(
-                        &mut self.state,
-                        &mut self.parser,
-                        InsertStroke::Edit {
-                            back,
-                            forward,
-                            text: inserted,
-                            cursor,
-                        },
-                    );
-                }
-                response
-            }
-            InsertStroke::Selected {
-                other_end,
-                key,
-                beyond,
-            } => {
-                if let Some(mut response) = self.host_types_selected(other_end, key, beyond, flags)
-                {
-                    // The host selects from the caret a macro entry jumped
-                    // to: move it there first.
-                    response.effects.insert(
-                        0,
-                        Effect::SetCursor {
-                            offset: Offset::new(caret),
-                        },
-                    );
-                    return response;
-                }
-                if beyond {
-                    return self.replay_beyond_selection(other_end, key, flags, text, caret);
-                }
-                let (back, forward) = match other_end {
-                    SelectionEnd::Before(n) => (n, 0),
-                    SelectionEnd::After(n) => (0, n),
-                };
-                let response = self.replay_edit(text, caret, back, forward, "", 0);
-                if !flags.contains(TypeaheadFlags::REDO) {
-                    record_insert_stroke(
-                        &mut self.state,
-                        &mut self.parser,
-                        InsertStroke::Edit {
-                            back,
-                            forward,
-                            text: crate::VimString::default(),
-                            cursor: 0,
-                        },
-                    );
-                }
-                self.typeahead.buffer.inject_front([TypeaheadEntry::stroke(
-                    InsertStroke::Key(key),
-                    flags & (TypeaheadFlags::REDO | TypeaheadFlags::ENGINE_TYPES),
-                )]);
-                response
-            }
+        let InsertStroke::Edit {
+            back,
+            back_lines,
+            forward,
+            forward_lines,
+            text: ref inserted,
+            cursor,
+        } = stroke
+        else {
+            return Response::ignored();
+        };
+        let start = reach_back(text, caret, back, back_lines);
+        let end = reach_forward(text, caret, forward, forward_lines);
+        let caret_after = start + step_chars(inserted, 0, cursor, false);
+        let response = self.replay_span(text, start, end, inserted, caret_after);
+        if flags.contains(TypeaheadFlags::RETRACT) {
+            self.restore_after_retract();
         }
-    }
-
-    /// The engine types a key over a selection whose live edit reached
-    /// beyond it. `<Tab>` and `<S-Tab>` shift the lines the selection
-    /// covers as `>` and `<` do with the current options, which is what
-    /// they did live; the caret goes to the selection's other end, where
-    /// the selecting keys left it. Any other key stops the replay: deleting
-    /// the selection would not be what it did.
-    fn replay_beyond_selection(
-        &mut self,
-        other_end: SelectionEnd,
-        key: KeyEvent,
-        flags: TypeaheadFlags,
-        text: &str,
-        caret: usize,
-    ) -> Response {
-        let (from, to, moved) = match other_end {
-            SelectionEnd::Before(n) => {
-                let from = step_chars(text, caret, n, true);
-                (from, caret, from)
-            }
-            SelectionEnd::After(n) => {
-                let to = step_chars(text, caret, n, false);
-                (caret, to, to)
-            }
-        };
-        let right = match key.key() {
-            Key::Tab if key.modifiers() == Modifiers::NONE => true,
-            Key::Tab if key.modifiers() == Modifiers::SHIFT => false,
-            _ => {
-                let name = key.to_vim_notation();
-                return self.stop_replay(
-                    flags,
-                    format!("Replay stopped: {name} over a selection needs the host"),
-                );
-            }
-        };
-        let (start, end, inserted, caret_after) =
-            shift_selected_lines(text, from, to, moved, right, &self.resolved_options);
-        let response = self.replay_span(text, start, end, &inserted, caret_after);
-        if !flags.contains(TypeaheadFlags::REDO) {
-            record_insert_stroke(
-                &mut self.state,
-                &mut self.parser,
-                InsertStroke::Selected {
-                    other_end,
-                    key,
-                    beyond: true,
-                },
-            );
+        if insert_like(self.state.mode())
+            && !flags.intersects(TypeaheadFlags::REDO | TypeaheadFlags::RETRACT)
+        {
+            record_insert_stroke(&mut self.state, &mut self.parser, stroke);
         }
         response
     }
 
-    fn replay_edit(
+    /// Type a key over the selection from `caret` to `other`, by the host
+    /// when it types the key, else by the engine. With nothing selected the
+    /// key is typed, unless it would only have deleted the selection: then
+    /// it deletes nothing.
+    fn replay_selected(
         &mut self,
+        typed: SelectedKey,
+        flags: TypeaheadFlags,
         text: &str,
         caret: usize,
-        back: u32,
-        forward: u32,
-        inserted: &str,
-        cursor: u32,
+        other: usize,
     ) -> Response {
-        let start = step_chars(text, caret, back, true);
-        let end = step_chars(text, caret, forward, false);
-        let caret_after = start + step_chars(inserted, 0, cursor, false);
-        self.replay_span(text, start, end, inserted, caret_after)
+        let kept = flags
+            & (TypeaheadFlags::REDO | TypeaheadFlags::RECORDED | TypeaheadFlags::ENGINE_TYPES);
+        if caret == other {
+            if !typed.deletes() {
+                self.typeahead
+                    .buffer
+                    .inject_front([TypeaheadEntry::stroke(InsertStroke::Key(typed.key), kept)]);
+            }
+            return Response::consumed_empty();
+        }
+        let (start, end) = (caret.min(other), caret.max(other));
+        let selected = char_count(&text[start..end]);
+        let other_end = if other < caret {
+            SelectionEnd::Before(selected)
+        } else {
+            SelectionEnd::After(selected)
+        };
+        if let Some(mut response) = self.host_types_selected(other_end, typed, flags) {
+            // The host selects from the caret.
+            response.effects.insert(
+                0,
+                Effect::SetCursor {
+                    offset: Offset::new(caret),
+                },
+            );
+            return response;
+        }
+        let acts = super::key_claim::insert_acts(&typed.key);
+        let response = if typed.beyond {
+            // `<Tab>` and `<S-Tab>` shift the lines the selection covers as
+            // `>` and `<` do with the current options, which is what they
+            // did live; the caret stays at its end of the selection.
+            let right = match typed.key.key() {
+                Key::Tab if typed.key.modifiers() == Modifiers::NONE => true,
+                Key::Tab if typed.key.modifiers() == Modifiers::SHIFT => false,
+                _ => return self.stop_replay_for_host(flags, typed.key),
+            };
+            let (start, end, inserted, caret_after) =
+                shift_selected_lines(text, start, end, caret, right, &self.resolved_options);
+            self.replay_span(text, start, end, &inserted, caret_after)
+        } else if typed.deletes() || acts {
+            self.replay_span(text, start, end, "", start)
+        } else {
+            return self.stop_replay_for_host(flags, typed.key);
+        };
+        if !flags.contains(TypeaheadFlags::REDO) {
+            record_insert_stroke(&mut self.state, &mut self.parser, typed.stroke());
+        }
+        if !typed.beyond && !typed.deletes() {
+            // The stroke recorded holds the key.
+            self.typeahead.buffer.inject_front([TypeaheadEntry::stroke(
+                InsertStroke::Key(typed.key),
+                kept | TypeaheadFlags::REDO,
+            )]);
+        }
+        response
+    }
+
+    /// Stop the replay at a key the host typed live and the engine has no
+    /// rule for.
+    pub(super) fn stop_replay_for_host(
+        &mut self,
+        flags: TypeaheadFlags,
+        key: KeyEvent,
+    ) -> Response {
+        let name = key.to_vim_notation();
+        self.stop_replay(flags, format!("Replay stopped: {name} needs the host"))
     }
 
     /// Replace `start..end` of `text` with `inserted`, the caret left at
@@ -850,11 +950,24 @@ impl VimEngine {
             self.options.undo_auto_group_ms(),
             self.resolved_options.cursor_shape_overrides(),
         );
-        if !self.fork_active {
-            self.update_shadow_from_effects(&response.effects);
-        }
+        super::mode_dispatch::correct_sticky_column_for_mutations(
+            text,
+            Offset::new(caret_after),
+            &mut response,
+            &mut self.state,
+            self.options.tabstop(),
+        );
         response
     }
+}
+
+/// `response` after the caret move `moved`.
+fn after_move(moved: Option<Response>, mut response: Response) -> Response {
+    if let Some(mut moved) = moved {
+        moved.effects.append(&mut response.effects);
+        response.effects = moved.effects;
+    }
+    response
 }
 
 #[cfg(test)]
@@ -869,7 +982,9 @@ mod tests {
             stroke,
             InsertStroke::Edit {
                 back: 1,
+                back_lines: 0,
                 forward: 1,
+                forward_lines: 0,
                 text: "xy".into(),
                 cursor: 2
             }
@@ -951,9 +1066,15 @@ mod tests {
 
     #[test]
     fn steps_count_characters() {
-        assert_eq!(step_chars("aéb", 3, 1, true), 1);
-        assert_eq!(step_chars("aéb", 1, 1, false), 3);
-        assert_eq!(step_chars("aéb", 1, 0, true), 1);
-        assert_eq!(step_chars("aéb", 1, 5, false), 4);
+        for (at, n, back, want) in [
+            (3, 1, true, 1),
+            (1, 1, false, 3),
+            (1, 0, true, 1),
+            (1, 9, false, 6),
+            (6, 2, true, 4),
+        ] {
+            let got = step_chars("aéb\nc", at, n, back);
+            assert_eq!(got, want, "{n} from {at}, back {back}");
+        }
     }
 }

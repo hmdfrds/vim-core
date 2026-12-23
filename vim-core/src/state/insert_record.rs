@@ -19,29 +19,56 @@ pub enum SelectionEnd {
     After(u32),
 }
 
+/// The size of a host selection a key was typed over.
+///
+/// Vim keeps that of a Visual area to repeat an operator on it (ops.c
+/// `redo_VIsual`). A replay selects as much on its own lines, from the
+/// cursor forward.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectionExtent {
+    /// The line breaks in it.
+    pub lines: u32,
+    /// The characters in it, or with line breaks the column in characters
+    /// its last line reached.
+    pub columns: u32,
+    /// `<S-End>` made it: it reaches its last line's end.
+    pub to_line_end: bool,
+    /// The caret was at its start.
+    pub caret_first: bool,
+}
+
 /// One key of an Insert session, as replay types it again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InsertStroke {
-    /// A key the engine runs again through Insert mode.
+    /// A key that runs again through Insert mode, or that the host types
+    /// again.
     Key(KeyEvent),
     /// An edit at the caret, made again as it was: `back` and `forward`
     /// characters deleted before and after the caret, `text` inserted
-    /// there, and the caret left `cursor` characters into `text`.
+    /// there, and the caret left `cursor` characters into `text`. A side
+    /// without line breaks stays on the caret's line. One with them goes
+    /// over as many, then takes its characters on the line it reaches.
     Edit {
-        /// Characters deleted before the caret.
+        /// Characters deleted before the caret, those at the end of the
+        /// first line with `back_lines`.
         back: u32,
-        /// Characters deleted after the caret.
+        /// Line breaks deleted before the caret.
+        back_lines: u32,
+        /// Characters deleted after the caret, those at the start of the
+        /// last line with `forward_lines`.
         forward: u32,
+        /// Line breaks deleted after the caret.
+        forward_lines: u32,
         /// Text inserted at the caret.
         text: VimString,
         /// Where the caret ends, in characters from the start of `text`.
         cursor: u32,
     },
-    /// A key typed over a host selection: the selection from the caret to
-    /// `other_end` is deleted, then `key` runs.
+    /// A key typed over a host selection: the selection is deleted, then
+    /// `key` runs. `<BS>` and `<Del>` only delete it.
     Selected {
-        /// The other end of the selection.
-        other_end: SelectionEnd,
+        /// The size of the selection.
+        extent: SelectionExtent,
         /// The key typed over it.
         key: KeyEvent,
         /// The host's edit reached beyond the selection (`<Tab>` indenting

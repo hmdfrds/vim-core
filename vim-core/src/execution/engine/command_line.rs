@@ -505,7 +505,7 @@ impl VimEngine {
                     CommandLinePrompt::SearchForward | CommandLinePrompt::SearchBackward
                 ) =>
             {
-                let mut effects = ex_effects::cancel_command_line();
+                let mut effects = ex_effects::cancel_command_line(return_mode);
                 effects.extend(ex_effects::clear_highlights());
                 effects
             }
@@ -515,11 +515,11 @@ impl VimEngine {
                     CommandLinePrompt::Ex | CommandLinePrompt::ExVisual
                 ) && self.options.inccommand_enabled() =>
             {
-                let mut effects = ex_effects::cancel_command_line();
+                let mut effects = ex_effects::cancel_command_line(return_mode);
                 effects.extend(Effects::new().clear_substitute_preview());
                 effects
             }
-            _ => ex_effects::cancel_command_line(),
+            _ => ex_effects::cancel_command_line(return_mode),
         };
         let mut response = Response::with_effects(effects);
         response.host_requests.push(sync_req);

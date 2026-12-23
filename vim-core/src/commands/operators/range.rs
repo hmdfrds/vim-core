@@ -21,6 +21,7 @@ use super::range_helpers::{
 /// Result of range computation.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
+#[allow(clippy::struct_excessive_bools)] // independent flags
 pub struct RangeResult {
     /// The computed range.
     pub range: Range,
@@ -37,6 +38,9 @@ pub struct RangeResult {
     /// The motion target byte offset (before linewise expansion).
     /// Used by yank/case operators to compute cursor position.
     pub motion_target: usize,
+    /// A linewise motion: the range is the lines from the cursor's to the
+    /// target's, not one that an exclusive motion came to.
+    pub whole_lines: bool,
 }
 
 impl RangeResult {
@@ -51,6 +55,7 @@ impl RangeResult {
             at_eof: false,
             has_preceding_newline: false,
             motion_target: 0,
+            whole_lines: false,
         }
     }
 
@@ -65,6 +70,7 @@ impl RangeResult {
             at_eof: false,
             has_preceding_newline: false,
             motion_target: 0,
+            whole_lines: false,
         }
     }
 
@@ -92,6 +98,7 @@ impl RangeResult {
             at_eof,
             has_preceding_newline,
             motion_target: 0,
+            whole_lines: false,
         }
     }
 }
@@ -183,6 +190,23 @@ pub fn compute_motion_range_with_sticky<'text>(
         motion_ctx = motion_ctx.with_viewport(vp);
     }
 
+    if let Some(kind) = forward_word_kind(motion) {
+        // Where the last of `count` steps starts.
+        let from = match std::num::NonZeroU32::new(count.saturating_sub(1)) {
+            None => cursor,
+            Some(before) => {
+                let start = crate::primitives::Offset::new(cursor);
+                let ctx = MotionContext::new(text, start, before.get(), options);
+                match resolve_motion(motion, &ctx) {
+                    MotionResult::Position(at) => at.get(),
+                    _ => cursor,
+                }
+            }
+        };
+        let end = last_word_step(text, from, kind, options.word_char_set());
+        return Some(word_range(text, cursor, end));
+    }
+
     // Dispatch motion to get target position
     let result = resolve_motion(motion, &motion_ctx);
 
@@ -251,7 +275,7 @@ pub fn compute_motion_range_with_sticky<'text>(
             } else {
                 // Handle inclusivity for charwise motions (and paragraph motions)
                 // Pass last_find direction for RepeatFind/RepeatFindReverse
-                let mut end = if paragraph_to_end || sentence_to_end {
+                let end = if paragraph_to_end || sentence_to_end {
                     text.len()
                 } else if cursor == target
                     && cursor < text.len()
@@ -267,19 +291,6 @@ pub fn compute_motion_range_with_sticky<'text>(
                 } else {
                     adjust_for_inclusivity_with_find(text, end, &motion, last_find_direction)
                 };
-
-                // Special case: WordForward/WORDForward at end of buffer
-                if matches!(motion, Motion::WordForward | Motion::WORDForward) {
-                    end = adjust_word_forward_at_eof(
-                        text,
-                        start,
-                        end,
-                        target,
-                        &motion,
-                        count,
-                        options.word_char_set(),
-                    );
-                }
 
                 (start, end)
             };
@@ -312,7 +323,10 @@ pub fn compute_motion_range_with_sticky<'text>(
             if promoted {
                 Some(RangeResult::promoted(final_range, final_type).with_motion_target(target))
             } else {
-                Some(RangeResult::new(final_range, final_type).with_motion_target(target))
+                let mut result =
+                    RangeResult::new(final_range, final_type).with_motion_target(target);
+                result.whole_lines = motion_type.is_line_wise() && !exclusive_linewise_motion;
+                Some(result)
             }
         }
         MotionResult::PositionWithType {
@@ -329,10 +343,10 @@ pub fn compute_motion_range_with_sticky<'text>(
 
             if inclusivity.is_linewise() {
                 let (ls, le) = extend_to_full_lines(text, start, end);
-                Some(
-                    RangeResult::new(Range::from_raw(ls, le), MotionType::LineWise)
-                        .with_motion_target(target),
-                )
+                let mut result = RangeResult::new(Range::from_raw(ls, le), MotionType::LineWise)
+                    .with_motion_target(target);
+                result.whole_lines = true;
+                Some(result)
             } else {
                 // For inclusive motions, extend end by one char (like Vim inclusive motions)
                 let end = if inclusivity.is_inclusive() && end < text.len() {
@@ -354,7 +368,7 @@ pub fn compute_motion_range_with_sticky<'text>(
             // The range is exact — operator acts on [start, end) directly.
             let range = Range::from_raw(start.get(), end.get());
             let motion_type = MotionType::CharWise;
-            Some(RangeResult::new(range, motion_type))
+            Some(RangeResult::new(range, motion_type).with_motion_target(start.get()))
         }
         MotionResult::NeedsViewport | MotionResult::Error | MotionResult::NoMotion => None,
     }
@@ -439,74 +453,126 @@ pub fn compute_find_range(text: &str, cursor: usize, target: usize) -> RangeResu
     }
 }
 
-/// Apply Vim's cw→ce special case to a range.
-///
-/// Per Vim spec: `cw` on a non-blank character behaves like `ce`,
-/// stripping trailing whitespace from the range. This is Vim's historical
-/// quirk that became standard behavior.
-///
-/// # Arguments
-/// * `text` - The document text
-/// * `range` - The current range to adjust
-/// * `cursor` - Current cursor offset
-///
-/// # Returns
-/// The adjusted range (or unchanged if not applicable)
-#[must_use]
-pub fn adjust_change_word_range(text: &str, range: Range, cursor: usize) -> Range {
-    let cursor_char = text[cursor..].chars().next().unwrap_or(' ');
-    if cursor_char.is_whitespace() {
-        return range; // Don't strip if on whitespace
-    }
-
-    let range_text = range.slice(text);
-    let trimmed = range_text.trim_end();
-
-    if trimmed.is_empty() {
-        range
-    } else {
-        range.with_end(range.start().saturating_add_raw(trimmed.len()))
+/// The word kind of `w` and `W`, `None` for any other motion.
+pub(crate) const fn forward_word_kind(motion: Motion) -> Option<WordKind> {
+    match motion {
+        Motion::WordForward => Some(WordKind::Word),
+        Motion::WORDForward => Some(WordKind::WORD),
+        _ => None,
     }
 }
 
-/// Apply Vim's `yw` cross-line trimming special case.
-///
-/// When `yw` word motion crosses a newline, yank should NOT include the trailing
-/// whitespace/newline. Only trims if the range actually contains a newline
-/// (meaning the motion wrapped to the next line).
-///
-/// This is pure: `(text, range) → Range`.
-#[must_use]
-pub fn adjust_yank_word_range(text: &str, range: Range) -> Range {
-    adjust_last_word_step(text, range, range.start().get())
+fn is_line_end(text: &str, at: usize) -> bool {
+    matches!(text.as_bytes().get(at), None | Some(b'\n'))
 }
 
-/// [`adjust_yank_word_range`] for a counted motion whose last step starts at
-/// `from`: only that step stops at the line end (textobject.c `fwd_word()`
-/// with `eol` checks `count == 0`).
-pub(crate) fn adjust_last_word_step(text: &str, whole: Range, from: usize) -> Range {
-    let from = from.clamp(whole.start().get(), whole.end().get());
-    let range = Range::from_raw(from, whole.end().get());
-    let adjusted = adjust_word_step(text, range);
-    if adjusted == range {
-        whole
-    } else {
-        whole.with_end(adjusted.end())
+/// The start of the character after the one at `at`. Vim's cursor does not
+/// stop on combining marks (mbyte.c `mb_ptr2len()`).
+fn after_char(text: &str, at: usize) -> usize {
+    use crate::primitives::is_combining_mark;
+    let mut chars = text[at..].char_indices().skip(1);
+    chars
+        .find(|&(_, c)| !is_combining_mark(c))
+        .map_or(text.len(), |(i, _)| at + i)
+}
+
+/// Where the last step of `w` with an operator ends when it starts at
+/// `from`: at the end of the line at the latest, but for a step from an
+/// empty line (textobject.c `fwd_word()` with `eol` and `count == 0`).
+fn last_word_step(
+    text: &str,
+    from: usize,
+    kind: WordKind,
+    word_chars: &crate::primitives::WordCharSet,
+) -> usize {
+    use crate::commands::helpers::CharClass;
+    if is_line_end(text, from) {
+        return (from + 1).min(text.len());
     }
-}
-
-fn adjust_word_step(text: &str, range: Range) -> Range {
-    let range_text = range.slice(text);
-    if let Some(nl_pos) = range_text.find('\n') {
-        let trimmed = range_text[..nl_pos].trim_end();
-        // Don't trim to empty — yw on an empty line should still yank "\n"
-        if trimmed.is_empty() && nl_pos == 0 {
-            return range;
+    let class_at = |at: usize| {
+        text[at..]
+            .chars()
+            .next()
+            .map(|c| CharClass::classify(c, kind, word_chars))
+    };
+    let skip = |mut at: usize, class: Option<CharClass>| {
+        while !is_line_end(text, at) && class_at(at) == class {
+            at = after_char(text, at);
         }
-        range.with_end(range.start().saturating_add_raw(trimmed.len()))
-    } else {
-        range
+        at
+    };
+    let blank = Some(CharClass::Whitespace);
+    let class = class_at(from);
+    let mut at = after_char(text, from);
+    if class != blank {
+        at = skip(at, class);
     }
+    skip(at, blank)
+}
+
+/// The range of an operator with `w` from `cursor` to `end`. At a line's end
+/// the motion is inclusive of its last character (normal.c
+/// `adjust_cursor()`), and `motion_target` is that character.
+fn word_range(text: &str, cursor: usize, end: usize) -> RangeResult {
+    let range = Range::from_raw(cursor, end);
+    if end > cursor && is_line_end(text, end) && !text[..end].ends_with('\n') {
+        let last = crate::primitives::text_util::prev_char_boundary(text, end);
+        return RangeResult::new(range, MotionType::CharWise).with_motion_target(last);
+    }
+    let (range, motion_type, promoted) =
+        maybe_promote_to_linewise(text, range, MotionType::CharWise, true);
+    let result = if promoted {
+        RangeResult::promoted(range, motion_type)
+    } else {
+        RangeResult::new(range, motion_type)
+    };
+    result.with_motion_target(end)
+}
+
+/// The range of a forward word motion from `cursor` that has to stop at
+/// `line_end`, the end of its line, and went on to `past`. `None` when it
+/// stopped there itself. On an empty line it is what one `w` takes.
+pub(crate) fn range_on_line(
+    text: &str,
+    cursor: usize,
+    line_end: usize,
+    past: usize,
+) -> Option<RangeResult> {
+    let empty = cursor == line_end && (cursor == 0 || text[..cursor].ends_with('\n'));
+    let end = if empty {
+        (line_end + 1).min(text.len())
+    } else {
+        line_end
+    };
+    (past > end).then(|| word_range(text, cursor, end))
+}
+
+/// Whether the character at `cursor` is the last of its word, where the
+/// first step of `cw` stays (textobject.c `end_word()` with `stop`).
+pub(crate) fn is_word_end(
+    text: &str,
+    cursor: usize,
+    kind: WordKind,
+    word_chars: &crate::primitives::WordCharSet,
+) -> bool {
+    use crate::commands::helpers::CharClass;
+    let class_at = |at: usize| {
+        text[at..]
+            .chars()
+            .next()
+            .map(|c| CharClass::classify(c, kind, word_chars))
+    };
+    let next = after_char(text, cursor);
+    is_line_end(text, next) || class_at(next) != class_at(cursor)
+}
+
+/// The range of `cw` that stays on the character at `cursor`.
+pub(crate) fn char_range(text: &str, cursor: usize) -> RangeResult {
+    RangeResult::new(
+        Range::from_raw(cursor, after_char(text, cursor)),
+        MotionType::CharWise,
+    )
+    .with_motion_target(cursor)
 }
 
 /// Result of mark range computation.
@@ -562,116 +628,6 @@ pub fn compute_mark_range(
         MarkRangeResult {
             range: final_range,
             motion_type: final_type,
-        }
-    }
-}
-
-/// Adjust end for `WordForward`/`WORDForward` motions when the target is
-/// at or near the end of the buffer.
-///
-/// When the motion lands at the last char because it was **clamped**
-/// (cursor was already in/on the last word and `w` couldn't advance),
-/// extend `end` to `text.len()` to include the entire last word.
-///
-/// Does **not** extend when:
-/// - The motion naturally landed on the last word start from an earlier
-///   position (e.g., `3dw` from `"d e f g"` naturally lands on `"g"`).
-/// - The target is a different non-whitespace word class (e.g., `"old;"`
-///   where `w` lands on `";"`, a valid word boundary).
-#[must_use]
-fn adjust_word_forward_at_eof(
-    text: &str,
-    start: usize,
-    end: usize,
-    target: usize,
-    motion: &Motion,
-    _count: u32,
-    word_chars: &crate::primitives::WordCharSet,
-) -> usize {
-    use crate::commands::helpers::CharClass;
-
-    // Find the byte offset of the last character (char-boundary safe).
-    let last_char = if text.is_empty() {
-        return end;
-    } else {
-        crate::commands::helpers::prev_char_boundary(text, text.len())
-    };
-    if target < last_char {
-        return end;
-    }
-
-    // The `w` motion hit the last character, meaning no further word start
-    // exists.  Vim's rule: when the `w` motion used in an operator cannot
-    // find a next word start (it ends up on the last char), extend the
-    // deletion to end-of-buffer — unless the target char starts a new word
-    // class different from the cursor's class (e.g., `dw` on `abc{` where
-    // target lands on `{`).
-
-    let word_kind = if matches!(motion, Motion::WORDForward) {
-        WordKind::WORD
-    } else {
-        WordKind::Word
-    };
-
-    let target_char = text[target..].chars().next();
-    let target_is_different_word_class = target_char.is_some_and(|tc| {
-        let tc_class = CharClass::classify(tc, word_kind, word_chars);
-        tc_class != CharClass::Whitespace && {
-            let cursor_class = text[start..]
-                .chars()
-                .next()
-                .map(|c| CharClass::classify(c, word_kind, word_chars));
-            Some(tc_class) != cursor_class
-        }
-    });
-
-    // When target is on a different word class, the motion legitimately
-    // stopped at a word boundary — don't extend.
-    if target_is_different_word_class {
-        return end;
-    }
-
-    // Check if the `w` motion actually found a valid next word start at
-    // the target position, rather than just clamping to the last char.
-    // If target is at a valid word start (preceded by whitespace or a class
-    // change), the motion succeeded and we should NOT extend.
-    // This handles `dw` on "d" in "d e" (target='e' is a valid word start)
-    // and `3dw.` on "d e f g" (target='g' is a valid word start after 3 jumps).
-    if target > 0 {
-        let prev_pos = crate::commands::helpers::prev_char_boundary(text, target);
-        let prev_class = text[prev_pos..]
-            .chars()
-            .next()
-            .map(|c| CharClass::classify(c, word_kind, word_chars));
-        let target_class_val = target_char.map(|c| CharClass::classify(c, word_kind, word_chars));
-        let target_is_word_start = prev_class
-            .is_some_and(|pc| target_class_val.is_some_and(|tc| tc != pc || pc.is_whitespace()));
-        if target_is_word_start && target_class_val.is_some_and(|tc| tc != CharClass::Whitespace) {
-            return end;
-        }
-    }
-
-    // Check if the operation stays within a single line.  When the cursor
-    // is on the last line (no \n after cursor), Vim extends `dw` to the
-    // end of the buffer.  When the cursor is NOT on the last line, `dw`
-    // only extends within the line.
-    let after_cursor = &text[start..];
-    let on_last_line = !after_cursor.contains('\n');
-
-    if on_last_line {
-        text.len()
-    } else {
-        // Multi-line case: extend to end of current line (including
-        // the newline), but only if the region between cursor and
-        // target doesn't cross a line boundary.
-        let region = &text[start..=target.min(text.len().saturating_sub(1))];
-        if region.contains('\n') {
-            end
-        } else {
-            // Same line — extend to end of line
-            text[start..]
-                .find('\n')
-                .map_or(text.len(), |nl| start + nl + 1)
         }
     }
 }

@@ -550,20 +550,20 @@ neovim_test!(operators, yank_2j_paste_at_end, "one\ntwo\nthree\nfour\n", "y2jGp"
 // Bug hunt: dG from line 1
 neovim_test!(operators, dG_from_line_1, "first\nsecond\nthird\nfourth\nfifth\n", cursor(1, 0), "dG");
 
-neovim_test!(operators, d_brace_last_paragraph_trailing_newline, "aaa\nbbb\n", cursor(1, 0), "d}");
+neovim_test!(operators, d_brace_last_paragraph_trailing_newline, "aaa\nbbb\n\n", cursor(1, 0), "d}");
 neovim_test!(operators, d_brace_last_paragraph_trailing_newline_undo, "aaa\nbbb\n", cursor(1, 0), "d}u");
-neovim_test!(operators, d_brace_after_blank_trailing_newline, "aaa\nbbb\n\nccc\nddd\n", cursor(3, 0), "d}");
+neovim_test!(operators, d_brace_after_blank_trailing_newline, "aaa\nbbb\n\nccc\nddd\n\n", cursor(3, 0), "d}");
 neovim_test!(operators, y_brace_after_blank_trailing_newline, "aaa\nbbb\n\nccc\nddd\n", cursor(3, 0), "y}");
 neovim_test!(operators, y_brace_after_blank_trailing_newline_paste, "aaa\nbbb\n\nccc\nddd\n", cursor(3, 0), "y}P");
 neovim_test!(operators, c_brace_after_blank_trailing_newline, "aaa\nbbb\n\nccc\nddd\n", cursor(3, 0), "c}x<Esc>");
 neovim_test!(operators, y_open_brace_from_empty_last_line, "\naaa\n\n\nbbb\n", cursor(5, 0), "y{");
 neovim_test!(operators, d_open_brace_from_empty_last_line, "\naaa\n\n\nbbb\n", cursor(5, 0), "d{");
-neovim_test!(operators, d_brace_three_lines_trailing_newline, "a\nb\nc\n", cursor(1, 0), "d}");
-neovim_test!(operators, d_brace_blank_lines_trailing_newline, "abc\n\n\n", cursor(2, 0), "d}");
-neovim_test!(operators, d_brace_from_blank_to_empty_last_line, "aaa\n\nccc\n", cursor(1, 0), "d}");
-neovim_test!(operators, d_brace_blank_space_lines, " \n \n", cursor(1, 0), "d}");
-neovim_test!(operators, d2_brace_blank_space_lines, " \n \n", cursor(1, 0), "d2}");
-neovim_test!(operators, count_d_brace_blank_space_lines, " \n \n", cursor(1, 0), "2d}");
+neovim_test!(operators, d_brace_three_lines_trailing_newline, "a\nb\nc\n\n", cursor(1, 0), "d}");
+neovim_test!(operators, d_brace_blank_lines_trailing_newline, "abc\n\n\n\n", cursor(2, 0), "d}");
+neovim_test!(operators, d_brace_from_blank_to_empty_last_line, "aaa\n\nccc\n\n", cursor(1, 0), "d}");
+neovim_test!(operators, d_brace_blank_space_lines, " \n \n\n", cursor(1, 0), "d}");
+neovim_test!(operators, d2_brace_blank_space_lines, " \n \n\n", cursor(1, 0), "d2}");
+neovim_test!(operators, count_d_brace_blank_space_lines, " \n \n\n", cursor(1, 0), "2d}");
 neovim_test!(operators, dd_on_empty_last_line, "a\nb\n", cursor(2, 0), "dd");
 neovim_test!(operators, yyp_above_empty_last_line, "a\nb\n", cursor(1, 0), "yyp");
 neovim_test!(operators, dG_to_empty_last_line, "a\nb\nc\n", cursor(1, 0), "dG");
@@ -581,9 +581,9 @@ neovim_test!(operators, d_force_charwise_open_paren_from_col0, "a b. c\nd e\n", 
 neovim_test!(operators, c_force_charwise_close_paren_to_col0, "a b.\ne f.\ng\n", cursor(0, 2), "cv)X<Esc>");
 neovim_test!(operators, y_force_charwise_close_paren_to_col0_paste, "a b.\ne f.\ng\n", cursor(0, 2), "yv)P");
 neovim_test!(operators, d_force_charwise_close_paren_count, "a b.\ne f.\ng\n", cursor(0, 2), "dv2)");
-neovim_test!(operators, yj_blank_to_empty_last_line_paste, "a\n\n\n", cursor(2, 0), "yjP");
-neovim_test!(operators, dd2_blank_to_empty_last_line_paste, "a\n\n\n", cursor(2, 0), "2ddP");
-neovim_test!(operators, yG_blank_to_empty_last_line_paste, "a\n\n\n", cursor(2, 0), "yGP");
+neovim_test!(operators, yj_blank_to_empty_last_line_paste, "a\n\n\n\n", cursor(2, 0), "yjP");
+neovim_test!(operators, dd2_blank_to_empty_last_line_paste, "a\n\n\n\n", cursor(2, 0), "2ddP");
+neovim_test!(operators, yG_blank_to_empty_last_line_paste, "a\n\n\n\n", cursor(2, 0), "yGP");
 neovim_test!(operators, dG_blank_to_empty_last_line_paste, "a\n\n\n", cursor(2, 0), "dGP");
 
 // textobject.c fwd_word() with `eol`: the last step stays on its line.
@@ -597,3 +597,45 @@ neovim_test!(operators, join_two_empty_lines, "a\n\n\nb", "jJ");
 neovim_test!(operators, join_empty_into_the_last_line, "x\n\n", "jJ");
 neovim_test!(operators, gJ_empty_into_the_last_line, "x\n\n", "jgJ");
 neovim_test!(operators, visual_join_empty_into_the_last_line, "x\n\n", "jVjJ");
+
+// A `w` stops at the end of the line in its last step (textobject.c
+// `fwd_word()` with `eol`).
+neovim_test!(operators, dw_last_word_before_empty_line_keeps_indent, "  bb\n\nx", cursor(0, 2), "dw");
+neovim_test!(operators, yw_last_word_before_empty_line, "  return\n\nx", cursor(0, 2), "yw");
+neovim_test!(operators, dw_last_word_takes_trailing_blanks, "foo bar  \n  x", cursor(0, 4), "dw");
+neovim_test!(operators, yw_last_word_takes_trailing_blanks, "foo bar  \n  x", cursor(0, 4), "yw");
+neovim_test!(operators, d2w_ends_on_empty_line, "foo bar  \n\nx", cursor(0, 4), "d2w");
+neovim_test!(operators, y2w_from_indent_ends_on_empty_line, "  bar\n\nx", cursor(0, 2), "y2w");
+neovim_test!(operators, d99w_past_end_multibyte, "a\nbé", "d99w");
+neovim_test!(operators, d99W_past_end_multibyte, "x a\nb é", cursor(0, 2), "d99W");
+neovim_test!(operators, c2w_goes_over_empty_line, "foo\n\nbar x", "c2wZ<Esc>");
+neovim_test!(operators, dvw_last_word_is_exclusive, "foo bar\nx", cursor(0, 4), "dvw");
+neovim_test!(operators, dVw_takes_the_whole_line, "abc def\nx", cursor(0, 5), "dVw");
+neovim_test!(operators, shift_w_last_line_after_empty_line, "x\n\n\ty_z\n", cursor(2, 1), ":set noet ts=8 sw=8<CR>>w");
+neovim_test!(operators, gu_underscore_last_line_undo_multibyte, "€\nÉ", cursor(1, 0), "gu_u");
+neovim_test!(operators, join_empty_line_multibyte, "a字\n\nx", "J");
+neovim_test!(operators, gp_at_end_of_text_multibyte, "é", "ylgp");
+neovim_test!(operators, c2w_from_empty_line_is_linewise, "\n\n x\na", "c2wZ<Esc>");
+neovim_test!(operators, join_sets_curswant_in_columns, "€€€\nx\n123456789", "Jj");
+neovim_test!(operators, another_operator_cancels_yank, "foo bar baz", "y>w");
+neovim_test!(operators, another_operator_cancels_format, "foo bar baz", "gq<w");
+neovim_test!(operators, x_cancels_delete, "foo bar baz", "dxw");
+neovim_test!(operators, case_operator_cancels_delete, "foo bar baz", "dgUw");
+neovim_test!(operators, cc3_from_empty_line_to_the_last, "a\n\n\nb", cursor(1, 0), "3ccZ<Esc>");
+neovim_test!(operators, yy3_from_empty_line_to_the_last, "a\n\n\nb", cursor(1, 0), "3yyp");
+neovim_test!(operators, dG_below_empty_first_line, "\nx\ny", cursor(1, 0), "dG");
+neovim_test!(operators, dd_last_line_below_empty_line, "a\n\nb\n\nc", cursor(4, 0), "dd");
+neovim_test!(operators, d3w_from_three_empty_lines, "\n\n\nx", "d3w");
+neovim_test!(operators, dvw_on_an_empty_line_takes_its_break, "\n\nx", "dvw");
+neovim_test!(operators, dve_to_column_0_keeps_the_break, "ab\nx", cursor(0, 1), "dve");
+neovim_test!(operators, d2ge_from_an_empty_line_is_linewise, "\t\tBb\n\n-.\nx", cursor(1, 0), "d2ge");
+neovim_test!(operators, dd_on_the_last_text_line, "aa\nbb\ncc\n", cursor(2, 0), "dd");
+neovim_test!(operators, dd_on_the_last_line_of_a_function, "func a():\n\tpass\n\nfunc b():\n\tpass\n", cursor(4, 0), "dd");
+neovim_test!(operators, ddP_on_the_last_text_line, "aa\nbb\ncc\n", cursor(2, 0), "ddP");
+neovim_test!(operators, dd2_to_the_last_text_line, "aa\nbb\ncc\n", cursor(1, 0), "2dd");
+neovim_test!(operators, dj_to_the_last_text_line, "aa\nbb\ncc\n", cursor(1, 0), "dj");
+neovim_test!(operators, dk_from_the_last_text_line, "aa\nbb\ncc\n", cursor(2, 0), "dk");
+neovim_test!(operators, dd_repeated_on_the_last_text_line, "aa\nbb\ncc\n", cursor(2, 0), "dd.");
+neovim_test!(operators, dd_redone_on_the_last_text_line, "aa\nbb\ncc\n", cursor(2, 0), "ddu<C-r>");
+neovim_test!(operators, cc_on_the_last_text_line, "aa\nbb\ncc\n", cursor(2, 0), "ccZ<Esc>");
+neovim_test!(operators, cap_on_the_last_paragraph_takes_the_blank_line_above, "aa\n\nbb\n", cursor(2, 0), "capZ<Esc>");

@@ -265,3 +265,4 @@ neovim_test!(search, chained_no_trailing_delim, "foo bar baz", "/bar;?foo<CR>");
 
 // Chain where intermediate segment fails — cursor should stay put
 neovim_test!(search, chained_intermediate_fails, "foo hello world", "/foo/;?zzz<CR>");
+neovim_test!(search, visual_failed_search_stays_visual, "a\nb\nc", "V/zz<CR>jd");
