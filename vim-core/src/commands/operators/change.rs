@@ -10,7 +10,7 @@
 //!
 //! This is essentially delete + enter insert mode.
 
-use super::types::{extract_range_text, normalize_linewise_register, OperatorContext};
+use super::types::{extract_range_text, linewise_register, OperatorContext};
 use crate::commands::CommandResult;
 use crate::effects::Effects;
 use crate::primitives::InsertEntryType;
@@ -116,7 +116,7 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
         // (so that a linewise delete doesn't leave a trailing \n).
         // For *change* this is wrong: we want to keep the preceding newline
         // and just replace the line content.  Detect and skip it.
-        if start_offset < end_offset && super::types::has_leading_separator(ctx.text, ctx.range) {
+        if start_offset < end_offset && ctx.has_leading_break() {
             start_offset += 1;
         }
 
@@ -144,7 +144,7 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
     // Uses shared linewise normalization (handles EOF separator vs blank line content).
     let raw_text = extract_range_text(ctx.text, ctx.range);
     let register_text = if ctx.is_linewise() {
-        normalize_linewise_register(raw_text.as_str(), ctx.text, ctx.range)
+        linewise_register(raw_text.as_str(), ctx.has_leading_break())
     } else {
         std::borrow::Cow::Owned(raw_text.to_string())
     };

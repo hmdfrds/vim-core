@@ -120,6 +120,11 @@ pub struct OperatorContext<'text> {
     /// Neovim's `motion_force == NUL` check in `op_delete`).
     pub force_applied: bool,
 
+    /// Whether a linewise range starts with the line break that ends the
+    /// line before it, rather than with an empty line. `None` when only the
+    /// text can tell.
+    pub leading_break: Option<bool>,
+
     /// Whether `virtualedit` contains "block" or "all".
     /// When true, block visual operations pad short lines with spaces.
     pub virtualedit_block: bool,
@@ -176,6 +181,7 @@ impl<'text> OperatorContext<'text> {
             tree: None,
             end_adjusted: false,
             force_applied: false,
+            leading_break: None,
             virtualedit_block: false,
         }
     }
@@ -237,6 +243,7 @@ impl<'text> OperatorContext<'text> {
             tree: None,
             end_adjusted: false,
             force_applied: false,
+            leading_break: None,
             virtualedit_block: false,
         }
     }
@@ -255,6 +262,20 @@ impl<'text> OperatorContext<'text> {
     pub const fn with_force_applied(mut self, applied: bool) -> Self {
         self.force_applied = applied;
         self
+    }
+
+    /// Builder method: set [`leading_break`](Self::leading_break).
+    #[inline]
+    #[must_use]
+    pub const fn with_leading_break(mut self, leading: Option<bool>) -> Self {
+        self.leading_break = leading;
+        self
+    }
+
+    /// Whether the range starts with the break of the line before it.
+    pub(crate) fn has_leading_break(&self) -> bool {
+        self.leading_break
+            .unwrap_or_else(|| has_leading_separator(self.text, self.range))
     }
 
     /// Builder method: enable virtualedit=block padding.
@@ -608,9 +629,16 @@ pub fn normalize_linewise_register<'a>(
     full_text: &str,
     range: Range,
 ) -> std::borrow::Cow<'a, str> {
-    use std::borrow::Cow;
+    linewise_register(extracted, has_leading_separator(full_text, range))
+}
 
-    let is_leading_separator = has_leading_separator(full_text, range);
+/// The lines of `extracted`, without the line break before them when it
+/// starts with one, and with one after the last.
+pub(crate) fn linewise_register(
+    extracted: &str,
+    is_leading_separator: bool,
+) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
 
     // SAFETY: '\n' is always 1 byte in UTF-8, so &text[1..] is valid.
     let content = if is_leading_separator {

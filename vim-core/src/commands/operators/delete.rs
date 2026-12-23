@@ -15,9 +15,7 @@
 //! - If <1 line deleted: updates `"` and `-`
 //! - If register specified: only updates that register
 
-use super::types::{
-    cursor_after_delete, extract_range_text, normalize_linewise_register, OperatorContext,
-};
+use super::types::{cursor_after_delete, extract_range_text, linewise_register, OperatorContext};
 use crate::commands::CommandResult;
 use crate::effects::Effects;
 use crate::primitives::MarkName;
@@ -57,7 +55,7 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
     // Handles EOF edge case (leading \n separator vs blank line content)
     // and guarantees trailing \n.
     let register_text = if ctx.is_linewise() {
-        normalize_linewise_register(deleted_text.as_str(), ctx.text, ctx.range)
+        linewise_register(deleted_text.as_str(), ctx.has_leading_break())
     } else {
         std::borrow::Cow::Owned(deleted_text.to_string())
     };

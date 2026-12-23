@@ -13,7 +13,7 @@
 //! - Always updates `"` (unnamed) and `0` (yank register)
 //! - If register specified: only updates that register
 
-use super::types::{extract_range_text, normalize_linewise_register, OperatorContext};
+use super::types::{extract_range_text, linewise_register, OperatorContext};
 use crate::commands::CommandResult;
 use crate::effects::Effects;
 use crate::primitives::{MarkName, MotionType, Offset};
@@ -40,10 +40,9 @@ pub fn execute(ctx: &OperatorContext<'_>) -> CommandResult {
     // Uses shared linewise normalization (handles EOF separator vs blank line content).
     let yanked_text = extract_range_text(ctx.text, ctx.range);
     let yanked_text = if is_linewise {
-        crate::VimString::from(normalize_linewise_register(
+        crate::VimString::from(linewise_register(
             yanked_text.as_str(),
-            ctx.text,
-            ctx.range,
+            ctx.has_leading_break(),
         ))
     } else {
         yanked_text

@@ -270,6 +270,16 @@ fn include_hidden_lines(
     result.range = crate::primitives::Range::from_raw(start, end);
 }
 
+/// Whether a range of whole lines from `first` that starts at `start` starts
+/// with the line break before them. One of empty lines only that ends with
+/// the empty line after the final line break (`to_end`) keeps the break: it
+/// stands for that line, which has none.
+fn leading_break_of(text: &str, start: usize, first: usize, to_end: bool) -> Option<bool> {
+    let stands_for_last =
+        to_end && text.ends_with('\n') && text[first..].bytes().all(|b| b == b'\n');
+    (!stands_for_last).then_some(start < first)
+}
+
 /// Dispatch an operator applied via a motion (e.g., `dw`, `cw`, `y3j`).
 ///
 /// Encapsulates the full flow:
@@ -554,6 +564,17 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
         }
     };
 
+    let mut leading_break = None;
+    if final_motion_type.is_line_wise() {
+        // Whole lines start at the first line, or at the break before it.
+        let (at, to) = (cursor.get(), range_result.motion_target);
+        let first = crate::commands::helpers::line_start_for_offset(text, at.min(to));
+        let start = final_range.start().get();
+        if start == first || start + 1 == first {
+            leading_break = leading_break_of(text, start, first, at.max(to) >= text.len());
+        }
+    }
+
     let mut op_ctx = OperatorContext::new(
         text,
         final_range,
@@ -570,7 +591,8 @@ pub fn dispatch_operator_with_motion(input: &OperatorMotionInput<'_>) -> Command
     .with_format_options(input.options)
     .with_commentstring(input.options.commentstring())
     .with_sticky_column(input.sticky_column)
-    .with_force_applied(input.force_type.is_some());
+    .with_force_applied(input.force_type.is_some())
+    .with_leading_break(leading_break);
 
     if let Some(provider) = input.custom_operators {
         op_ctx = op_ctx.with_custom_operators(provider);
@@ -814,7 +836,14 @@ pub fn dispatch_operator_line(input: &OperatorLineInput<'_>) -> CommandResult {
     .with_textwidth(textwidth)
     .with_format_options(options)
     .with_commentstring(commentstring)
-    .with_sticky_column(input.sticky_column);
+    .with_sticky_column(input.sticky_column)
+    .with_leading_break(leading_break_of(
+        text,
+        range.start().get(),
+        range_result.range.start().get(),
+        crate::commands::helpers::line_of(text, cursor) + count as usize
+            >= crate::commands::helpers::line_count(text),
+    ));
 
     // Format operators (gqq, gww) use text-object cursor placement:
     // cursor goes to start of range rather than preserving column.
@@ -979,6 +1008,7 @@ pub fn dispatch_operator_mark(input: &OperatorMarkInput<'_>) -> CommandResult {
         1,
         Offset::new(cursor),
     )
+    .with_leading_break(linewise.then_some(range.start() < mark_result.range.start()))
     .with_motion_target({
         if linewise {
             // For 'a (linewise mark), motion goes to first non-blank of mark's line
