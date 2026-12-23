@@ -1044,13 +1044,13 @@ proptest! {
         select in prop::collection::vec(prop::sample::select(SELECT), 1..5),
         key in prop::sample::select(TYPED),
         dot in any::<bool>(),
+        end in prop::sample::select(&["end", ""][..]),
     ) {
         let go = |(line, col): Cell| {
             let right = if col > 0 { format!("{col}l") } else { String::new() };
             format!("{}G0{right}", line + 1)
         };
-        // The last line has text: a final line break starts no line.
-        let text = format!("{}\nend", lines.join("\n"));
+        let text = format!("{}\n{end}", lines.join("\n"));
         let mut s = editor(&text);
         press(&mut s, &format!(":set noautoindent<CR>{}qa{enter}", go(start)));
         let from = cell(&text, s.host().cursor);
@@ -1064,7 +1064,7 @@ proptest! {
         let last = *select.last().unwrap();
 
         let before = s.host().text.clone();
-        prop_assume!(!before.ends_with('\n') && !before.is_empty());
+        prop_assume!(!before.is_empty());
         press(&mut s, &go(again));
         let mut at = s.host().cursor;
         // `.` inserts at the cursor: a caret move starts the record again as
@@ -1151,12 +1151,13 @@ proptest! {
         caret_at_end in any::<bool>(),
         dot in any::<bool>(),
         twice in any::<bool>(),
+        last in prop::sample::select(&["end", ""][..]),
     ) {
         let go = |(line, col): Cell| {
             let right = if col > 0 { format!("{col}l") } else { String::new() };
             format!("{}G0{right}", line + 1)
         };
-        let text = format!("{}\nend", lines.join("\n"));
+        let text = format!("{}\n{last}", lines.join("\n"));
         let mut s = editor(&text);
         press(&mut s, ":sethandler <lt>C-x> i:host<CR>:set noautoindent<CR>");
         press(&mut s, &format!("{}qai", go(start)));
@@ -1184,7 +1185,7 @@ proptest! {
         let (back, forward) = (size(&text[from..caret], true), size(&text[caret..to], false));
         for _ in 0..=usize::from(twice) {
             let before = s.host().text.clone();
-            prop_assume!(!before.ends_with('\n') && !before.is_empty());
+            prop_assume!(!before.is_empty());
             press(&mut s, &go(again));
             let at = s.host().cursor;
             let (a, b) = (side(&before, at, back, true), side(&before, at, forward, false));
@@ -1216,6 +1217,25 @@ fn a_replayed_line_cut_takes_one_line() {
         }
         press(&mut s, replay);
         assert_eq!(s.host().text, "cd\n0123456789012", "{replay}");
+    }
+}
+
+/// The empty line after the last line break is a line the cut can end on.
+#[test]
+fn a_replayed_line_cut_above_the_empty_last_line() {
+    for (enter, replay) in [("i", "j0."), ("qai", "j0@a")] {
+        let mut s = editor("aa\nbb\ncc\n");
+        press(&mut s, ":sethandler <lt>C-x> i:host<CR>");
+        press(&mut s, enter);
+        s.host_mut().splice(0, 3, "");
+        let key = parse_keys_from_string("<C-x>")[0];
+        let _ = s.reconcile_typed_edit(typed(0, 3, "", 0), key);
+        press(&mut s, "<Esc>");
+        if enter == "qai" {
+            press(&mut s, "q");
+        }
+        press(&mut s, replay);
+        assert_eq!(s.host().text, "bb\n", "{replay}");
     }
 }
 

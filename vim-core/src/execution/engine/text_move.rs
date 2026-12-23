@@ -75,8 +75,8 @@ fn char_offset(line: &str, n: usize) -> usize {
 }
 
 /// The start of the line `lines` lines from that of `at`, stopped at the
-/// first and last line of `text`. A final line break ends the last line
-/// and starts none.
+/// first and last line of `text`, the empty one after a final line break
+/// included.
 fn line_from(text: &str, at: usize, lines: i64) -> usize {
     let mut start = line_start_for_offset(text, at);
     for _ in 0..lines.unsigned_abs() {
@@ -85,7 +85,7 @@ fn line_from(text: &str, at: usize, lines: i64) -> usize {
                 .checked_sub(1)
                 .map(|end| line_start_for_offset(text, end))
         } else {
-            Some(line_end_for_offset(text, start) + 1).filter(|&next| next < text.len())
+            Some(line_end_for_offset(text, start) + 1).filter(|&next| next <= text.len())
         };
         let Some(next) = next else {
             break;
@@ -307,10 +307,16 @@ mod tests {
         assert_eq!(down.to_string(), "2j2");
         assert_eq!(down.from(TEXT, 0), 11);
         assert_eq!(down.from(TEXT, 8), 20, "one line left");
-        assert_eq!(down.from(TEXT, 21), 21, "none left");
+        assert_eq!(
+            down.from(TEXT, 21),
+            23,
+            "the empty line after the last line break"
+        );
+        assert_eq!(down.from(TEXT, 23), 23, "none left");
         let up = TextMove::between(TEXT, 11, 2, None);
         assert_eq!(up.to_string(), "-2j2");
         assert_eq!(up.from(TEXT, 19), 8);
+        assert_eq!(up.from(TEXT, 23), 11, "from the empty last line");
         assert_eq!(up.from(TEXT, 1), 1, "none left");
     }
 
@@ -349,9 +355,11 @@ mod tests {
             (0, 9, 0, 7, 0),
             (3, 0, 1, 8, 3),
             (9, 2, 1, 20, 8),
-            (18, 2, 1, 20, 13),
-            (18, 9, 2, 22, 8),
-            (18, 2, 9, 20, 5),
+            (18, 2, 1, 23, 13),
+            (18, 9, 2, 23, 8),
+            (18, 2, 9, 23, 5),
+            (20, 0, 1, 23, 17),
+            (23, 0, 1, 23, 22),
         ] {
             let tag = format!("{chars} {lines} from {at}");
             assert_eq!(reach_forward(TEXT, at, chars, lines), forward, "{tag}");
