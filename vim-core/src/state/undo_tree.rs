@@ -64,6 +64,9 @@ pub struct NodeInfo {
     /// See [`joined`](Self::joined).
     #[cfg_attr(feature = "serde", serde(default))]
     joined: bool,
+    /// See [`goes_on`](Self::goes_on).
+    #[cfg_attr(feature = "serde", serde(default))]
+    goes_on: bool,
 }
 
 impl NodeInfo {
@@ -73,6 +76,16 @@ impl NodeInfo {
     #[must_use]
     pub const fn joined(&self) -> bool {
         self.joined
+    }
+
+    /// Whether the change of the node has another node after it, which is
+    /// then [`joined`](Self::joined) to this one. No undo or redo stops at
+    /// this node, and [`UndoTree::goto_sequence`] with its number goes to the
+    /// end of the change.
+    #[inline]
+    #[must_use]
+    pub const fn goes_on(&self) -> bool {
+        self.goes_on
     }
 
     /// Node identifier.
@@ -1861,9 +1874,7 @@ impl UndoTree {
         let is_at_save_point = node.save_nr > 0;
         let below = node.redo_replaces.as_ref().map(|r| (r.range.end, r.delta));
         let (timestamp, save_nr) = (node.timestamp, node.save_nr);
-        let goes_on = self
-            .resolve_redo_child(child_id)
-            .is_some_and(|next| self.nodes[next.index()].joined);
+        let goes_on = self.goes_on(child_id);
         self.note_arrival(timestamp, (save_nr > 0).then_some(save_nr));
 
         self.last_was_undo = true;
@@ -2015,6 +2026,7 @@ impl UndoTree {
             timestamp: node.timestamp,
             depth: node.depth,
             joined: node.joined,
+            goes_on: self.goes_on(id),
         })
     }
 
@@ -2034,6 +2046,7 @@ impl UndoTree {
             timestamp: 0,
             depth: 0,
             joined: false,
+            goes_on: false,
         })
     }
 

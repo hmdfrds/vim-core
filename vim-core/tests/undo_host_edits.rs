@@ -239,3 +239,34 @@ fn undo_of_the_text_typed_after_an_edit_restores_a_local_mark() {
     assert_eq!(s.text(), "zero\ntwo\nthree four\nfive\n");
     assert_eq!(s.mark('a'), Some(21));
 }
+
+/// Both nodes of a change of two say so, before and after its undo.
+#[test]
+fn a_node_says_that_its_change_goes_on() {
+    for keys in ["x:1m3<CR>", "xx:undojoin|normal x<CR>"] {
+        let mut s = TestSession::new(TEXT);
+        s.feed(keys);
+        let second = current(&s);
+        let first = info(&s, second).parent().expect("a parent");
+        let before = info(&s, first).parent().expect("a change before");
+        let check = |s: &TestSession, when: &str| {
+            let of = |node| (info(s, node).joined(), info(s, node).goes_on());
+            assert_eq!(of(before), (false, false), "{keys} {when}");
+            assert_eq!(of(first), (false, true), "{keys} {when}");
+            assert_eq!(of(second), (true, false), "{keys} {when}");
+        };
+        check(&s, "made");
+        s.feed("u");
+        assert_eq!(current(&s), before, "{keys}");
+        check(&s, "undone");
+        s.feed("<C-r>");
+        assert_eq!(current(&s), second, "{keys}");
+        check(&s, "redone");
+
+        let host = host_edit(&mut s, (0, 0, "!"));
+        check(&s, "with a host edit after it");
+        assert!(!info(&s, host).joined() && !info(&s, host).goes_on());
+        s.feed("u");
+        assert_eq!(current(&s), second, "{keys}");
+    }
+}

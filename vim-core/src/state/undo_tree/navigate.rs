@@ -252,6 +252,12 @@ impl UndoTree {
         id
     }
 
+    /// Whether the change of `id` has another node after it.
+    pub(super) fn goes_on(&self, id: NodeId) -> bool {
+        self.resolve_redo_child(id)
+            .is_some_and(|next| self.nodes[next.index()].joined)
+    }
+
     /// The last node of the change `id` is part of.
     pub(super) fn end_of_change(&self, mut id: NodeId) -> NodeId {
         while let Some(next) = self.resolve_redo_child(id) {
