@@ -658,7 +658,17 @@ impl VimEngine {
             self.state.set_change_start_mark_set(false);
             self.state.set_changelist_follow_next(true);
         }
+        // The host can have moved the cursor since the last command.
+        if !run.lost {
+            let cursor = crate::primitives::Offset::new(run.cursor);
+            self.state.set_undo_cursor_hint(cursor);
+        }
+        let joined = (output.changes == executor_ex::Changes::One)
+            .then(|| self.state.undo_tree_mut().begin_one_change());
         self.sync_line_effects(&mut output.effects, run);
+        if let Some(joined) = joined {
+            self.state.undo_tree_mut().end_one_change(joined);
+        }
         self.state.set_changelist_follow_next(false);
         if let Some(mode) = run.mode_after {
             self.state.set_mode(mode);

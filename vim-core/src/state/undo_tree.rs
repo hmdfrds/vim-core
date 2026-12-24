@@ -68,7 +68,7 @@ pub struct NodeInfo {
 
 impl NodeInfo {
     /// Whether the node is one change with its parent: an undo or a redo
-    /// never stops between them (`:undojoin`).
+    /// never stops between them (`:undojoin`, and the two halves of `:m`).
     #[inline]
     #[must_use]
     pub const fn joined(&self) -> bool {
@@ -596,6 +596,8 @@ struct Joining {
     /// They do, as with Vim's `b_u_synced` not set.
     /// [`sync`](UndoTree::sync) ends it.
     unsynced: bool,
+    /// The groups of the command that runs now are one change.
+    one_change: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -843,7 +845,19 @@ impl UndoTree {
 
     /// Whether the next group goes on with the last change.
     pub(crate) const fn is_unsynced(&self) -> bool {
+        self.joining.unsynced && !self.joining.one_change
+    }
+
+    /// The undo groups up to [`end_one_change`](Self::end_one_change) are one
+    /// change. Returns what to give it: whether `:undojoin` is in effect.
+    pub(crate) const fn begin_one_change(&mut self) -> bool {
+        self.joining.one_change = true;
         self.joining.unsynced
+    }
+
+    pub(crate) const fn end_one_change(&mut self, unsynced: bool) {
+        self.joining.one_change = false;
+        self.joining.unsynced = unsynced;
     }
 
     pub(crate) const fn begin_merge(&mut self) {
@@ -1404,6 +1418,7 @@ impl UndoTree {
     pub fn abandon_pending(&mut self) {
         self.pending = None;
         self.joining.unsynced = false;
+        self.joining.one_change = false;
         if self.replay.held {
             self.replay.held = false;
             self.merging = false;
@@ -1663,6 +1678,7 @@ impl UndoTree {
         if !joined {
             self.time_cur = timestamp.saturating_add(1);
         }
+        self.joining.unsynced |= self.joining.one_change;
         Some(id)
     }
 

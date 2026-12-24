@@ -319,10 +319,10 @@ fn apply_effect_moves_like_typed_keys_on_a_line_of_changes() {
     assert_eq!(left(&host), left(&typed));
 }
 
-/// One change of two nodes.
+/// One change of two nodes, by `:m` and by `:undojoin`.
 #[test]
 fn apply_effect_moves_like_typed_keys_over_joined_nodes() {
-    for keys in ["Gkx:undojoin|normal 2Gx<CR>"] {
+    for keys in ["x:1m3<CR>", "x:4m1<CR>", "Gkx:undojoin|normal 2Gx<CR>"] {
         let (mut typed, mut host) = pair(|| TestSession::new(TEXT), keys);
         for (key, to) in [("u", Move::Undo), ("<C-r>", Move::Redo), ("u", Move::Undo)] {
             typed.feed(key);

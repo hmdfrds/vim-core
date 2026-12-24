@@ -62,7 +62,7 @@ pub use key_interest::KeyInterestSet;
 pub use macro_replay::{parse_keys_from_string, MacroOutput};
 pub use public_api::HostMapping;
 mod drift;
-mod edited_text;
+pub(super) mod edited_text;
 pub(crate) mod fork;
 mod recording;
 mod shadow;
