@@ -96,6 +96,9 @@ pub fn compute_sentence_object(
     if at_line_start && at_line_end {
         Some(TextObjectRange::line(start, end))
     } else {
+        // An exclusive end in column 0 goes back over the line break
+        // (ops.c `do_pending_operator()`).
+        let end = start + text[start..end].trim_end_matches('\n').len();
         Some(TextObjectRange::char(start, end))
     }
 }

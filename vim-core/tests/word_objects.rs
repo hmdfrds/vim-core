@@ -242,3 +242,14 @@ fn a_subword_stays_on_its_line() {
     assert_eq!(after("a_cd\n_b", 2, "daS"), "a\n_b");
     assert_eq!(after("a_cd  \n\tb", 2, "daS"), "a_\n\tb");
 }
+
+/// `current_sent()` ends exclusive in column 0 of the next line, and
+/// `do_pending_operator()` goes back over the line break.
+#[test]
+fn a_sentence_inside_a_line_keeps_the_line_break() {
+    assert_eq!(after("A. B.\nC. D.", 3, "dis"), "A. \nC. D.");
+    assert!(after("A. B.\nC. D.", 3, "das").ends_with("\nC. D."));
+    assert_eq!(after("A. B.\n\nC. D.", 3, "dis"), "A. \n\nC. D.");
+    assert_eq!(after("A. B.\nC. D.", 3, "cisx<Esc>"), "A. x\nC. D.");
+    assert_eq!(after("A.\nC. D.", 0, "dis"), "C. D.");
+}
