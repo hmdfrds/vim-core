@@ -991,6 +991,7 @@ impl UndoTree {
         &mut self,
         cursor_before: Offset,
         marks: MarkSnapshot,
+        last_visual: Option<LastVisualInfo>,
         t0_text_len: Option<usize>,
         timestamp: u64,
     ) -> (bool, Option<NodeId>) {
@@ -1012,7 +1013,7 @@ impl UndoTree {
                 marks,
                 t0_text_len,
                 Mode::Normal,
-                None,
+                last_visual,
                 false,
             );
             (true, None)
@@ -1028,7 +1029,7 @@ impl UndoTree {
                 marks,
                 t0_text_len,
                 Mode::Normal,
-                None,
+                last_visual,
                 false,
             );
             (false, force_committed)

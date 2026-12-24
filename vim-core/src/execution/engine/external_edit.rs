@@ -313,11 +313,13 @@ impl VimEngine {
             let cursor_before = self.state.undo_cursor_hint();
             let t0_len = self.shadow.as_ref().map(|s| s.text().len());
             let timestamp = self.state.undo_timestamp_hint();
+            let last_visual = self.state.last_visual();
             let was_in_insert = self.state.mode().is_insert();
 
             let (broke_merge, force_committed) = self.state.undo_tree_mut().begin_external_group(
                 cursor_before,
                 marks_snapshot,
+                last_visual,
                 t0_len,
                 timestamp,
             );
@@ -356,10 +358,11 @@ impl VimEngine {
             if was_in_insert && force_committed.is_some() {
                 let new_t0 = self.shadow.as_ref().map(|s| s.text().len());
                 let last_visual = self.state.last_visual();
+                let marks = MarkSnapshot::capture(self.state.marks());
                 self.state.undo_tree_mut().begin_group(
                     caret_after,
                     crate::primitives::UndoCursorStrategy::FirstEdit,
-                    MarkSnapshot::new(),
+                    marks,
                     new_t0,
                     crate::primitives::Mode::Insert,
                     last_visual,
@@ -647,9 +650,11 @@ impl VimEngine {
             let cursor_before = self.state.undo_cursor_hint();
             let t0_len = self.shadow.as_ref().map(|s| s.text().len());
             let timestamp = self.state.undo_timestamp_hint();
+            let last_visual = self.state.last_visual();
             let (_broke_merge, force_committed) = self.state.undo_tree_mut().begin_external_group(
                 cursor_before,
                 marks_snapshot,
+                last_visual,
                 t0_len,
                 timestamp,
             );
@@ -685,10 +690,11 @@ impl VimEngine {
             // Re-open a continuation group for the ongoing INSERT session
             let new_t0 = None; // will be set after shadow update
             let last_visual = self.state.last_visual();
+            let marks = MarkSnapshot::capture(self.state.marks());
             self.state.undo_tree_mut().begin_group(
                 caret_after,
                 crate::primitives::UndoCursorStrategy::FirstEdit,
-                MarkSnapshot::new(),
+                marks,
                 new_t0,
                 crate::primitives::Mode::Insert,
                 last_visual,
@@ -699,10 +705,12 @@ impl VimEngine {
             let cursor_before = self.state.undo_cursor_hint();
             let t0_len = self.shadow.as_ref().map(|s| s.text().len());
             let timestamp = self.state.undo_timestamp_hint();
+            let last_visual = self.state.last_visual();
 
             let (broke_merge, force_committed) = self.state.undo_tree_mut().begin_external_group(
                 cursor_before,
                 marks_snapshot,
+                last_visual,
                 t0_len,
                 timestamp,
             );

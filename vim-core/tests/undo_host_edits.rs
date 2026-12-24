@@ -1,4 +1,4 @@
-//! The undo node of an edit the host made: its time.
+//! The undo node of an edit the host made: its time and its last Visual area.
 
 use vim_core::execution::{ExternalEdit, ExternalEditKind, VimEngine, VimHost};
 use vim_core::primitives::{NodeId, Range, UndoCursorStrategy};
@@ -157,4 +157,85 @@ fn an_edit_inside_an_insert_has_the_time() {
     let batch = [(0, 3, "ONE"), (11, 16, "THREE")];
     let node = host_batch(at(&mut s, 2000), &batch);
     assert_eq!(info(&s, node).timestamp(), 2000);
+}
+
+/// The mode `gv` starts and the `(anchor, head)` it selects.
+fn gv_area(s: &mut TestSession) -> (Mode, Option<(usize, usize)>) {
+    s.feed("gv");
+    let area = (s.mode(), s.session().selection_raw());
+    s.feed("<Esc>");
+    area
+}
+
+const WORD: (Mode, Option<(usize, usize)>) = (Mode::Visual(VisualType::Char), Some((4, 6)));
+const BLOCK: (Mode, Option<(usize, usize)>) = (Mode::Visual(VisualType::Block), Some((0, 5)));
+
+/// With `WORD` the last area before `changes` and `BLOCK` after them, each
+/// undo and redo swaps them (undo.c `u_undoredo()`, `uh_visual`, which
+/// `u_savecommon()` saves with every change).
+fn swaps_the_visual_area(name: &str, steps: usize, changes: impl FnOnce(&mut TestSession)) {
+    let mut s = TestSession::new(TEXT);
+    s.feed("viw<Esc>4G");
+    changes(&mut s);
+    assert_eq!(s.mode(), Mode::Normal, "{name}");
+    s.feed("gg0<C-v>jl<Esc>");
+    let changed = s.text().to_owned();
+    for _ in 0..steps {
+        s.feed("u");
+        assert_eq!(gv_area(&mut s), WORD, "{name}, undone");
+    }
+    assert_eq!(s.text(), "one\ntwo\nthree four\nfive\n", "{name}");
+    s.feed(&"<C-r>".repeat(steps));
+    assert_eq!(s.text(), changed, "{name}");
+    assert_eq!(gv_area(&mut s), BLOCK, "{name}, redone");
+}
+
+#[test]
+fn undo_and_redo_of_a_host_edit_restore_the_last_visual_area() {
+    swaps_the_visual_area("typed", 1, |s| {
+        s.feed("x");
+    });
+    swaps_the_visual_area("host edit", 1, |s| {
+        host_edit(s, (19, 23, "FIVE"));
+    });
+    swaps_the_visual_area("batch", 1, |s| {
+        host_batch(s, &[(8, 13, "THREE"), (19, 23, "FIVE")]);
+    });
+}
+
+#[test]
+fn undo_and_redo_of_an_edit_in_an_insert_restore_the_last_visual_area() {
+    swaps_the_visual_area("completion", 1, |s| {
+        s.feed("Aab");
+        edit_in_insert(s, (23, 25, "abcd"), ExternalEditKind::Completion);
+        s.feed("e<Esc>");
+        assert_eq!(s.text(), "one\ntwo\nthree four\nfiveabcde\n");
+    });
+    swaps_the_visual_area("refactor", 3, |s| {
+        s.feed("Aab");
+        edit_in_insert(s, (8, 13, "THREE"), ExternalEditKind::Refactor);
+        s.feed("cd<Esc>");
+        assert_eq!(s.text(), "one\ntwo\nTHREE four\nfiveabcd\n");
+    });
+}
+
+#[test]
+fn undo_of_a_batch_in_an_insert_restores_the_last_visual_area() {
+    swaps_the_visual_area("batch", 3, |s| {
+        s.feed("Aab");
+        host_batch(s, &[(8, 13, "THREE"), (14, 18, "FOUR")]);
+        s.feed("cd<Esc>");
+    });
+}
+
+/// The text typed after an edit that ended the Insert's group is a change with
+/// its own marks (undo.c `u_undoredo()`, `uh_namedm`).
+#[test]
+fn undo_of_the_text_typed_after_an_edit_restores_a_local_mark() {
+    let mut s = TestSession::new(TEXT);
+    s.feed("4GmaA");
+    edit_in_insert(&mut s, (0, 3, "zero"), ExternalEditKind::Refactor);
+    s.feed("x<Esc>ggmau");
+    assert_eq!(s.text(), "zero\ntwo\nthree four\nfive\n");
+    assert_eq!(s.mark('a'), Some(21));
 }

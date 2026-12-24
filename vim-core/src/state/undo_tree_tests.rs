@@ -1839,7 +1839,8 @@ fn begin_external_group_breaks_merge() {
     );
 
     // External edit arrives — should break the merge and commit accumulated work.
-    let (broke, _fc) = tree.begin_external_group(Offset::new(20), MarkSnapshot::new(), None, 200);
+    let (broke, _fc) =
+        tree.begin_external_group(Offset::new(20), MarkSnapshot::new(), None, None, 200);
     assert!(broke, "merge was active, should return true");
     assert!(!tree.is_merging(), "merge ended by begin_external_group");
 
@@ -1862,7 +1863,8 @@ fn begin_external_group_without_merge_returns_false() {
     let mut tree = UndoTree::new();
 
     // No merge active — should just begin a normal group.
-    let (broke, _fc) = tree.begin_external_group(Offset::new(0), MarkSnapshot::new(), None, 100);
+    let (broke, _fc) =
+        tree.begin_external_group(Offset::new(0), MarkSnapshot::new(), None, None, 100);
     assert!(!broke, "no merge active, should return false");
     assert!(tree.has_pending_group());
 
