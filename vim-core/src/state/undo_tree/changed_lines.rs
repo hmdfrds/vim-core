@@ -10,8 +10,12 @@ use crate::state::mark_snapshot::ReplacedLines;
 pub(crate) trait TextAround {
     /// The text of `range`, `None` when it is not known.
     fn get(&self, range: Range<usize>) -> Option<&str>;
-    /// The text from `from` on, `None` when it is not known.
-    fn rest(&self, from: usize) -> Option<&str>;
+    /// The start of the line `at` is on, `None` when not known.
+    fn line_start(&self, at: usize) -> Option<usize>;
+    /// Bytes from `from` to the end of its line, `None` when not known.
+    fn to_line_end(&self, from: usize) -> Option<usize>;
+    /// The length of the text.
+    fn text_len(&self) -> usize;
 }
 
 impl TextAround for str {
@@ -19,8 +23,17 @@ impl TextAround for str {
         self.get(range)
     }
 
-    fn rest(&self, from: usize) -> Option<&str> {
-        self.get(from..)
+    fn line_start(&self, at: usize) -> Option<usize> {
+        Some(self.get(..at)?.rfind('\n').map_or(0, |i| i + 1))
+    }
+
+    fn to_line_end(&self, from: usize) -> Option<usize> {
+        let rest = self.get(from..)?;
+        Some(rest.find('\n').unwrap_or(rest.len()))
+    }
+
+    fn text_len(&self) -> usize {
+        self.len()
     }
 }
 
@@ -164,22 +177,18 @@ impl ChangedLines {
     }
 
     fn look_before(&mut self, text: &(impl TextAround + ?Sized)) -> Option<()> {
-        let before = text.get(0..self.start)?;
-        let line_start = |text: &str| text.rfind('\n').map_or(0, |i| i + 1);
-        self.line = line_start(before);
-        self.above = self
-            .line
-            .checked_sub(1)
-            .map(|end| line_start(&before[..end]));
-        Some(())
+        self.line = text.line_start(self.start)?;
+        self.above = self.line.checked_sub(1).and_then(|at| text.line_start(at));
+        // Only whole lines need the line above.
+        let known = self.above.is_some() || self.line == 0 || self.line != self.start;
+        known.then_some(())
     }
 
     fn look_behind(&mut self, text: &(impl TextAround + ?Sized)) -> Option<()> {
-        let rest = text.rest(self.new.end)?;
-        self.to_line_end = rest.find('\n').unwrap_or(rest.len());
-        self.behind = match rest {
-            "" => Behind::Nothing,
-            "\n" => Behind::LineBreak,
+        self.to_line_end = text.to_line_end(self.new.end)?;
+        self.behind = match text.text_len().saturating_sub(self.new.end) {
+            0 => Behind::Nothing,
+            1 if self.to_line_end == 0 => Behind::LineBreak,
             _ => Behind::Text,
         };
         Some(())
