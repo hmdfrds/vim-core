@@ -1101,8 +1101,18 @@ pub struct OperatorTextObjectInput<'a> {
 /// Returns effects-only `CommandResult`.
 #[inline]
 pub fn dispatch_operator_textobject(input: &OperatorTextObjectInput<'_>) -> CommandResult {
+    dispatch_forced_textobject(input, None)
+}
+
+/// [`dispatch_operator_textobject`] with the `v` or `V` typed after the
+/// operator, which only the word objects follow.
+pub(crate) fn dispatch_forced_textobject(
+    input: &OperatorTextObjectInput<'_>,
+    force: Option<MotionType>,
+) -> CommandResult {
     use super::textobject::{dispatch_textobject_with_count, TextObjectContext};
     use crate::commands::operators::range_helpers::{empty_textobject_result, textobject_lines};
+    use crate::commands::textobjects::word;
     use crate::primitives::Offset;
 
     let operator = input.operator;
@@ -1123,8 +1133,34 @@ pub fn dispatch_operator_textobject(input: &OperatorTextObjectInput<'_>) -> Comm
     let text_ctx = TextObjectContext::new(text, cursor)
         .with_providers(*providers)
         .with_options(options);
-    let Some(mut text_obj_range) = dispatch_textobject_with_count(textobject, &text_ctx, count)
-    else {
+    let word = super::textobject::word_kind(textobject.kind);
+    let found = if let Some(kind) = word {
+        let force = force
+            .filter(|force| !force.is_block_wise())
+            .map(|force| word::Force {
+                linewise: force.is_line_wise(),
+                // `v` can leave nothing of a character. These work on its line.
+                keeps_empty: !matches!(
+                    operator,
+                    Operator::Indent
+                        | Operator::Outdent
+                        | Operator::Format
+                        | Operator::FormatKeepCursor
+                        | Operator::Reindent
+                ),
+            });
+        match word::word_object_for_operator(&text_ctx, textobject.scope, kind, count, force) {
+            Ok(range) => Some(range),
+            Err(stopped) => {
+                let stopped = Offset::new(stopped);
+                let effects = crate::effects::Effects::new().set_cursor(stopped);
+                return CommandResult::new(effects, stopped);
+            }
+        }
+    } else {
+        dispatch_textobject_with_count(textobject, &text_ctx, count)
+    };
+    let Some(mut text_obj_range) = found else {
         // Vim cancels the format operators on a counted paragraph object
         // that runs out of paragraphs, and the cursor stays where it was.
         if count > 1
@@ -1164,10 +1200,7 @@ pub fn dispatch_operator_textobject(input: &OperatorTextObjectInput<'_>) -> Comm
     }
 
     // A word on the line shown for a closed fold ends there, as `w` does.
-    if matches!(
-        textobject.kind,
-        crate::grammar::types::TextObjectKind::Word | crate::grammar::types::TextObjectKind::WORD
-    ) {
+    if word.is_some() {
         let end = providers
             .fold
             .and_then(|fold| crate::commands::helpers::shown_line_end(text, cursor, fold))
@@ -1175,6 +1208,10 @@ pub fn dispatch_operator_textobject(input: &OperatorTextObjectInput<'_>) -> Comm
         if let Some(end) = end {
             text_obj_range.range = text_obj_range.range.with_end(Offset::new(end));
             text_obj_range.linewise = false;
+        }
+        if operator == Operator::Delete && force.is_none() {
+            text_obj_range =
+                word::delete_leaves_blank_line(text, &text_obj_range).unwrap_or(text_obj_range);
         }
     }
 
@@ -1204,8 +1241,19 @@ pub fn dispatch_operator_textobject(input: &OperatorTextObjectInput<'_>) -> Comm
     .with_textwidth(textwidth)
     .with_format_options(options)
     .with_commentstring(commentstring)
-    .with_line_ends(line_ends)
-    .with_textobject_flag();
+    .with_line_ends(line_ends);
+    // `V` before a word works as before a motion, from where the word starts.
+    let lines_from = word
+        .filter(|_| force.is_some_and(MotionType::is_line_wise))
+        .and_then(|kind| {
+            word::word_object_for_operator(&text_ctx, textobject.scope, kind, count, None).ok()
+        });
+    op_ctx = match lines_from {
+        Some(object) => op_ctx
+            .with_motion_target(Offset::new(object.start()))
+            .with_force_applied(true),
+        None => op_ctx.with_textobject_flag(),
+    };
     if let Some(provider) = input.custom_operators {
         op_ctx = op_ctx.with_custom_operators(provider);
     }

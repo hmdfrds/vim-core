@@ -121,6 +121,7 @@ impl Parser {
                     register,
                     operator,
                     scope,
+                    force_type,
                 })
             }
             KeyClass::Operator => {
@@ -387,6 +388,7 @@ impl Parser {
         register: Option<RegisterName>,
         operator: Operator,
         scope: TextObjectScope,
+        force_type: Option<MotionType>,
         key: KeyEvent,
     ) -> GrammarResult {
         use crate::grammar::types::SeekDirection;
@@ -430,7 +432,7 @@ impl Parser {
                     register,
                     operator,
                     textobject,
-                    force_type: None,
+                    force_type,
                 });
             }
             if let Some(kind) = TextObjectKind::from_semantic_char(c) {
@@ -444,7 +446,7 @@ impl Parser {
                     register,
                     operator,
                     textobject,
-                    force_type: None,
+                    force_type,
                 });
             }
         }

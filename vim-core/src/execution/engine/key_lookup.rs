@@ -222,6 +222,7 @@ mod tests {
                     register: None,
                     operator: Operator::Delete,
                     scope: TextObjectScope::Inner,
+                    force_type: None,
                 },
             ),
             (

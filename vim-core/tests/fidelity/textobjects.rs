@@ -416,6 +416,27 @@ neovim_test!(textobjects, di_squote_unmatched, "'hello", cursor(0, 1), "di'");
 neovim_test!(textobjects, di_backtick_unmatched, "`hello", cursor(0, 1), "di`");
 neovim_test!(textobjects, diw_at_empty_line, "hello\n\nworld", cursor(1, 0), "diw");
 neovim_test!(textobjects, daw_at_empty_line, "hello\n\nworld", cursor(1, 0), "daw");
+
+// The end of a line in `current_word()` (textobject.c).
+neovim_test!(textobjects, daw_last_word_keeps_the_next_line, "\tvar a = 1\n\tvar b = 2", "$daw");
+neovim_test!(textobjects, daw_last_word_final_break, "\tvar a = 1\n\tvar b = 2\n", cursor(1, 0), "$daw");
+neovim_test!(textobjects, caw_last_word_keeps_the_next_line, "\tvar a = 1\n\tvar b = 2", "$caw7<Esc>");
+neovim_test!(textobjects, yaw_last_word_takes_the_blank_before, "\tvar a = 1\n\tvar b = 2", "$yaw");
+neovim_test!(textobjects, daw_before_trailing_blanks, "\tvar a = 1   \n\tvar b = 2", "$bdaw");
+neovim_test!(textobjects, diw_trailing_blanks, "\tvar a = 1   \n\tvar b = 2", "$diw");
+neovim_test!(textobjects, ciw_trailing_blanks, "\tvar a = 1   \n\tvar b = 2", "$ciw7<Esc>");
+neovim_test!(textobjects, ciW_trailing_blanks, "\tvar a = 1   \n\tvar b = 2", "$ciW7<Esc>");
+neovim_test!(textobjects, daw_on_trailing_blanks_takes_the_next_word, "\tvar a = 1   \n\tvar b = 2", "$daw");
+neovim_test!(textobjects, diw_line_of_blanks, "if a:\n    \n\tb", cursor(1, 0), "diw");
+neovim_test!(textobjects, ciw_line_of_blanks, "if a:\n    \n\tb", cursor(1, 0), "ciw7<Esc>");
+neovim_test!(textobjects, ciw_line_of_blanks_final_break, "if a:\n\t\t\n", cursor(1, 0), "ciw7<Esc>");
+neovim_test!(textobjects, ciw_empty_line, "a\n\nb", cursor(1, 0), "ciw7<Esc>");
+neovim_test!(textobjects, daw_only_word_keeps_the_indent, "\tfoo\n\tbar", cursor(0, 1), "daw");
+neovim_test!(textobjects, d3iw_over_a_line_end, "a b c\nd e", cursor(0, 4), "d3iw");
+neovim_test!(textobjects, d2aw_over_a_line_end, "a b\nc d", cursor(0, 2), "d2aw");
+neovim_test!(textobjects, d2iw_to_an_empty_line_is_linewise, "a\n\nb", "d2iw");
+neovim_test!(textobjects, yaw_from_an_empty_line, "a\n\nb\nc", cursor(1, 0), "yaw");
+neovim_test!(textobjects, d9aw_fails_at_the_end_of_the_text, "a b\nc dd", "d9aw");
 neovim_test!(textobjects, dis_empty_buffer, "", "dis");
 neovim_test!(textobjects, das_empty_buffer, "", "das");
 neovim_test!(textobjects, dit_no_tag, "hello world", "dit");

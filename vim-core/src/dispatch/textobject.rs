@@ -28,11 +28,9 @@ use crate::commands::textobjects::{
     syntax, tag, word,
 };
 pub use crate::commands::textobjects::{BracketType, TextObjectContext, TextObjectRange};
-#[cfg(test)]
-use crate::grammar::types::TextObjectScope;
-use crate::grammar::types::{TextObject, TextObjectKind};
+use crate::grammar::types::{TextObject, TextObjectKind, TextObjectScope};
 use crate::primitives::SemanticObject;
-use crate::primitives::{Offset, WordKind};
+use crate::primitives::{Offset, SelectionShape, VisualType, WordKind};
 
 /// Dispatch a `Grammar::TextObject` to the appropriate implementation.
 ///
@@ -437,6 +435,24 @@ pub fn dispatch_visual_textobject(
 ) -> crate::commands::CommandResult {
     use crate::commands::visual::textobject as vt;
 
+    if let Some(kind) = word_kind(textobject.kind) {
+        let text_ctx = TextObjectContext::new(text, cursor).with_providers(*providers);
+        let mode = if current_mode_linewise {
+            VisualType::Line
+        } else {
+            VisualType::Char
+        };
+        return dispatch_visual_word(
+            &text_ctx,
+            textobject.scope,
+            kind,
+            count,
+            selection,
+            mode,
+            false,
+        );
+    }
+
     // 1. Dispatch with count expansion, then overlap retry
     let text_ctx = TextObjectContext::new(text, cursor).with_providers(*providers);
     let base_range = if count > 1 {
@@ -504,16 +520,13 @@ pub fn dispatch_visual_textobject(
             // bracket, so dispatching from there finds the same pair.  Advance
             // one character past range_end (and past head) to escape the
             // current text object and find the enclosing/next one.
-            // For sequential text objects (words, paragraphs, sentences),
+            // For sequential text objects (paragraphs, sentences),
             // dispatch from range_end directly — the next text object starts
             // right at the boundary.  For nesting text objects (brackets,
             // quotes, tags), advance one char past to escape the delimiters.
             let is_sequential = matches!(
                 textobject.kind,
-                TextObjectKind::Word
-                    | TextObjectKind::WORD
-                    | TextObjectKind::Sentence
-                    | TextObjectKind::Paragraph
+                TextObjectKind::Sentence | TextObjectKind::Paragraph
             );
             let next_cursor = if sel.is_forward() {
                 let past = if is_sequential {
@@ -580,6 +593,42 @@ pub fn dispatch_visual_textobject(
     vt::build_textobject_effects(&result)
 }
 
+/// The kind of word of `iw`, `aw`, `iW` and `aW`.
+pub(crate) const fn word_kind(kind: TextObjectKind) -> Option<WordKind> {
+    match kind {
+        TextObjectKind::Word => Some(WordKind::Word),
+        TextObjectKind::WORD => Some(WordKind::WORD),
+        _ => None,
+    }
+}
+
+/// Select or extend by a word object in Visual mode. Linewise Visual becomes
+/// characterwise (textobject.c `current_word()`).
+pub(crate) fn dispatch_visual_word(
+    ctx: &TextObjectContext<'_>,
+    scope: TextObjectScope,
+    kind: WordKind,
+    count: u32,
+    selection: Option<&crate::primitives::SelectionRange>,
+    mode: VisualType,
+    exclusive: bool,
+) -> crate::commands::CommandResult {
+    let anchor = selection.map_or(ctx.cursor, |sel| sel.anchor());
+    let selected = word::word_object_for_visual(ctx, scope, kind, count, anchor.get(), exclusive);
+    let mut effects = crate::effects::Effects::new();
+    let mode = if mode.is_line() {
+        effects = effects.set_mode(crate::primitives::Mode::Visual(VisualType::Char));
+        VisualType::Char
+    } else {
+        mode
+    };
+    crate::commands::CommandResult::effects_only(effects.set_visual_selection(
+        Offset::new(selected.anchor),
+        Offset::new(selected.head),
+        SelectionShape::from(mode),
+    ))
+}
+
 /// Resolve text object, retrying from head+1 if it overlaps existing selection.
 ///
 /// On first dispatch, if the text object range contains the selection head
@@ -604,7 +653,7 @@ fn resolve_with_overlap_retry(
         {
             // Dispatch from one past the forward-most selected position,
             // not from range_end.  Using range_end skips over adjacent text
-            // objects and causes `vawaw` to jump too far.
+            // objects.
             let sel_end = anchor.max(head);
             let next_cursor = next_char_boundary(text, sel_end);
             if next_cursor < text.len() {
@@ -622,8 +671,10 @@ fn resolve_with_overlap_retry(
 /// - **Nesting** (brackets, quotes, tags): Step back from the opening bracket
 ///   and re-dispatch to find the parent pair. `inner` text objects step back 2
 ///   (past bracket + first char), `outer` step back 1.
-/// - **Sequential** (words, sentences, paragraphs): Extend forward from the
+/// - **Sequential** (sentences, paragraphs): Extend forward from the
 ///   end of the current range to find the next occurrence.
+///
+/// Words count in `current_word()` itself.
 ///
 /// Returns `None` if the base text object is not found.
 #[must_use]
@@ -632,6 +683,9 @@ pub fn dispatch_textobject_with_count(
     ctx: &TextObjectContext<'_>,
     count: u32,
 ) -> Option<TextObjectRange> {
+    if let Some(kind) = word_kind(object.kind) {
+        return word::word_object_for_operator(ctx, object.scope, kind, count, None).ok();
+    }
     let mut range = dispatch_textobject(object, ctx)?;
 
     if count <= 1 {
@@ -765,7 +819,7 @@ pub fn dispatch_textobject_with_count(
                 }
             }
         } else {
-            // Sequential expansion for words, paragraphs, etc.
+            // Sequential expansion for paragraphs, etc.
             // If any step fails to advance, the entire counted operation fails
             // (Vim beeps and does nothing when count exceeds available objects).
             let mut expanded = 0u32;

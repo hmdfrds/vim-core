@@ -629,7 +629,7 @@ pub enum Command {
         /// The text object
         textobject: TextObject,
         /// Motion force override (`v`, `V` or `<C-v>` before the object).
-        /// The parser leaves it `None` and the operators ignore it.
+        /// Only `iw`, `aw`, `iW` and `aW` follow it, and not `<C-v>`.
         force_type: Option<crate::primitives::MotionType>,
     },
 

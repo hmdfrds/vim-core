@@ -53,6 +53,7 @@ pub use motion::{
     ViewportInfo,
 };
 
+pub(crate) use operator::dispatch_forced_textobject;
 pub use operator::{
     adjust_eof_range, block_visual, dispatch_operator, dispatch_operator_find,
     dispatch_operator_line, dispatch_operator_mark, dispatch_operator_selection,
@@ -66,6 +67,7 @@ pub use textobject::{
     dispatch_textobject, dispatch_textobject_with_count, dispatch_visual_textobject,
     TextObjectContext, TextObjectRange,
 };
+pub(crate) use textobject::{dispatch_visual_word, word_kind};
 pub use visual::{
     dispatch_visual, expand_selection_to_lines, reconstruct_from_last_visual,
     resolve_live_selection, save_last_visual_effects, VisualContext,
