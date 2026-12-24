@@ -553,3 +553,12 @@ neovim_test!(insert, ctrl_x_abbreviation, "", ":iab foo bar<CR>ifoo<C-x> x<Esc>"
 neovim_test!(insert, ctrl_g_unknown_key, "foo bar", cursor(0, 3), "i<C-g>hello world<Esc>");
 neovim_test!(insert, ctrl_g_ctrl_j, "abc\ndef", cursor(0, 1), "i<C-g><C-j>x<Esc>");
 neovim_test!(insert, ctrl_g_ctrl_k, "abc\ndef", cursor(1, 1), "i<C-g><C-k>x<Esc>");
+neovim_test!(insert, ctrl_o_undo_append, "extends Node\nvar a = 1\nvar b = 2\n", cursor(1, 0), "A0<C-o>u7<Esc>");
+neovim_test!(insert, ctrl_o_undo_append_word, "extends Node\nvar a = 1\nvar b = 2\n", cursor(1, 0), "Ahello<C-o>u7<Esc>");
+neovim_test!(insert, ctrl_o_undo_change_before_insert, "extends Node\nvar a = 1\nvar b = 2\n", cursor(1, 0), "xA<C-o>u7<Esc>");
+neovim_test!(insert, ctrl_o_undo_count, "extends Node\nvar a = 1\nvar b = 2\n", cursor(1, 0), "A0<Esc>xA0<C-o>3u7<Esc>");
+neovim_test!(insert, ctrl_o_redo, "extends Node\nvar a = 1\nvar b = 2\n", cursor(1, 0), "Ahello<Esc>uA<C-o><C-r>7<Esc>");
+neovim_test!(insert, ctrl_o_redo_to_line_end, "extends Node\nvar a = 1\nvar b = 2\n", cursor(1, 0), "$xA<C-o>u<C-o><C-r>7<Esc>");
+neovim_test!(insert, ctrl_o_undo_open_line, "extends Node\nvar a = 1\nvar b = 2\n", cursor(1, 0), "ohey<C-o>u7<Esc>");
+neovim_test!(insert, ctrl_o_ex_undo_0, "extends Node\nvar a = 1\nvar b = 2\n", cursor(1, 0), "A0<C-o>:undo 0<CR>7<Esc>");
+neovim_test!(insert, ctrl_o_g_plus_open_line, "extends Node\nvar a = 1\nvar b = 2\n", cursor(1, 0), "ohey<C-o>g-<C-o>g+7<Esc>");

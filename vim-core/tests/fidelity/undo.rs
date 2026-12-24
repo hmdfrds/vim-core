@@ -210,3 +210,6 @@ neovim_test!(undo, undo_ciw_then_append, "aaa bbb\nccc ddd", "ciwXXX<Esc>eaYYY<E
 neovim_test!(undo, undo_three_edits_consecutive, "aaa bbb ccc", "ciwXXX<Esc>wciwYYY<Esc>wciwZZZ<Esc>uuu");
 neovim_test!(undo, undo_dd_restores_the_column, "aa\nbb\ncc\n", cursor(2, 1), "ddu");
 neovim_test!(undo, undo_line_visual_delete_goes_to_column_0, "aa\nbb\ncc\n", cursor(2, 1), "Vdu");
+neovim_test!(undo, ex_undo_0_to_the_change, "extends Node\nvar a = 1\nvar b = 2\n", cursor(1, 4), "x:undo 0<CR>");
+neovim_test!(undo, g_plus_open_line, "extends Node\nvar a = 1\nvar b = 2\n", cursor(1, 0), "ohey<Esc>ug+");
+neovim_test!(undo, g_minus_append, "extends Node\nvar a = 1\nvar b = 2\n", cursor(1, 0), "A0<Esc>jkg-");

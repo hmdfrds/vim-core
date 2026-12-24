@@ -444,10 +444,16 @@ impl VimEngine {
                 is.ctrl_o_eol_line()
                     .inspect(|_| is.set_ctrl_o_eol_line(None))
             });
-            if matches!(
-                target_mode,
-                Mode::Insert | Mode::Replace | Mode::VirtualReplace
-            ) {
+            // `text` is from before the command. After an undo only the host
+            // has the text, and the last step has its caret.
+            let undone = text
+                .and_then(|(_, cursor)| Self::undo_cursor_in_effects(&response.effects, cursor));
+            if undone.is_none()
+                && matches!(
+                    target_mode,
+                    Mode::Insert | Mode::Replace | Mode::VirtualReplace
+                )
+            {
                 if let Some((text, cursor)) = text {
                     let offset = Self::last_cursor_in_effects(&response.effects)
                         .map_or(cursor, crate::primitives::Offset::get);
@@ -456,13 +462,14 @@ impl VimEngine {
             }
 
             response.extend_effects(action_effects::switch_mode(target_mode));
-            let (len, cursor) = match text {
-                Some((text, cursor)) => (
+            let (len, cursor) = match (undone, text) {
+                (Some(undone), _) => (None, undone.get()),
+                (None, Some((text, cursor))) => (
                     super::edited_text::EditedText::new(text, &response.effects, true)
                         .map(|post| post.len()),
                     cursor,
                 ),
-                None => (None, self.state.undo_cursor_hint().get()),
+                (None, None) => (None, self.state.undo_cursor_hint().get()),
             };
             self.begin_restarted_insert(response, len, cursor);
         }

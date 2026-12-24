@@ -1,0 +1,33 @@
+{
+  "nvim_version": "vim-9.1-source",
+  "generated_at": "0",
+  "input": {
+    "text": "extends Node\nvar a = 1\nvar b = 2\n",
+    "cursor": [
+      1,
+      4
+    ],
+    "mode": "Normal",
+    "keys": "x:undo 0<CR>"
+  },
+  "expected": {
+    "text": "extends Node\nvar a = 1\nvar b = 2\n",
+    "cursor_offset": 17,
+    "cursor_line": 1,
+    "cursor_col": 4,
+    "mode": "Normal",
+    "registers": {
+      "\"": {
+        "text": "a",
+        "regtype": "v"
+      }
+    },
+    "window": {
+      "topline": 1,
+      "botline": 4,
+      "height": 22,
+      "width": 80
+    },
+    "curswant": 4
+  }
+}

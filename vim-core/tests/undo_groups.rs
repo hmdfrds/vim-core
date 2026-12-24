@@ -625,3 +625,77 @@ fn undo_navigation_keys_name_their_steps() {
     feed(&mut s, "2g+");
     assert_eq!(s.host().text, &TEXT[2..]);
 }
+
+/// Insert that restarts after an undo or redo is where that put the cursor,
+/// past the end of the line too (undo.c `u_undoredo()`, then misc2.c
+/// `check_cursor_col_win()`, which allows it while `restart_edit` is set).
+#[test]
+fn ctrl_o_undo_restarts_insert_at_the_undos_cursor() {
+    let first = TEXT.find('\n').unwrap();
+    for (keys, line, caret) in [
+        ("A0<C-o>u", "abc def ghi", first),
+        ("A0<C-o>:undo<CR>", "abc def ghi", first),
+        ("A0<C-o>g-", "abc def ghi", first),
+        ("A0<C-o>:earlier<CR>", "abc def ghi", first),
+        ("Ahello<C-o>u", "abc def ghi", first),
+        ("A0<Esc>xA0<C-o>3u", "abc def ghi", first),
+        ("xA<C-o>u", "abc def ghi", 0),
+        ("xA0<C-o>u", "bc def ghi", first - 1),
+        ("ohello<C-o>u", "abc def ghi", 0),
+        ("Ahello<Esc>uA<C-o><C-r>", "abc def ghihello", first),
+        ("Ahello<Esc>uA<C-o>:redo<CR>", "abc def ghihello", first),
+        ("Ahello<Esc>uA<C-o>g+", "abc def ghihello", first),
+        // Replace restarts the same.
+        ("A0<Esc>R<C-o>u", "abc def ghi", first),
+    ] {
+        let mut s = session();
+        feed(&mut s, keys);
+        let mut want = format!("{line}\nabc jkl\n");
+        assert_eq!(s.host().text, want, "{keys}");
+        assert_eq!(s.host().cursor, caret, "{keys}");
+        // The next key types there, and its undo comes back to there.
+        feed(&mut s, "7");
+        want.insert(caret, '7');
+        assert_eq!(s.host().text, want, "{keys}7");
+        feed(&mut s, "<C-o>u");
+        want.remove(caret);
+        assert_eq!(s.host().text, want, "{keys}7<C-o>u");
+        assert_eq!(s.host().cursor, caret, "{keys}7<C-o>u");
+    }
+}
+
+/// A macro types the same, and "." repeats what the restarted Insert typed
+/// (edit.c `start_arrow()` left `arrow_used`, so the redo is a new "1i").
+#[test]
+fn ctrl_o_undo_in_a_macro_and_a_repeat() {
+    for (keys, want) in [
+        ("qqA0<C-o>u7<Esc>qj@q", "abc def ghi7\nabc jkl7\n"),
+        ("A0<C-o>u7<Esc>j0.", "abc def ghi7\n7abc jkl\n"),
+    ] {
+        let mut s = session();
+        feed(&mut s, keys);
+        assert_eq!(s.host().text, want, "{keys}");
+    }
+}
+
+/// `g-`, `g+` and `:undo N` leave the cursor where `u` and `<C-r>` do: all
+/// of them end in undo.c `u_undoredo()`.
+#[test]
+fn undo_navigation_leaves_the_cursor_of_its_last_step() {
+    for (by_steps, by_navigation) in [
+        ("wxu", "wx:undo 0<CR>"),
+        ("wxwxuu", "wxwx:undo 0<CR>"),
+        ("A0<Esc>u", "A0<Esc>g-"),
+        ("ohello<Esc>u<C-r>", "ohello<Esc>ug+"),
+        ("ohello<Esc>u<C-r>", "ohello<Esc>u:later<CR>"),
+        ("ohello<Esc>u<C-r>", "ohello<Esc>u:undo 1<CR>"),
+        ("wxwxuu<C-r><C-r>", "wxwxuu2g+"),
+    ] {
+        let [a, b] = [by_steps, by_navigation].map(|keys| {
+            let mut s = session();
+            feed(&mut s, keys);
+            (s.host().text.clone(), s.host().cursor)
+        });
+        assert_eq!(a, b, "{by_steps} and {by_navigation}");
+    }
+}

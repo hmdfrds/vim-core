@@ -15,8 +15,7 @@ impl super::VimEngine {
     /// Execute an undo tree navigation request from the executor.
     ///
     /// Navigates the undo tree, emits the corresponding Undo/Redo effects
-    /// for the host to execute, and sets the cursor to the tree's suggested
-    /// position.
+    /// for the host to execute. The last step has the cursor, as for `u`.
     pub(super) fn apply_undo_navigation(&mut self, nav: &UndoNavigation) -> Effects {
         debug!(target: "vim::engine::undo", "undo navigation: {nav:?}");
         if !matches!(nav, UndoNavigation::UndoList | UndoNavigation::UndoTree) {
@@ -50,12 +49,9 @@ impl super::VimEngine {
         };
 
         match result {
-            Some((undo_count, cursor)) => {
+            Some((undo_count, _)) => {
                 let msg = format_navigation_message(undo_count, true);
-                Effects::new()
-                    .undo(undo_count)
-                    .set_cursor(cursor)
-                    .show_message(msg)
+                Effects::new().undo(undo_count).show_message(msg)
             }
             None => ex_effects::show_message(VimString::from("Already at oldest change")),
         }
@@ -72,12 +68,9 @@ impl super::VimEngine {
         };
 
         match result {
-            Some((redo_count, cursor)) => {
+            Some((redo_count, _)) => {
                 let msg = format_navigation_message(redo_count, false);
-                Effects::new()
-                    .redo(redo_count)
-                    .set_cursor(cursor)
-                    .show_message(msg)
+                Effects::new().redo(redo_count).show_message(msg)
             }
             None => ex_effects::show_message(VimString::from("Already at newest change")),
         }
@@ -88,7 +81,7 @@ impl super::VimEngine {
             Some((0, 0, _cursor)) => {
                 ex_effects::show_message(VimString::from("Already at that change"))
             }
-            Some((undo_count, redo_count, cursor)) => {
+            Some((undo_count, redo_count, _)) => {
                 let mut effects = Effects::new();
                 if undo_count > 0 {
                     effects = effects.undo(undo_count);
@@ -96,7 +89,6 @@ impl super::VimEngine {
                 if redo_count > 0 {
                     effects = effects.redo(redo_count);
                 }
-                effects = effects.set_cursor(cursor);
                 let msg = format!("undo #{seq}");
                 effects.show_message(VimString::from(msg))
             }
@@ -178,7 +170,7 @@ mod tests {
     }
 
     #[test]
-    fn earlier_by_count_emits_undo_and_cursor() {
+    fn earlier_by_count_emits_undo_without_a_cursor() {
         let mut engine = VimEngine::new();
         build_tree_with_groups(engine.undo_tree_mut(), 5);
 
@@ -189,7 +181,7 @@ mod tests {
         assert!(effects_vec
             .iter()
             .any(|e| matches!(e, Effect::Undo { count: 3, .. })));
-        assert!(effects_vec
+        assert!(!effects_vec
             .iter()
             .any(|e| matches!(e, Effect::SetCursor { .. })));
         assert!(effects_vec
@@ -198,7 +190,7 @@ mod tests {
     }
 
     #[test]
-    fn later_by_count_emits_redo_and_cursor() {
+    fn later_by_count_emits_redo_without_a_cursor() {
         let mut engine = VimEngine::new();
         build_tree_with_groups(engine.undo_tree_mut(), 5);
 
@@ -213,7 +205,7 @@ mod tests {
         assert!(effects_vec
             .iter()
             .any(|e| matches!(e, Effect::Redo { count: 2, .. })));
-        assert!(effects_vec
+        assert!(!effects_vec
             .iter()
             .any(|e| matches!(e, Effect::SetCursor { .. })));
         assert!(effects_vec
