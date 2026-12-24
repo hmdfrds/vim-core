@@ -748,6 +748,9 @@ impl VimEngine {
         }
 
         if is_typed_key {
+            if !mode.is_command_line() {
+                self.state.undo_tree_mut().sync_at_typed_key();
+            }
             self.record_due_jump(ctx.doc().text(), ctx.cursor_offset().get());
         }
 

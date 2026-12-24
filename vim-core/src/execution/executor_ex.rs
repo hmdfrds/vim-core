@@ -175,11 +175,8 @@ pub(crate) struct ExExecutionOutput {
     /// The executor has only `&VimState` so it cannot mutate the jump list;
     /// it signals the engine via this flag instead.
     pub clear_jumplist: bool,
-    /// If true, the next text-mutating command should merge into the
-    /// previous undo group (`:undojoin`).
-    ///
-    /// The executor signals this; the engine applies it by calling
-    /// `begin_merge()` on the undo tree before the next edit.
+    /// If true, the changes until the next typed key go on with the last
+    /// one (`:undojoin`).
     pub undo_join_pending: bool,
     /// If `Some`, store as the last ex command for dot-repeat.
     ///
@@ -898,7 +895,9 @@ pub(crate) fn execute_ex_command<D: Document>(
         }),
         // ── :undojoin ────────────────────────────────────────────────
         ExCommand::UndoJoin => {
-            if ctx.state.undo_tree().last_was_undo() {
+            // undo.c `ex_undojoin()`: "b_u_curhead != NULL".
+            let tree = ctx.state.undo_tree();
+            if tree.can_redo() && !tree.pending_has_edits() {
                 return Err(VimError::E790);
             }
             Ok(ExExecutionOutput {

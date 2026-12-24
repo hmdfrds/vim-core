@@ -227,3 +227,7 @@ neovim_test!(undo, redo_takes_the_branch_of_undo_n, "abc def ghi", "xuwx:undo 1<
 neovim_test!(undo, redo_delete_marks_the_line_after, "one\ntwo\nthree\nfour", cursor(1, 0), "dju<C-r>");
 neovim_test!(undo, undo_o_marks_the_line_below, "one\ntwo\nthree\nfour", cursor(1, 0), "onew<Esc>u");
 neovim_test!(undo, undo_split_line_marks_one_line, "one\ntwo\nthree\nfour", cursor(1, 0), "Anew<CR>two<Esc>u");
+
+// `:undojoin` joins what is not typed: undo.c ex_undojoin()
+neovim_test!(undo, undojoin_normal, "abcdef", "x:undojoin|normal x<CR>u");
+neovim_test!(undo, undojoin_then_typed, "abcdef", "x:undojoin<CR>xu");

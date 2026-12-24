@@ -206,6 +206,7 @@ fn every_group_closes_and_carries_its_node() {
         "ifoo<C-o><Esc>bar<Esc>",
         "ifoo<C-o><C-c>",
         "ifoo<C-o>dx<Esc>",
+        "x:undojoin|norm x<CR>x",
         "ifoo<C-o>lbar<Esc>",
         "ifoo<C-o>ozz<Esc>",
         "ifoo<C-o>cwzz<Esc>",

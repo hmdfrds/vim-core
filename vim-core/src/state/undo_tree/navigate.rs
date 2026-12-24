@@ -1,7 +1,8 @@
 //! Moves over the whole tree: `:undo N`, `g-`, `g+`, `:earlier`, `:later`.
 //!
-//! Vim's undo header is a node here. The state "below" a header is the node,
-//! the state "above" it the node's parent.
+//! Vim's undo header is a change here: a node and the nodes joined to it. The
+//! state "below" a header is the last of them, the state "above" it the parent
+//! of the first.
 
 use std::collections::HashSet;
 
@@ -38,7 +39,7 @@ pub(crate) enum NoTarget {
     Newest,
 }
 
-/// The node to stop at.
+/// The first node of the change to stop at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stop {
     /// With the change of the node made.
@@ -47,7 +48,8 @@ enum Stop {
     Above(NodeId),
 }
 
-/// The steps to take: first the undos, then the redos.
+/// The changes to go over, each with all its nodes: first the undos, then the
+/// redos.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Route {
     pub(crate) undos: u32,
@@ -92,7 +94,7 @@ impl UndoTree {
         let route = self.route_to(dest);
         // "curbuf->b_u_seq_cur = target - 1" when a redo stops above it.
         if dest != aim && !below {
-            let sequence = self.nodes[aim.index()].sequence.saturating_sub(1);
+            let sequence = self.nodes[aim.index()].change.saturating_sub(1);
             if dest == self.current {
                 self.sequence_cur = sequence;
             } else {
@@ -107,16 +109,19 @@ impl UndoTree {
     pub(crate) fn position_after(&self, route: Route, absolute: bool) -> Position {
         let mut at = self.current;
         for _ in 0..route.undos {
-            at = self.nodes[at.index()].parent.unwrap_or(at);
+            at = self.nodes[self.start_of_change(at).index()]
+                .parent
+                .unwrap_or(at);
         }
         for _ in 0..route.redos {
             at = self.resolve_redo_child(at).unwrap_or(at);
+            at = self.end_of_change(at);
         }
-        let here = self.nodes[at.index()].sequence;
+        let here = self.nodes[at.index()].change;
         let did_undo = route.redos == 0;
         match self.resolve_redo_child(at) {
             Some(_) if absolute && at != NodeId::ROOT => Position::After(here),
-            Some(next) if did_undo => Position::Before(self.nodes[next.index()].sequence),
+            Some(next) if did_undo => Position::Before(self.nodes[next.index()].change),
             None if did_undo => Position::Before(here),
             _ => Position::After(here),
         }
@@ -124,7 +129,7 @@ impl UndoTree {
 
     /// The first half of `undo_time()`: the change to stop at.
     fn find_stop(&self, to: UndoTarget) -> Result<Stop, NoTarget> {
-        let last_sequence = signed(self.next_sequence.saturating_sub(1));
+        let last_sequence = signed(self.next_change.saturating_sub(1));
         let last_save = i64::from(self.save_counter);
         let sequence_cur = signed(self.sequence_cur);
         let headers = self.headers_from_here();
@@ -133,7 +138,7 @@ impl UndoTree {
             UndoTarget::Sequence(sequence) => {
                 return headers
                     .into_iter()
-                    .find(|id| self.nodes[id.index()].sequence == sequence)
+                    .find(|id| self.nodes[id.index()].change == sequence)
                     .map(Stop::Below)
                     .ok_or(NoTarget::NotFound);
             }
@@ -143,8 +148,8 @@ impl UndoTree {
             }
             UndoTarget::Saves(step) => {
                 // Changes after the last write count as one write back.
-                let saved_here =
-                    self.current != NodeId::ROOT && self.nodes[self.current.index()].save_nr != 0;
+                let saved_here = self.current != NodeId::ROOT
+                    && self.last_save_of(self.start_of_change(self.current)) != 0;
                 let one = i64::from(step < 0 && !saved_here);
                 let target = i64::from(self.save_cur)
                     .saturating_add(step)
@@ -193,12 +198,14 @@ impl UndoTree {
         let mut closest: Option<(i64, NodeId)> = None;
         for id in headers {
             let node = &self.nodes[id.index()];
-            let sequence = signed(node.sequence);
+            let sequence = signed(node.change);
             let found = match by {
                 By::Sequence => sequence,
                 By::Time => signed(node.timestamp),
-                By::Save if node.save_nr == 0 => continue,
-                By::Save => i64::from(node.save_nr),
+                By::Save => match self.last_save_of(id) {
+                    0 => continue,
+                    save => i64::from(save),
+                },
             };
             if found == target && by != By::Time {
                 return Ok(Stop::Below(id));
@@ -210,7 +217,7 @@ impl UndoTree {
             };
             // The last one visited wins a tie, but the outermost of a time.
             let better = closest.is_none_or(|(old, old_id)| {
-                let old_sequence = signed(self.nodes[old_id.index()].sequence);
+                let old_sequence = signed(self.nodes[old_id.index()].change);
                 if old == unreachable {
                     true
                 } else if by == By::Time && found == old {
@@ -235,9 +242,49 @@ impl UndoTree {
         })
     }
 
-    /// Every change, in the order `undo_time()` visits the headers: down
-    /// from the current state, then the changes beside it, then up.
+    /// The first node of the change `id` is part of.
+    pub(super) fn start_of_change(&self, mut id: NodeId) -> NodeId {
+        while let (true, Some(parent)) =
+            (self.nodes[id.index()].joined, self.nodes[id.index()].parent)
+        {
+            id = parent;
+        }
+        id
+    }
+
+    /// The last node of the change `id` is part of.
+    pub(super) fn end_of_change(&self, mut id: NodeId) -> NodeId {
+        while let Some(next) = self.resolve_redo_child(id) {
+            if !self.nodes[next.index()].joined {
+                break;
+            }
+            id = next;
+        }
+        id
+    }
+
+    /// The last write of the change that starts at `id`, 0 for none.
+    fn last_save_of(&self, id: NodeId) -> u32 {
+        let next = |id: &NodeId| {
+            self.resolve_redo_child(*id)
+                .filter(|next| self.nodes[next.index()].joined)
+        };
+        std::iter::successors(Some(id), next)
+            .map(|id| self.nodes[id.index()].save_nr)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The first node of every change, in the order `undo_time()` visits the
+    /// headers: down from the current state, then the changes beside it, then
+    /// up.
     fn headers_from_here(&self) -> Vec<NodeId> {
+        let mut order = self.nodes_from_here();
+        order.retain(|id| !self.nodes[id.index()].joined);
+        order
+    }
+
+    fn nodes_from_here(&self) -> Vec<NodeId> {
         let mut order = Vec::with_capacity(self.live_count);
         let mut stack = self.alternatives(self.current);
         stack.reverse();
@@ -270,7 +317,7 @@ impl UndoTree {
         std::iter::successors(Some(id), |id| self.nodes[id.index()].parent).collect()
     }
 
-    /// The steps from the current node to `dest`, over the node both are
+    /// The changes from the current node to `dest`, over the node both are
     /// under.
     pub(super) fn route_to(&self, dest: NodeId) -> Route {
         let up = self.ancestors(self.current);
@@ -281,9 +328,13 @@ impl UndoTree {
             .zip(down.iter().rev())
             .take_while(|(a, b)| a == b)
             .count();
+        let changes = |path: &[NodeId]| {
+            let apart = path.iter().take(path.len() - shared);
+            byte_delta::to_u32(apart.filter(|id| !self.nodes[id.index()].joined).count())
+        };
         Route {
-            undos: byte_delta::to_u32(up.len() - shared),
-            redos: byte_delta::to_u32(down.len() - shared),
+            undos: changes(&up),
+            redos: changes(&down),
         }
     }
 

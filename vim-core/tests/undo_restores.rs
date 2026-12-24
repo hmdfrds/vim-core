@@ -258,22 +258,25 @@ fn host_moves(s: &mut TestSession, to: Move, count: u32) {
     let mut tree = engine.undo_tree().clone();
     let mut marks = engine.state().marks().clone();
     let mut last_visual = engine.state().last_visual();
-    let steps = (0..count)
-        .map(|_| {
-            let undone = tree.current();
-            let (node_id, step) = match to {
-                Move::Undo => (undone, tree.undo(&mut marks, &mut last_visual)),
-                Move::Redo => {
-                    let step = tree.redo(&mut marks, &mut last_visual);
-                    (tree.current(), step)
-                }
-            };
-            UndoNavStep {
-                node_id,
-                cursors: step.expect("a node").cursors().iter().copied().collect(),
+    let mut steps = Vec::new();
+    let mut left = count;
+    while left > 0 {
+        let undone = tree.current();
+        let (node_id, step) = match to {
+            Move::Undo => (undone, tree.undo(&mut marks, &mut last_visual)),
+            Move::Redo => {
+                let step = tree.redo(&mut marks, &mut last_visual);
+                (tree.current(), step)
             }
-        })
-        .collect();
+        };
+        let step = step.expect("a node");
+        steps.push(UndoNavStep {
+            node_id,
+            cursors: step.cursors().iter().copied().collect(),
+        });
+        // A change can take several nodes.
+        left -= u32::from(!step.goes_on());
+    }
     let effect = |steps| match to {
         Move::Undo => Effect::Undo { count, steps },
         Move::Redo => Effect::Redo { count, steps },
@@ -314,6 +317,20 @@ fn apply_effect_moves_like_typed_keys_on_a_line_of_changes() {
     host_pushes_jump(&mut host);
     host_moves(&mut host, Move::Redo, 1);
     assert_eq!(left(&host), left(&typed));
+}
+
+/// One change of two nodes.
+#[test]
+fn apply_effect_moves_like_typed_keys_over_joined_nodes() {
+    for keys in ["Gkx:undojoin|normal 2Gx<CR>"] {
+        let (mut typed, mut host) = pair(|| TestSession::new(TEXT), keys);
+        for (key, to) in [("u", Move::Undo), ("<C-r>", Move::Redo), ("u", Move::Undo)] {
+            typed.feed(key);
+            host_pushes_jump(&mut host);
+            host_moves(&mut host, to, 1);
+            assert_eq!(left(&host), left(&typed), "{keys} {key}");
+        }
+    }
 }
 
 /// The host finds its way with `goto_sequence()`, and asks again after its

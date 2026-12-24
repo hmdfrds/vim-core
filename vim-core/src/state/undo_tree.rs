@@ -15,10 +15,12 @@
 //! Node access uses arena indexing with [`NodeId`] values. Pruned slots
 //! are reused via a free list, so `NodeId` values may be recycled.
 mod changed_lines;
+mod landing;
 mod navigate;
 
 pub(crate) use changed_lines::TextAround;
 use changed_lines::{ChangedLines, LineMarks};
+use landing::Landing;
 pub(crate) use navigate::{NoTarget, Position, Route, UndoTarget};
 
 use std::ops::Range;
@@ -59,9 +61,20 @@ pub struct NodeInfo {
     timestamp: u64,
     /// Depth from root (root = 0).
     depth: u32,
+    /// See [`joined`](Self::joined).
+    #[cfg_attr(feature = "serde", serde(default))]
+    joined: bool,
 }
 
 impl NodeInfo {
+    /// Whether the node is one change with its parent: an undo or a redo
+    /// never stops between them (`:undojoin`).
+    #[inline]
+    #[must_use]
+    pub const fn joined(&self) -> bool {
+        self.joined
+    }
+
     /// Node identifier.
     #[inline]
     #[must_use]
@@ -181,6 +194,18 @@ pub struct UndoStep {
     /// True when the node we navigated to is a save point (or the root).
     /// The caller can use this to clear the buffer modified indicator.
     is_at_save_point: bool,
+    /// See [`goes_on`](Self::goes_on).
+    #[cfg_attr(feature = "serde", serde(default))]
+    goes_on: bool,
+    /// Where the text below the replaced lines began, and how far it moved.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    below: Option<(usize, isize)>,
+    /// The cursor is the one the change names, not its first edit.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    keeps_cursor: bool,
+    /// See [`landing_marks`](Self::landing_marks).
+    #[cfg_attr(feature = "serde", serde(skip))]
+    landing_marks: Option<[Offset; 3]>,
 }
 
 impl UndoStep {
@@ -281,6 +306,18 @@ impl UndoStep {
     pub const fn is_at_save_point(&self) -> bool {
         self.is_at_save_point
     }
+
+    /// `'[`, `']` and `'.` after all nodes of the change so far.
+    pub(crate) const fn landing_marks(&self) -> Option<[Offset; 3]> {
+        self.landing_marks
+    }
+
+    /// Whether the change has another node to undo or redo.
+    #[inline]
+    #[must_use]
+    pub const fn goes_on(&self) -> bool {
+        self.goes_on
+    }
 }
 
 /// Leaf node summary for `:undolist` display.
@@ -289,7 +326,7 @@ impl UndoStep {
 pub struct LeafInfo {
     /// Leaf node identifier.
     node: NodeId,
-    /// Sequence number.
+    /// The number of the change, as `:undo N` takes it.
     sequence: u64,
     /// Timestamp when committed.
     timestamp: u64,
@@ -305,7 +342,7 @@ impl LeafInfo {
         self.node
     }
 
-    /// Sequence number.
+    /// The number of the change, as `:undo N` takes it.
     #[inline]
     #[must_use]
     pub const fn sequence(&self) -> u64 {
@@ -337,6 +374,12 @@ struct UndoNode {
     children: SmallVec<[NodeId; 2]>,
     /// Monotonic sequence number (1-based; root is 0).
     sequence: u64,
+    /// The number of the change (Vim's `uh_seq`): a joined node has its
+    /// parent's.
+    change: u64,
+    /// One change with the parent, as Vim appends to the last undo header
+    /// while `b_u_synced` is not set. The parent then has no other child.
+    joined: bool,
     /// Cursor position(s) before this change group.
     ///
     /// `SmallVec<[Offset; 1]>` stores one cursor inline (zero heap) for the
@@ -535,6 +578,24 @@ struct PendingGroup {
     lines: Option<ChangedLines>,
     /// How many edits have an offset. `lines` counts only with all of them.
     edits: u32,
+    part_of: PartOf,
+}
+
+/// The change a group is part of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PartOf {
+    /// One of its own.
+    NewChange,
+    /// The one before it.
+    LastChange,
+}
+
+/// Whether the next groups go on with the last change.
+#[derive(Debug, Clone, Default)]
+struct Joining {
+    /// They do, as with Vim's `b_u_synced` not set.
+    /// [`sync`](UndoTree::sync) ends it.
+    unsynced: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -628,12 +689,15 @@ pub struct UndoTree {
     /// The node an undo or redo inside a merge committed first, until
     /// `take_split_node`.
     split_node: Option<NodeId>,
-    /// Set after undo/redo, cleared on begin_group. Used by `:undojoin`
-    /// to reject E790 ("undojoin is not allowed after undo").
+    /// Set after undo/redo, cleared on begin_group.
     last_was_undo: bool,
     /// `last_was_undo` before the pending group began, restored when the
     /// group is discarded.
     last_was_undo_before_pending: bool,
+    /// The number the next change gets (Vim's `b_u_seq_last` + 1).
+    next_change: u64,
+    joining: Joining,
+    landing: Landing,
     /// Vim's `b_u_seq_cur`: the current change, which is not the one of
     /// `current` after a move back in time to just before a change.
     sequence_cur: u64,
@@ -659,6 +723,8 @@ impl UndoTree {
             parent: None,
             children: SmallVec::new(),
             sequence: 0,
+            change: 0,
+            joined: false,
             cursors_before: smallvec::smallvec![Offset::ZERO],
             cursor_after: Offset::ZERO,
             first_edit_offset: None,
@@ -699,6 +765,9 @@ impl UndoTree {
             split_node: None,
             last_was_undo: false,
             last_was_undo_before_pending: false,
+            next_change: 1,
+            joining: Joining::default(),
+            landing: Landing::default(),
             sequence_cur: 0,
             time_cur: 0,
             save_cur: 0,
@@ -734,12 +803,47 @@ impl UndoTree {
         self.merging
     }
 
-    /// Whether the last operation was undo/redo. Used by `:undojoin` to
-    /// reject E790. Cleared on `begin_group` (next text mutation).
+    /// Whether the last operation was undo/redo. Cleared on `begin_group`
+    /// (next text mutation).
     #[inline]
     #[must_use]
     pub const fn last_was_undo(&self) -> bool {
         self.last_was_undo
+    }
+
+    /// `:undojoin`: the next changes go on with the last one, until
+    /// [`sync`](Self::sync) (undo.c `ex_undojoin()`).
+    pub(crate) fn join_next(&mut self) {
+        // "already unsynced": the open group takes the next change anyway.
+        if self.pending_has_edits() {
+            return;
+        }
+        self.joining.unsynced = true;
+        if let Some(p) = self.pending.as_mut() {
+            p.part_of = PartOf::LastChange;
+        }
+    }
+
+    /// The next change is a new one (undo.c `u_sync()`).
+    pub(crate) const fn sync(&mut self) {
+        self.joining.unsynced = false;
+    }
+
+    /// A key is typed outside a command line (getchar.c `may_sync_undo()`).
+    /// Insert syncs only after a restart, where `arrow_used` is set.
+    pub(crate) fn sync_at_typed_key(&mut self) {
+        self.joining.unsynced = false;
+        let restarted = self.pending_began_in_insert();
+        if let Some(p) = self.pending.as_mut() {
+            if restarted && !p.has_edits {
+                p.part_of = PartOf::NewChange;
+            }
+        }
+    }
+
+    /// Whether the next group goes on with the last change.
+    pub(crate) const fn is_unsynced(&self) -> bool {
+        self.joining.unsynced
     }
 
     pub(crate) const fn begin_merge(&mut self) {
@@ -876,6 +980,7 @@ impl UndoTree {
         t0_text_len: Option<usize>,
         timestamp: u64,
     ) -> (bool, Option<NodeId>) {
+        self.sync();
         if self.merging {
             #[allow(
                 clippy::indexing_slicing,
@@ -1007,6 +1112,11 @@ impl UndoTree {
             entry_cursor: None,
             lines: None,
             edits: 0,
+            part_of: if self.joining.unsynced {
+                PartOf::LastChange
+            } else {
+                PartOf::NewChange
+            },
         });
     }
 
@@ -1293,6 +1403,7 @@ impl UndoTree {
     /// after a panic. The next `begin_group()` will start fresh.
     pub fn abandon_pending(&mut self) {
         self.pending = None;
+        self.joining.unsynced = false;
         if self.replay.held {
             self.replay.held = false;
             self.merging = false;
@@ -1475,21 +1586,33 @@ impl UndoTree {
         let start = |marks: &Option<LineMarks>| marks.as_ref().map(|m| Offset::new(m.start));
         let end = |marks: &Option<LineMarks>| marks.as_ref().map(|m| Offset::new(m.end));
 
-        let parent_depth = self.nodes[self.current.index()].depth;
         let seq = self.next_sequence;
         self.next_sequence += 1;
+        let last = &self.nodes[self.current.index()];
+        let joined = pending.part_of == PartOf::LastChange
+            && self.current != NodeId::ROOT
+            && !self.can_redo();
+        let (change, depth, timestamp) = if joined {
+            (last.change, last.depth, last.timestamp)
+        } else {
+            self.next_change += 1;
+            let depth = last.depth.saturating_add(1);
+            (self.next_change - 1, depth, timestamp)
+        };
 
         let node = UndoNode {
             parent: Some(self.current),
             children: SmallVec::new(),
             sequence: seq,
+            change,
+            joined,
             cursors_before: pending.cursors_before,
             cursor_after,
             first_edit_offset: pending.first_edit_offset,
             last_edit_end: pending.last_edit_end,
             edit_delta: pending.edit_delta,
             timestamp,
-            depth: parent_depth.saturating_add(1),
+            depth,
             cursor_strategy: pending.cursor_strategy,
             preferred_child_idx: None,
             marks: pending.marks,
@@ -1536,8 +1659,10 @@ impl UndoTree {
 
         self.current = id;
         self.arrival = None;
-        self.sequence_cur = seq;
-        self.time_cur = timestamp.saturating_add(1);
+        self.sequence_cur = change;
+        if !joined {
+            self.time_cur = timestamp.saturating_add(1);
+        }
         Some(id)
     }
 
@@ -1545,7 +1670,8 @@ impl UndoTree {
     // Navigation
     // ═══════════════════════════════════════════════════════════════════════
 
-    /// Undo one step (move to parent node).
+    /// Undo one step (move to parent node). A change of several nodes is
+    /// undone once the step does not [go on](UndoStep::goes_on).
     ///
     /// A redo returns to the node: the path to the current node is always the
     /// preferred one, except where a planned route branches off it. Swaps the
@@ -1569,6 +1695,7 @@ impl UndoTree {
     ) -> Option<UndoStep> {
         let cur_idx = self.current.index();
         let parent_id = self.nodes[cur_idx].parent?;
+        self.sync();
 
         // Swap mark snapshot with live marks before moving current.
         let node = &mut self.nodes[cur_idx];
@@ -1606,6 +1733,9 @@ impl UndoTree {
         let mode = node.mode;
         let last_visual = node.last_visual;
 
+        let goes_on = node.joined;
+        let below = node.undo_replaces.as_ref().map(|r| (r.range.end, r.delta));
+        let keeps_cursor = node.cursor_strategy != crate::primitives::UndoCursorStrategy::FirstEdit;
         let (timestamp, save_nr) = (node.timestamp, node.save_nr);
         self.current = parent_id;
         self.note_arrival(timestamp, save_nr.checked_sub(1));
@@ -1616,7 +1746,7 @@ impl UndoTree {
 
         self.last_was_undo = true;
 
-        Some(UndoStep {
+        let mut step = UndoStep {
             node: parent_id,
             cursors,
             change_mark_start,
@@ -1628,10 +1758,17 @@ impl UndoTree {
             mode,
             last_visual,
             is_at_save_point,
-        })
+            goes_on,
+            below,
+            keeps_cursor,
+            landing_marks: None,
+        };
+        self.landing.go_on(&mut step);
+        Some(step)
     }
 
-    /// Redo one step (move to preferred child node).
+    /// Redo one step (move to preferred child node). A change of several
+    /// nodes is redone once the step does not [go on](UndoStep::goes_on).
     ///
     /// Skips pruned children: if the preferred child is pruned, searches
     /// through remaining children for the first non-pruned one. If all
@@ -1659,6 +1796,7 @@ impl UndoTree {
         live_last_visual: &mut Option<LastVisualInfo>,
     ) -> Option<UndoStep> {
         let child_id = self.resolve_redo_child(self.current)?;
+        self.sync();
 
         self.current = child_id;
 
@@ -1704,12 +1842,16 @@ impl UndoTree {
 
         // Check if we landed on a save point.
         let is_at_save_point = node.save_nr > 0;
+        let below = node.redo_replaces.as_ref().map(|r| (r.range.end, r.delta));
         let (timestamp, save_nr) = (node.timestamp, node.save_nr);
+        let goes_on = self
+            .resolve_redo_child(child_id)
+            .is_some_and(|next| self.nodes[next.index()].joined);
         self.note_arrival(timestamp, (save_nr > 0).then_some(save_nr));
 
         self.last_was_undo = true;
 
-        Some(UndoStep {
+        let mut step = UndoStep {
             node: child_id,
             cursors,
             change_mark_start,
@@ -1721,7 +1863,13 @@ impl UndoTree {
             mode,
             last_visual,
             is_at_save_point,
-        })
+            goes_on,
+            below,
+            keeps_cursor: false,
+            landing_marks: None,
+        };
+        self.landing.go_on(&mut step);
+        Some(step)
     }
 
     /// The end of `u_undoredo()`: where the undo or redo of a change left us.
@@ -1737,7 +1885,7 @@ impl UndoTree {
                 self.arrival = None;
                 sequence
             }
-            _ => self.nodes[self.current.index()].sequence,
+            _ => self.nodes[self.current.index()].change,
         };
     }
 
@@ -1849,6 +1997,7 @@ impl UndoTree {
             first_edit_offset: node.first_edit_offset,
             timestamp: node.timestamp,
             depth: node.depth,
+            joined: node.joined,
         })
     }
 
@@ -1867,6 +2016,7 @@ impl UndoTree {
             first_edit_offset: None,
             timestamp: 0,
             depth: 0,
+            joined: false,
         })
     }
 
@@ -2132,7 +2282,7 @@ impl UndoTree {
         let mut actual = 0u32;
         let mut last_cursor = None;
         for _ in 0..count {
-            let node = &self.nodes[probe.index()];
+            let node = &self.nodes[self.start_of_change(probe).index()];
             let parent_id = match node.parent {
                 Some(p) => p,
                 None => break,
@@ -2179,7 +2329,7 @@ impl UndoTree {
             // to cursor_after if no edit offset is recorded.
             let cursor = node.first_edit_offset.unwrap_or(node.cursor_after);
             last_cursor = Some(cursor);
-            probe = child_id;
+            probe = self.end_of_change(child_id);
         }
         last_cursor.map(|cursor| (actual, cursor))
     }
@@ -2211,7 +2361,7 @@ impl UndoTree {
         let mut count = 0u32;
         let mut last_cursor = None;
         loop {
-            let node = &self.nodes[probe.index()];
+            let node = &self.nodes[self.start_of_change(probe).index()];
             if node.timestamp <= target_time {
                 break;
             }
@@ -2273,7 +2423,7 @@ impl UndoTree {
             if child.timestamp > target_time {
                 break;
             }
-            probe = child_id;
+            probe = self.end_of_change(child_id);
             count += 1;
             last_cursor = Some(child.first_edit_offset.unwrap_or(child.cursor_after));
         }
@@ -2350,7 +2500,7 @@ impl UndoTree {
         }
         let mut saves_found = 0usize;
         let mut steps = 0u32;
-        let mut node_id = self.current;
+        let mut node_id = self.start_of_change(self.current);
         while let Some(parent_id) = self.nodes[node_id.index()].parent {
             steps += 1;
             // Read cursor from the CHILD node (node_id) being undone,
@@ -2368,7 +2518,7 @@ impl UndoTree {
                     return Some((steps, cursor));
                 }
             }
-            node_id = parent_id;
+            node_id = self.start_of_change(parent_id);
         }
         None
     }
@@ -2399,8 +2549,8 @@ impl UndoTree {
         let mut probe = self.current;
         while let Some(child_id) = self.resolve_redo_child(probe) {
             steps += 1;
-            probe = child_id;
-            if self.nodes[child_id.index()].save_nr > 0 {
+            probe = self.end_of_change(child_id);
+            if self.nodes[probe.index()].save_nr > 0 {
                 saves_found += 1;
                 if saves_found >= count {
                     let node = &self.nodes[child_id.index()];
@@ -2416,7 +2566,8 @@ impl UndoTree {
     /// Computes the undo/redo path from the current node to the target and
     /// returns `(undo_count, redo_count, cursor)` or `None` if no node has
     /// that sequence number. The caller issues the corresponding `undo()` /
-    /// `redo()` calls to perform the actual navigation.
+    /// `redo()` calls to perform the actual navigation. The counts are changes:
+    /// one can take several nodes, and a node inside a change means its end.
     ///
     /// If `undo_count > 0` and `redo_count > 0` the caller must undo first,
     /// then redo — this handles branch switches.
@@ -2441,6 +2592,7 @@ impl UndoTree {
                 None
             }
         })?;
+        let target_id = self.end_of_change(target_id);
 
         if target_id == self.current {
             let cursor = self.nodes[target_id.index()].cursor_after;
@@ -2493,7 +2645,7 @@ impl UndoTree {
             })
             .map(|(i, node)| LeafInfo {
                 node: NodeId::new(byte_delta::to_u32(i)),
-                sequence: node.sequence,
+                sequence: node.change,
                 timestamp: node.timestamp,
                 depth: node.depth,
             })

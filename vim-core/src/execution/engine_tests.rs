@@ -9715,37 +9715,19 @@ fn window_resized_updates_terminal_size() {
 // ─── :undojoin wiring ─────────────────────────────────────────────
 
 #[test]
-fn undojoin_activates_undo_tree_merge() {
-    let mut engine = VimEngine::new();
-    let doc = SimpleDocument::new("hello");
+fn undojoin_joins_until_a_key_is_typed() {
+    for line in ["undojoin", "undoj"] {
+        let mut engine = VimEngine::new();
+        let doc = SimpleDocument::new("hello");
+        assert!(!engine.state.undo_tree().is_unsynced());
 
-    assert!(
-        !engine.state.undo_tree().is_merging(),
-        "undo tree should not be merging initially"
-    );
+        type_command_line(&mut engine, &doc, line);
+        process_key(&mut engine, &doc, KeyEvent::enter());
+        assert!(engine.state.undo_tree().is_unsynced(), ":{line}");
 
-    // Type `:undojoin<CR>` — should call begin_merge() on the undo tree
-    type_command_line(&mut engine, &doc, "undojoin");
-    process_key(&mut engine, &doc, KeyEvent::enter());
-
-    assert!(
-        engine.state.undo_tree().is_merging(),
-        ":undojoin should activate undo tree merging"
-    );
-}
-
-#[test]
-fn undojoin_abbreviated_activates_undo_tree_merge() {
-    let mut engine = VimEngine::new();
-    let doc = SimpleDocument::new("hello");
-
-    type_command_line(&mut engine, &doc, "undoj");
-    process_key(&mut engine, &doc, KeyEvent::enter());
-
-    assert!(
-        engine.state.undo_tree().is_merging(),
-        ":undoj (abbreviated) should activate undo tree merging"
-    );
+        process_key(&mut engine, &doc, KeyEvent::char('l'));
+        assert!(!engine.state.undo_tree().is_unsynced(), ":{line}");
+    }
 }
 
 // ─── :split on the command line ───────────────────────────────────
