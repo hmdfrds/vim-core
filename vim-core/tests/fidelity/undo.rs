@@ -213,3 +213,13 @@ neovim_test!(undo, undo_line_visual_delete_goes_to_column_0, "aa\nbb\ncc\n", cur
 neovim_test!(undo, ex_undo_0_to_the_change, "extends Node\nvar a = 1\nvar b = 2\n", cursor(1, 4), "x:undo 0<CR>");
 neovim_test!(undo, g_plus_open_line, "extends Node\nvar a = 1\nvar b = 2\n", cursor(1, 0), "ohey<Esc>ug+");
 neovim_test!(undo, g_minus_append, "extends Node\nvar a = 1\nvar b = 2\n", cursor(1, 0), "A0<Esc>jkg-");
+
+// Changes on another branch: undo.c undo_time()
+neovim_test!(undo, undo_n_on_another_branch, "abc def ghi", "xuwx:undo 1<CR>");
+neovim_test!(undo, g_minus_to_another_branch, "abc def ghi", "xuwxg-");
+neovim_test!(undo, g_minus_twice_over_a_fork, "abc def ghi", "xuwxg-g-");
+neovim_test!(undo, g_plus_to_another_branch, "abc def ghi", "xuwxg-g+");
+neovim_test!(undo, earlier_2_over_a_fork, "abc def ghi", "xuwx:earlier 2<CR>");
+neovim_test!(undo, later_1_to_another_branch, "abc def ghi", "xuwxu:later 1<CR>");
+neovim_test!(undo, ex_redo_stays_on_the_branch, "abc def ghi", "xuwxu:redo<CR>");
+neovim_test!(undo, redo_takes_the_branch_of_undo_n, "abc def ghi", "xuwx:undo 1<CR>u<C-r>");
