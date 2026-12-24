@@ -106,7 +106,7 @@ pub use position_tracker::{PositionTracker, TrackedId};
 pub use undo_tree::{
     LeafInfo, NodeId, NodeInfo, UndoStep, UndoTree, UndoTreeNodeView, UndoTreeSnapshot,
 };
-pub(crate) use undo_tree::{NoTarget, Position, Route, UndoTarget};
+pub(crate) use undo_tree::{NoTarget, Position, Route, TextAround, UndoTarget};
 
 // === Variable Store ===
 pub use variable_store::VariableStore;

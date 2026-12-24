@@ -2450,6 +2450,9 @@ fn every_field_of_a_node_is_accounted_for() {
         undo_mark_dot: _,       // the change marks
         redo_mark_dot: _,       // none: only a block insert sets it
         redo_mark_end: _,       // the change marks
+        redo_mark_start: _,     // the change marks
+        undo_replaces: _,       // the local mark
+        redo_replaces: _,       // the local mark
     } = &tree.nodes[id.index()];
     assert_eq!((*parent, *sequence), (Some(NodeId::ROOT), 1));
 }

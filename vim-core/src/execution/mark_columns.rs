@@ -8,11 +8,12 @@
 //! the rest of its column for when the line grows again.
 
 use std::borrow::Cow;
+use std::ops::Range;
 
 use crate::effects::Effect;
 use crate::primitives::text_util::snap_to_char_boundary;
 use crate::primitives::{Mark, MarkName, Offset};
-use crate::state::VimState;
+use crate::state::{TextAround, VimState};
 
 /// The document while a batch of edits is applied to its text at the start
 /// of the batch. It knows every line but those between the edits made so far.
@@ -139,6 +140,9 @@ impl<'a> BatchText<'a> {
         let Some(TextEdit { pos, old_len, new }) = edit else {
             return apply(state);
         };
+        state
+            .undo_tree_mut()
+            .note_changed_lines(pos..pos + old_len, &new, self);
         let Some((start, len_before, line)) = self.line_after(pos, old_len, &new) else {
             let result = apply(state);
             self.record(pos, old_len, &new, None);
@@ -183,6 +187,24 @@ impl<'a> BatchText<'a> {
         let line = (!new.contains('\n')).then_some((start, line));
         self.record(pos, old_len, &new, line);
         result
+    }
+}
+
+impl TextAround for BatchText<'_> {
+    fn get(&self, range: Range<usize>) -> Option<&str> {
+        let shift = match self.edited {
+            Some((from, _)) if range.end <= from => 0,
+            Some((_, to)) if range.start >= to => self.delta,
+            Some(_) => return None,
+            None => 0,
+        };
+        let at = |offset: usize| offset.checked_add_signed(-shift);
+        self.original.get(at(range.start)?..at(range.end)?)
+    }
+
+    fn rest(&self, from: usize) -> Option<&str> {
+        let end = self.original.len().checked_add_signed(self.delta)?;
+        self.get(from..end)
     }
 }
 

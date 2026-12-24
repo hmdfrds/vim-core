@@ -14,11 +14,16 @@
 //!
 //! Node access uses arena indexing with [`NodeId`] values. Pruned slots
 //! are reused via a free list, so `NodeId` values may be recycled.
+mod changed_lines;
 mod navigate;
 
+pub(crate) use changed_lines::TextAround;
+use changed_lines::{ChangedLines, LineMarks};
 pub(crate) use navigate::{NoTarget, Position, Route, UndoTarget};
 
-use super::mark_snapshot::MarkSnapshot;
+use std::ops::Range;
+
+use super::mark_snapshot::{MarkSnapshot, ReplacedLines};
 use super::Marks;
 use crate::primitives::byte_delta;
 use crate::primitives::{LastVisualInfo, Mode};
@@ -417,6 +422,13 @@ struct UndoNode {
     /// For block visual insert, redo `']'` should be the last changed line
     /// start in the post-edit (T1) text.
     redo_mark_end: Option<Offset>,
+    /// Override for mark `'['` after redo, when it differs from
+    /// `undo_mark_start`.
+    redo_mark_start: Option<Offset>,
+    /// The lines an undo replaces, in the text it is made on.
+    undo_replaces: Option<ReplacedLines>,
+    /// The lines a redo replaces, in the text it is made on.
+    redo_replaces: Option<ReplacedLines>,
 }
 
 impl UndoNode {
@@ -519,6 +531,10 @@ struct PendingGroup {
     precomputed_redo_mark_end: Option<Offset>,
     /// Where the Insert session of this group started.
     entry_cursor: Option<Offset>,
+    /// The lines the edits changed, as far as their text was known.
+    lines: Option<ChangedLines>,
+    /// How many edits have an offset. `lines` counts only with all of them.
+    edits: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -663,6 +679,9 @@ impl UndoTree {
             undo_mark_dot: None,
             redo_mark_dot: None,
             redo_mark_end: None,
+            redo_mark_start: None,
+            undo_replaces: None,
+            redo_replaces: None,
         };
         Self {
             nodes: vec![root],
@@ -986,6 +1005,8 @@ impl UndoTree {
             precomputed_redo_mark_dot: None,
             precomputed_redo_mark_end: None,
             entry_cursor: None,
+            lines: None,
+            edits: 0,
         });
     }
 
@@ -1001,6 +1022,7 @@ impl UndoTree {
     pub const fn mark_edit_at(&mut self, offset: Offset) {
         if let Some(ref mut p) = self.pending {
             p.has_edits = true;
+            p.edits += 1;
             p.first_edit_offset = Some(match p.first_edit_offset {
                 None => offset,
                 Some(existing) => existing.min(offset),
@@ -1122,6 +1144,7 @@ impl UndoTree {
     pub const fn mark_edit_range(&mut self, offset: Offset, old_len: usize) {
         if let Some(ref mut p) = self.pending {
             p.has_edits = true;
+            p.edits += 1;
             p.first_edit_offset = Some(match p.first_edit_offset {
                 None => offset,
                 Some(existing) => existing.min(offset),
@@ -1154,6 +1177,22 @@ impl UndoTree {
                 None => last_ls,
                 Some(existing) => existing.max(last_ls),
             });
+        }
+    }
+
+    /// Note the lines an edit changes, before it is made: `range` gets `new`.
+    /// [`mark_edit_at`](Self::mark_edit_at) or
+    /// [`mark_edit_range`](Self::mark_edit_range) still has to record it.
+    pub(crate) fn note_changed_lines(
+        &mut self,
+        range: Range<usize>,
+        new: &str,
+        text: &(impl TextAround + ?Sized),
+    ) {
+        if let Some(p) = self.pending.as_mut() {
+            if p.lines.as_ref().map_or(0, |lines| lines.edits) == p.edits {
+                p.lines = ChangedLines::add(p.lines.take(), range, new, text);
+            }
         }
     }
 
@@ -1270,7 +1309,7 @@ impl UndoTree {
 
     /// Forget the edits of the pending group, whose net change is none:
     /// it closes as if nothing had changed.
-    pub(crate) const fn forget_pending_edits(&mut self) {
+    pub(crate) fn forget_pending_edits(&mut self) {
         if let Some(p) = self.pending.as_mut() {
             p.has_edits = false;
             p.has_insert_or_replace = false;
@@ -1280,6 +1319,8 @@ impl UndoTree {
             p.first_edit_line_start = None;
             p.last_edit_end_line_start = None;
             p.edit_delta = 0;
+            p.lines = None;
+            p.edits = 0;
         }
     }
 
@@ -1428,6 +1469,12 @@ impl UndoTree {
             undo_mark_start
         };
 
+        // With the changed lines known, the marks are exactly Vim's.
+        let known = pending.lines.filter(|lines| lines.edits == pending.edits);
+        let (undone, redone) = known.map(|lines| lines.marks()).unzip();
+        let start = |marks: &Option<LineMarks>| marks.as_ref().map(|m| Offset::new(m.start));
+        let end = |marks: &Option<LineMarks>| marks.as_ref().map(|m| Offset::new(m.end));
+
         let parent_depth = self.nodes[self.current.index()].depth;
         let seq = self.next_sequence;
         self.next_sequence += 1;
@@ -1451,11 +1498,14 @@ impl UndoTree {
             was_changed: pending.was_changed,
             pruned: false,
             save_nr: 0,
-            undo_mark_start,
-            undo_mark_end,
+            undo_mark_start: start(&undone).or(undo_mark_start),
+            undo_mark_end: end(&undone).or(undo_mark_end),
             undo_mark_dot,
             redo_mark_dot: pending.precomputed_redo_mark_dot,
-            redo_mark_end: pending.precomputed_redo_mark_end,
+            redo_mark_end: end(&redone).or(pending.precomputed_redo_mark_end),
+            redo_mark_start: start(&redone),
+            undo_replaces: undone.map(|m| m.replaced),
+            redo_replaces: redone.map(|m| m.replaced),
         };
 
         let id = if let Some(reuse_idx) = self.free_list.pop() {
@@ -1521,7 +1571,8 @@ impl UndoTree {
         let parent_id = self.nodes[cur_idx].parent?;
 
         // Swap mark snapshot with live marks before moving current.
-        self.nodes[cur_idx].marks.swap_with(marks);
+        let node = &mut self.nodes[cur_idx];
+        node.marks.swap_with(marks, node.undo_replaces.as_ref());
         // Swap last_visual with engine's live value.
         std::mem::swap(&mut self.nodes[cur_idx].last_visual, live_last_visual);
 
@@ -1612,7 +1663,8 @@ impl UndoTree {
         self.current = child_id;
 
         // Swap mark snapshot with live marks after moving to child.
-        self.nodes[child_id.index()].marks.swap_with(marks);
+        let node = &mut self.nodes[child_id.index()];
+        node.marks.swap_with(marks, node.redo_replaces.as_ref());
         // Swap last_visual with engine's live value.
         std::mem::swap(
             &mut self.nodes[child_id.index()].last_visual,
@@ -1640,7 +1692,7 @@ impl UndoTree {
         // (block insert groups have different T1 line-start offsets than T0).
         // Fall back to the undo values for non-block-insert groups where
         // T0 and T1 line starts are typically identical.
-        let change_mark_start = node.undo_mark_start;
+        let change_mark_start = node.redo_mark_start.or(node.undo_mark_start);
         let change_mark_end = node.redo_mark_end.or(node.undo_mark_end);
 
         let first_edit_offset = node.first_edit_offset;

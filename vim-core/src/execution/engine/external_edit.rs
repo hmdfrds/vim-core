@@ -33,6 +33,14 @@ const fn joins_insert_record(kind: ExternalEditKind) -> bool {
 }
 
 impl VimEngine {
+    /// Tell the undo tree the lines an edit changes, before the shadow has it.
+    fn note_changed_lines(&mut self, range: std::ops::Range<usize>, new: &str) {
+        if let Some(shadow) = &self.shadow {
+            let tree = self.state.undo_tree_mut();
+            tree.note_changed_lines(range, new, shadow.text());
+        }
+    }
+
     /// Reconcile an external host-owned edit back into core state.
     ///
     /// Performs full position remapping, undo entry creation, and shadow
@@ -287,6 +295,7 @@ impl VimEngine {
         // their own separate undo entry, regardless of pending group state.
         if kind.merges_undo_group() && self.state.undo_tree().has_pending_group() {
             // Merge into the existing open group: just mark edit extents.
+            self.note_changed_lines(offset..offset + old_len, &inserted_text);
             if old_len > 0 {
                 self.state
                     .undo_tree_mut()
@@ -314,6 +323,7 @@ impl VimEngine {
             );
             self.last_force_committed_node = force_committed;
 
+            self.note_changed_lines(offset..offset + old_len, &inserted_text);
             if old_len > 0 {
                 self.state
                     .undo_tree_mut()
@@ -908,6 +918,53 @@ mod tests {
             caret_after: Offset::new(start + text.len()),
             kind: ExternalEditKind::HostNotified,
         }
+    }
+
+    /// `'[` and `']` after an undo and after a redo of the last change.
+    fn change_marks(engine: &mut VimEngine) -> [[Option<usize>; 2]; 2] {
+        let (count, steps) = (1, Vec::new());
+        let undo = Effect::Undo {
+            count,
+            steps: steps.clone(),
+        };
+        [undo, Effect::Redo { count, steps }].map(|effect| {
+            engine.apply_effect(&effect);
+            [MarkName::CHANGE_START, MarkName::CHANGE_END]
+                .map(|name| Some(engine.state().marks().get(name)?.offset().get()))
+        })
+    }
+
+    /// One line before the edit, and two after it (undo.c `u_undoredo()`).
+    #[test]
+    fn a_host_edit_restores_the_change_marks() {
+        let marks = [[Some(4), Some(4)], [Some(4), Some(7)]];
+
+        let mut engine = engine_with_shadow("one\ntwo\nthree\n");
+        engine.apply_external_edit(insert_edit(5, "x\ny"));
+        assert_eq!(change_marks(&mut engine), marks);
+
+        // In the group of an Insert.
+        let mut engine = engine_with_shadow("one\ntwo\nthree\n");
+        for effect in [
+            Effect::BeginUndoGroup {
+                cursor_strategy: crate::primitives::UndoCursorStrategy::FirstEdit,
+            },
+            Effect::Insert {
+                offset: Offset::new(5),
+                text: "x\n".into(),
+            },
+        ] {
+            crate::execution::effect_processor::sync_effect_with_text(
+                &mut engine.state,
+                &mut engine.parser,
+                &effect,
+                Some("one\ntwo\nthree\n"),
+            );
+        }
+        engine.set_shadow_text("one\ntx\nwo\nthree\n");
+        engine.apply_external_edit(insert_edit(7, "y"));
+        engine.apply_effect(&Effect::EndUndoGroup { node_id: None });
+        assert_eq!(change_marks(&mut engine), marks);
     }
 
     // ══════════════════════════════════════════════════════════════════════

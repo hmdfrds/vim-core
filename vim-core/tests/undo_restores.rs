@@ -78,7 +78,8 @@ fn undo_and_redo_restore_the_cursor() {
 }
 
 /// `'[` and `'.` go to the start of the first changed line and `']` to the
-/// start of the last one (undo.c `u_undoredo()`, change.c `changed_common()`).
+/// start of the last one (undo.c `u_undoredo()`, change.c `changed_common()`):
+/// one line before `<CR>` split it, and two after.
 #[test]
 fn undo_and_redo_restore_the_change_marks() {
     let mut s = TestSession::new(TEXT);
@@ -92,7 +93,9 @@ fn undo_and_redo_restore_the_change_marks() {
     assert_eq!(change_marks(&s), two_lines);
 
     let mut s = TestSession::new(TEXT);
-    s.feed("Anew<CR>two<Esc>ggxu").feed("u<C-r>");
+    s.feed("Anew<CR>two<Esc>ggxu").feed("u");
+    assert_eq!((s.mark('['), s.mark(']')), (Some(4), Some(4)));
+    s.feed("<C-r>");
     assert_eq!(s.text(), "one\ntwonew\ntwo\nthree four\nfive\n");
     assert_eq!((s.mark('['), s.mark(']')), (Some(4), Some(11)));
 }
@@ -104,6 +107,17 @@ fn redo_of_a_delete_marks_the_line_after_it() {
     let mut s = TestSession::new(TEXT);
     s.feed("dju<C-r>");
     assert_eq!(change_marks(&s), [Some(4); 3]);
+}
+
+/// An undone `o` leaves no line, and the marks are on the one below it (undo.c
+/// `u_undoredo()`).
+#[test]
+fn undo_of_an_opened_line_marks_the_line_below() {
+    let mut s = TestSession::new(TEXT);
+    s.feed("onew<Esc>u");
+    assert_eq!((s.mark('['), s.mark(']')), (Some(8), Some(8)));
+    s.feed("<C-r>");
+    assert_eq!((s.mark('['), s.mark(']')), (Some(8), Some(8)));
 }
 
 /// A mark set before the change is swapped with the one after it (undo.c
@@ -128,6 +142,41 @@ fn redo_of_a_delete_deletes_the_mark_on_the_line() {
     assert_eq!(s.mark('a'), None);
     s.feed("u<C-r>");
     assert_eq!(s.mark('a'), None);
+}
+
+/// The undo of `o` deletes the line and its mark, and the redo brings the mark
+/// back (undo.c `u_undoredo()`, `uh_namedm`).
+#[test]
+fn undo_of_an_opened_line_deletes_its_mark() {
+    let mut s = TestSession::new(TEXT);
+    s.feed("onew<Esc>ma").feed("u");
+    assert_eq!(s.mark('a'), None);
+    s.feed("<C-r>");
+    assert_eq!(s.mark('a'), Some(10));
+}
+
+/// A mark set after the undo stays on its line (mark.c `mark_adjust()`).
+#[test]
+fn redo_moves_a_new_mark_with_its_line() {
+    let mut s = TestSession::new(TEXT);
+    s.feed("ggddu").feed("gg0jma").feed("<C-r>");
+    assert_eq!(s.mark('a'), Some(0));
+    s.feed("gg0jmbu");
+    assert_eq!(s.mark('b'), Some(8));
+}
+
+/// Two deletes in one change: the mark on a deleted line goes, and one below
+/// them stays on its line.
+#[test]
+fn redo_of_a_global_delete_deletes_the_marks_on_its_lines() {
+    let mut s = TestSession::new("|a1\nb\na2\nc\n");
+    s.feed("ma:g/a/d<CR>")
+        .feed("u")
+        .feed("gg03jmb")
+        .feed("<C-r>");
+    assert_eq!(s.text(), "b\nc\n");
+    assert_eq!(s.mark('a'), None);
+    assert_eq!(s.mark('b'), Some(2));
 }
 
 /// The Visual area from before the change is swapped with the one after it

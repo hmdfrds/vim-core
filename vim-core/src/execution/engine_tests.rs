@@ -1654,12 +1654,12 @@ fn test_undo_preserves_unset_marks() {
 
     // Undo: the snapshot for this undo group has mark 'a' = None.
     // Neovim behavior: None slots do NOT clear live marks.
-    // After swap: live mark 'a' stays at 42, snapshot captures 42.
+    // It stays on its character, and "x" above it is gone (mark_adjust()).
     process_key(&mut engine, &doc, KeyEvent::char('u'));
 
     assert_eq!(
         get_mark_offset(&engine, 'a'),
-        Some(42),
+        Some(41),
         "undo should NOT clear mark 'a' when snapshot had None for it"
     );
 }
