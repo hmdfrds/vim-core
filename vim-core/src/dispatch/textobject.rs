@@ -442,15 +442,7 @@ pub fn dispatch_visual_textobject(
         } else {
             VisualType::Char
         };
-        return dispatch_visual_word(
-            &text_ctx,
-            textobject.scope,
-            kind,
-            count,
-            selection,
-            mode,
-            false,
-        );
+        return dispatch_visual_word(&text_ctx, textobject.scope, kind, count, selection, mode);
     }
 
     // 1. Dispatch with count expansion, then overlap retry
@@ -611,10 +603,9 @@ pub(crate) fn dispatch_visual_word(
     count: u32,
     selection: Option<&crate::primitives::SelectionRange>,
     mode: VisualType,
-    exclusive: bool,
 ) -> crate::commands::CommandResult {
     let anchor = selection.map_or(ctx.cursor, |sel| sel.anchor());
-    let selected = word::word_object_for_visual(ctx, scope, kind, count, anchor.get(), exclusive);
+    let selected = word::word_object_for_visual(ctx, scope, kind, count, anchor.get());
     let mut effects = crate::effects::Effects::new();
     let mode = if mode.is_line() {
         effects = effects.set_mode(crate::primitives::Mode::Visual(VisualType::Char));

@@ -209,13 +209,13 @@ fn a_selection_ends_and_grows_as_in_vim() {
     assert_eq!(selected("ab cd\n", 0, "v9iw"), (0, 6));
 }
 
-/// `*p_sel == 'e'`: the cursor is one past the selection.
+/// The head stays on the word, so `r` leaves the blank after it alone.
 #[test]
-fn an_exclusive_selection_holds_the_word() {
+fn an_exclusive_selection_ends_on_the_word() {
     let set = ":set selection=exclusive<CR>";
-    assert_eq!(selected("ab cd", 0, &format!("{set}viw")), (0, 2));
-    assert_eq!(selected("ab cd", 0, &format!("{set}viwiw")), (0, 3));
-    assert_eq!(selected("ab cd\nx", 3, &format!("{set}vaw")), (2, 5));
+    assert_eq!(selected("ab cd", 0, &format!("{set}viw")), (0, 1));
+    assert_eq!(selected("ab cd", 0, &format!("{set}viwiw")), (0, 2));
+    assert_eq!(after("ab cd", 0, &format!("{set}viwrZ")), "ZZ cd");
 }
 
 /// The words of a selection are those of `iskeyword`, as for an operator.

@@ -124,28 +124,22 @@ pub(crate) struct WordSelection {
 }
 
 /// Select or extend by `count` word objects in Visual. When there are not
-/// that many the head stays where Vim leaves the cursor. `exclusive` is
-/// `'selection'` set to that.
+/// that many the head stays where Vim leaves the cursor. The head is on the
+/// last character with `'selection'` set to `exclusive` too, where Vim puts it
+/// one past: the other Visual commands expect it there.
 pub(crate) fn word_object_for_visual(
     ctx: &TextObjectContext<'_>,
     scope: TextObjectScope,
     kind: WordKind,
     count: u32,
     anchor: usize,
-    exclusive: bool,
 ) -> WordSelection {
     let head = ctx.cursor.get().min(ctx.text.len());
     let anchor = anchor.min(ctx.text.len());
     let mut at = Walker::new(ctx, kind, head, true);
-    if exclusive && anchor < head {
-        at.dec();
-    }
-    let from = at.pos;
-    let area = at.current_word(from, Some(anchor), count, scope);
+    let area = at.current_word(head, Some(anchor), count, scope);
     if !area.found {
         at.leave_nul();
-    } else if exclusive && area.inclusive && area.start <= at.pos {
-        at.inc();
     }
     WordSelection {
         anchor: area.start,

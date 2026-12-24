@@ -1445,7 +1445,6 @@ fn execute_visual_textobject<D: Document>(
             count,
             selection.as_ref(),
             mode,
-            ctx.options.selection_is_exclusive(),
         )
         .effects;
     }
