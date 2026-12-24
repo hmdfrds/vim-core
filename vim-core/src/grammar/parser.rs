@@ -121,14 +121,15 @@ impl Parser {
         // Handle the intermediate state: after Ctrl-\ was pressed, check
         // if this key is Ctrl-N to complete the escape sequence.
         if matches!(self.state, InputState::AwaitingCtrlBackslashN) {
+            self.state = InputState::default();
             if key == KeyEvent::ctrl('n') {
-                self.state = InputState::default();
                 return GrammarResult::ModeChange(Mode::Normal, None);
             }
-            // Not Ctrl-N: cancel the sequence and reprocess the key
-            // by falling through with state reset to Ready.
-            self.state = InputState::default();
-            return GrammarResult::Cancel;
+            // edit.c `edit()` puts any key but `<C-g>` and `<C-o>` back
+            // (`vungetc()`); normal.c `nv_normal()` drops it.
+            if !mode.is_insert() || key == KeyEvent::ctrl('g') {
+                return GrammarResult::Cancel;
+            }
         }
 
         // Intercept Ctrl-\ from any mode to start the escape sequence.
@@ -210,8 +211,13 @@ impl Parser {
             // Awaiting Ctrl-X completion sub-command
             if matches!(&self.state, InputState::AwaitingInsertCtrlX) {
                 let result = Self::handle_awaiting_insert_ctrl_x(key);
-                self.update_state(&result);
-                return result;
+                if result != GrammarResult::Invalid {
+                    self.update_state(&result);
+                    return result;
+                }
+                // insexpand.c `set_ctrl_x_mode()`: any other key ends the
+                // mode and is handled as usual.
+                self.state = InputState::default();
             }
             // Awaiting literal character after Ctrl-V (all sub-states)
             if let InputState::InsertLiteral(ref lit_state) = self.state {
@@ -854,11 +860,28 @@ mod tests {
         let mut parser = Parser::new();
         let keymap = Keymap::default();
 
-        parser.process(KeyEvent::ctrl('\\'), &keymap, Mode::Insert);
-        let result = parser.process(KeyEvent::char('x'), &keymap, Mode::Insert);
+        parser.process(KeyEvent::ctrl('\\'), &keymap, Mode::Normal);
+        let result = parser.process(KeyEvent::char('x'), &keymap, Mode::Normal);
 
         // Non-Ctrl-N after Ctrl-\ should cancel
         assert!(matches!(result, GrammarResult::Cancel));
+        assert!(parser.state().is_ready());
+    }
+
+    #[test]
+    fn ctrl_backslash_other_key_runs_in_insert() {
+        let mut parser = Parser::new();
+        let keymap = Keymap::default();
+
+        parser.process(KeyEvent::ctrl('\\'), &keymap, Mode::Insert);
+        let result = parser.process(KeyEvent::char('x'), &keymap, Mode::Insert);
+
+        assert_eq!(
+            result,
+            GrammarResult::Execute(Command::Insert(crate::grammar::InsertKind::Char {
+                char: 'x'
+            }))
+        );
         assert!(parser.state().is_ready());
     }
 

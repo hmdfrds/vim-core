@@ -539,3 +539,17 @@ neovim_test!(insert, ctrl_c_block_insert_not_copied, "abc\nabc", "<C-v>jIx<C-c>"
 neovim_test!(insert, ctrl_c_block_change_not_copied, "abc\nabc", "<C-v>jcx<C-c>");
 neovim_test!(insert, exit_after_erased_text_multibyte, "字)", cursor(0, 3), "iab<C-w><Esc>");
 neovim_test!(insert, delete_word_joins_the_typed_line, "abc\n", "A<CR><C-w><Esc>");
+neovim_test!(insert, ctrl_x_other_key_is_typed, "foo bar", cursor(0, 3), "i<C-x>hello world<Esc>");
+neovim_test!(insert, ctrl_x_other_key_count, "foo bar", cursor(0, 3), "3i<C-x>ab<Esc>");
+neovim_test!(insert, ctrl_x_other_key_dot, "foo bar", cursor(0, 3), "i<C-x>ab<Esc>.");
+neovim_test!(insert, ctrl_x_other_key_undo, "foo bar", cursor(0, 3), "i<C-x>ab<Esc>u");
+neovim_test!(insert, ctrl_x_backspace, "foo bar", cursor(0, 3), "i<C-x><BS>x<Esc>");
+neovim_test!(insert, ctrl_x_arrow, "foo bar", cursor(0, 3), "i<C-x><Left>x<Esc>");
+neovim_test!(insert, ctrl_x_ctrl_x, "foo bar", cursor(0, 3), "i<C-x><C-x>ab<Esc>");
+neovim_test!(insert, ctrl_x_ctrl_z, "foo bar", cursor(0, 3), "i<C-x><C-z>ab<Esc>");
+neovim_test!(insert, ctrl_x_ctrl_r, "foo bar", "yiwi<C-x><C-r>0<Esc>");
+neovim_test!(insert, ctrl_x_mapped_key, "foo bar", cursor(0, 3), ":inoremap h X<CR>i<C-x>h<Esc>");
+neovim_test!(insert, ctrl_x_abbreviation, "", ":iab foo bar<CR>ifoo<C-x> x<Esc>");
+neovim_test!(insert, ctrl_g_unknown_key, "foo bar", cursor(0, 3), "i<C-g>hello world<Esc>");
+neovim_test!(insert, ctrl_g_ctrl_j, "abc\ndef", cursor(0, 1), "i<C-g><C-j>x<Esc>");
+neovim_test!(insert, ctrl_g_ctrl_k, "abc\ndef", cursor(1, 1), "i<C-g><C-k>x<Esc>");

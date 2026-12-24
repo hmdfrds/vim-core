@@ -236,7 +236,8 @@ pub enum InputState {
 
     /// Waiting for sub-command after Ctrl-G in insert mode.
     ///
-    /// Sub-commands: `u` (break undo), `j`/Down (cursor down), `k`/Up (cursor up)
+    /// Sub-commands: `u` (break undo), `j`/Down (cursor down), `k`/Up (cursor up).
+    /// Any other key is used up.
     AwaitingInsertCtrlG,
 
     /// Waiting for first digraph character after Ctrl-K.
@@ -254,8 +255,9 @@ pub enum InputState {
 
     /// Waiting for completion sub-command after Ctrl-X in insert mode.
     ///
-    /// Sub-commands: Ctrl-{L,N,P,K,T,I,],F,D,V,U,O,S} and plain `s`.
-    /// Ctrl-E/Ctrl-Y cancel. Anything else is invalid.
+    /// Sub-commands: Ctrl-{L,N,P,K,T,I,],F,D,V,Q,U,O,S}, Tab and plain `s`.
+    /// Ctrl-E, Ctrl-Y and Ctrl-Z cancel. Any other key ends the wait and is
+    /// handled as usual.
     AwaitingInsertCtrlX,
 
     /// Ctrl-V literal character insertion (multi-format).
@@ -397,7 +399,7 @@ pub enum InputState {
     /// Reached from any mode when `Ctrl-\` is pressed. The parser waits for
     /// the next key:
     /// - `Ctrl-N` → unconditional `ModeChange(Normal)`
-    /// - Anything else → cancel, returning to the previous mode/state
+    /// - Anything else → in Insert and Replace handled as usual, else cancel
     AwaitingCtrlBackslashN,
 }
 

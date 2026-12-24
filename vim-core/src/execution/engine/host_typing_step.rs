@@ -135,7 +135,14 @@ impl VimEngine {
             }
         }
         if !self.typeahead.key_drained {
-            return None;
+            // The host gave the key up to a wait that it ended: it goes back
+            // for the host to type (edit.c `edit()`, `vungetc()`).
+            let held = self.state.insert_state()?.record().held();
+            if !super::insert_redo::ends_with_the_next_key(held) {
+                return None;
+            }
+            self.put_back(key, flags);
+            return Some(Response::consumed_empty());
         }
         Some(self.ask_host(key, flags))
     }
