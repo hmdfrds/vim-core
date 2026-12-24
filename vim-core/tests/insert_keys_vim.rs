@@ -185,16 +185,114 @@ fn a_ctrl_o_change_is_what_dot_repeats() {
 }
 
 /// `<C-o>` ends the Insert's redo record as `<Esc>` does (edit.c
-/// `ins_esc()`), so `.` after `<C-o><Esc>` or `<C-o><C-c>` types it.
-/// vim-core leaves Insert on that `<Esc>`, where Vim's `nv_esc()` (normal.c)
-/// restarts it and only `<C-c>` leaves: a known difference.
+/// `ins_esc()`), so `.` after `<C-o><C-c>` types it, and so it does after a
+/// cancelled command with nothing typed since.
 #[test]
 fn ctrl_o_then_esc_keeps_the_insert_for_dot() {
-    for keys in ["ifoo<C-o><Esc>j0.", "ifoo<C-o><C-c>j0."] {
+    for keys in ["ifoo<C-o><Esc><Esc>j0.", "ifoo<C-o><C-c>j0."] {
         let mut session = HostSession::new("z\nabc\n");
         feed(&mut session, keys);
         assert_eq!(session.text(), "fooz\nfooabc\n", "{keys}");
     }
+}
+
+/// A `<C-o>` command that is cancelled or fails goes back to Insert or
+/// Replace as any other: normal.c `nv_esc()` clears `restart_edit` for
+/// `<C-c>` alone, `clearopbeep()` and `normal_end()` leave it.
+#[test]
+fn a_ctrl_o_command_cancelled_or_failed_returns_to_insert() {
+    use vim_core::primitives::Mode;
+    for command in [
+        "<Esc>", "<C-[>", "2<Esc>", "d<Esc>", "2d<Esc>", "\"a<Esc>", "g<Esc>", "f<Esc>", "r<Esc>",
+        "fz", "dx", "dfz", "k", "'q",
+    ] {
+        let keys = format!("ifoo<C-o>{command}");
+        let (session, mode) = mode_after("abc\n", "", &format!("{keys}Z"));
+        assert_eq!(mode, Mode::Insert, "{keys}");
+        assert_eq!(session.text(), "fooZabc\n", "{keys}");
+
+        let keys = format!("Afoo<C-o>{command}");
+        let (session, _) = mode_after("abc\n", "", &format!("{keys}Z"));
+        assert_eq!(session.text(), "abcfooZ\n", "{keys}");
+    }
+    let (session, mode) = mode_after("abcdef\n", "", "Rxy<C-o><Esc>Z");
+    assert_eq!(mode, Mode::Replace);
+    assert_eq!(session.text(), "xyZdef\n");
+}
+
+/// normal.c `nv_esc()` with `cap->arg`: `<C-c>` clears `restart_edit`, also
+/// after a count, a register or an operator. Waiting for the character of
+/// `g` or `f`, it sets `got_int`.
+#[test]
+fn a_ctrl_o_command_ended_by_ctrl_c_leaves_insert() {
+    use vim_core::primitives::Mode;
+    for command in ["", "2", "d", "\"a", "g", "f"] {
+        let keys = format!("ifoo<C-o>{command}<C-c>");
+        let (session, mode) = mode_after("abc\n", "", &keys);
+        assert_eq!(mode, Mode::Normal, "{keys}");
+        assert_eq!(session.text(), "fooabc\n", "{keys}");
+        let (session, _) = mode_after("abc\n", "", &format!("{keys}x"));
+        assert_eq!(session.text().len(), "fooabc\n".len() - 1, "{keys}x");
+    }
+}
+
+/// The text typed after `<C-o><Esc>` is an undo step of its own, as after
+/// any `<C-o>` command (edit.c `edit()` sets `arrow_used`), and a mapping
+/// and a macro go on in Insert.
+#[test]
+fn what_follows_a_cancelled_ctrl_o_command() {
+    for (config, keys, want) in [
+        ("", "ifoo<C-o><Esc>bar<Esc>", "foobarz\nabc\n"),
+        ("", "ifoo<C-o><Esc>bar<Esc>u", "fooz\nabc\n"),
+        ("", "ifoo<C-o><Esc>bar<Esc>uu", "z\nabc\n"),
+        ("inoremap Q <C-o><Esc>", "ifooQbar", "foobarz\nabc\n"),
+        ("", "qqifoo<C-o><Esc>bar<Esc>qj0@q", "foobarz\nfoobarabc\n"),
+    ] {
+        let (session, _) = mode_after("z\nabc\n", config, keys);
+        assert_eq!(session.text(), want, "{keys}");
+    }
+    // `.` is as after a command that does nothing.
+    let texts = ["<Esc>", ":<CR>"].map(|command| {
+        let keys = format!("ifoo<C-o>{command}bar<Esc>j0.");
+        mode_after("z\nabc\n", "", &keys).0.text().to_owned()
+    });
+    assert_eq!(texts[0], texts[1]);
+}
+
+/// A host sees the same end after `<C-o><Esc>` as after a `<C-o>` command
+/// that ran: Insert with an open undo group, and no message cleared.
+#[test]
+fn a_cancelled_ctrl_o_command_ends_like_one_that_ran() {
+    let last = |keys: &str| {
+        let mut engine = VimEngine::new();
+        let doc = VimTextDocument::new("hello");
+        let mut last = Vec::new();
+        for key in parse_keys_from_string(keys) {
+            let ctx = InputContext::new(&doc, 0).validate_clamped();
+            last = engine.process(key, ctx).effects().to_vec();
+        }
+        last
+    };
+    let cancelled = last("i<C-o><Esc>");
+    assert!(
+        matches!(
+            cancelled.as_slice(),
+            [
+                Effect::SetMode {
+                    mode: vim_core::primitives::Mode::Insert,
+                    ..
+                },
+                ..,
+                Effect::BeginUndoGroup { .. }
+            ]
+        ),
+        "{cancelled:?}"
+    );
+    assert!(
+        last("i<C-o>l").ends_with(&cancelled),
+        "{:?}",
+        last("i<C-o>l")
+    );
 }
 
 /// Insert `<C-o>` past the end of a line puts the cursor on the last

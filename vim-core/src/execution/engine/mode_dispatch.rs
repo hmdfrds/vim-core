@@ -138,42 +138,35 @@ impl VimEngine {
         let result = match super::super::pipeline::classify_parse_result(mode, key, result) {
             Ok(r) => r,
             Err(ref err) => {
-                // An escape-class key as the `<C-o>` command leaves Insert
-                // (marks `[`, `]` and `^` set). Vim's nv_esc() (normal.c)
-                // clears restart_edit only for `<C-c>` and restarts the
-                // Insert after `<Esc>`: a known difference.
-                if mode == Mode::Normal && self.state.return_to().is_some() {
-                    let is_escape_class = matches!(
-                        err,
-                        PipelineError::InvalidKey {
-                            mode: Mode::Normal,
-                            key: k,
-                        }
-                        | PipelineError::Cancelled {
-                            mode: Mode::Normal,
-                            key: k,
-                        }
-                        if k.key() == crate::keymap::Key::Escape
-                            || *k == crate::keymap::KeyEvent::ctrl('c')
-                            || *k == crate::keymap::KeyEvent::ctrl('[')
-                    );
-                    if is_escape_class {
-                        let restarts = self.state.take_return_to().target_mode();
-                        // `<C-o>` ended the Insert's redo record (edit.c
-                        // `ins_esc()`): `.` repeats it.
-                        self.state.set_dot_reads_old_record(false);
-                        self.parser.restore_previous_command();
-                        let (text, cursor) = (ctx.doc().text(), ctx.cursor_offset().get());
-                        let mut response = Response::consumed_empty();
-                        self.state.set_mode(restarts.unwrap_or(mode));
-                        self.begin_restarted_insert(&mut response, Some(text.len()), cursor);
-                        self.state.set_mode(mode);
-                        let mut exit = self.handle_insert_exit(cursor, text);
-                        exit.effects.insert_many(0, response.effects);
-                        return exit;
-                    }
+                // normal.c nv_esc() clears restart_edit for `<C-c>` alone.
+                let leaves = matches!(
+                    err,
+                    PipelineError::InvalidKey { key, .. } | PipelineError::Cancelled { key, .. }
+                    if key.is_ctrl_c()
+                );
+                if leaves
+                    && self.state.return_to().is_some()
+                    && !self.state.mode().is_visual_or_select()
+                {
+                    let restarts = self.state.take_return_to().target_mode();
+                    // `<C-o>` ended the Insert's redo record (edit.c
+                    // `ins_esc()`): `.` repeats it.
+                    self.state.set_dot_reads_old_record(false);
+                    self.sticky_session = None;
+                    self.parser.reset();
+                    self.parser.restore_previous_command();
+                    let mode = self.state.mode();
+                    let (text, cursor) = (ctx.doc().text(), ctx.cursor_offset().get());
+                    let mut response = Response::consumed_empty();
+                    self.state.set_mode(restarts.unwrap_or(mode));
+                    self.begin_restarted_insert(&mut response, Some(text.len()), cursor);
+                    self.state.set_mode(mode);
+                    let mut exit = self.handle_insert_exit(cursor, text);
+                    exit.effects.insert_many(0, response.effects);
+                    return exit;
                 }
-                return self.handle_pipeline_error(err);
+                let restart = Some((ctx.doc().text(), ctx.cursor_offset().get()));
+                return self.fail_command(err, restart);
             }
         };
 
@@ -184,7 +177,10 @@ impl VimEngine {
             self.parser.was_repeat(),
         ) {
             Ok(pair) => pair,
-            Err(ref err) => return self.handle_pipeline_error(err),
+            Err(ref err) => {
+                let restart = Some((ctx.doc().text(), ctx.cursor_offset().get()));
+                return self.fail_command(err, restart);
+            }
         };
 
         // Reset parser for visual operator-selection (must happen before execute)
@@ -242,7 +238,7 @@ impl VimEngine {
                 };
                 let mut response = match self.execute_effect_plan(command, was_repeat, ctx) {
                     Ok(response) => response,
-                    Err(err) => return self.handle_pipeline_error(&err),
+                    Err(err) => return self.fail_command(&err, text_for_restart),
                 };
                 response.provenance = Some(EffectProvenance::new(command_name, keystroke_seq));
                 self.maybe_return_to_mode(&mut response, text_for_restart);
@@ -615,6 +611,31 @@ impl VimEngine {
                     });
             }
         }
+    }
+
+    /// A command that failed or was cancelled. As the one of `<C-o>` it ends
+    /// like any other: normal.c `normal_end()` leaves `restart_edit`, and
+    /// `normal_cmd()` restarts the Insert. `text` and `cursor` are as before
+    /// the command.
+    fn fail_command(&mut self, err: &PipelineError, text: Option<(&str, usize)>) -> Response {
+        if self.state.return_to().is_none() || self.state.mode().is_visual_or_select() {
+            return self.handle_pipeline_error(err);
+        }
+        self.sticky_session = None;
+        let escapes = matches!(
+            err,
+            PipelineError::InvalidKey { key, .. } | PipelineError::Cancelled { key, .. }
+            if key.key() == crate::keymap::Key::Escape
+                || *key == crate::keymap::KeyEvent::ctrl('[')
+        );
+        let mut response = if escapes {
+            self.parser.reset();
+            Response::consumed_empty()
+        } else {
+            self.handle_pipeline_error(err)
+        };
+        self.maybe_return_to_mode(&mut response, text);
+        response
     }
 
     pub(in crate::execution::engine) fn handle_pipeline_error(
