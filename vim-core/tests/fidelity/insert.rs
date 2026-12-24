@@ -562,3 +562,13 @@ neovim_test!(insert, ctrl_o_redo_to_line_end, "extends Node\nvar a = 1\nvar b = 
 neovim_test!(insert, ctrl_o_undo_open_line, "extends Node\nvar a = 1\nvar b = 2\n", cursor(1, 0), "ohey<C-o>u7<Esc>");
 neovim_test!(insert, ctrl_o_ex_undo_0, "extends Node\nvar a = 1\nvar b = 2\n", cursor(1, 0), "A0<C-o>:undo 0<CR>7<Esc>");
 neovim_test!(insert, ctrl_o_g_plus_open_line, "extends Node\nvar a = 1\nvar b = 2\n", cursor(1, 0), "ohey<C-o>g-<C-o>g+7<Esc>");
+neovim_test!(insert, ctrl_backslash_n, "foo bar", cursor(0, 3), "ihe<C-\\><C-n>");
+neovim_test!(insert, ctrl_backslash_n_undo, "foo bar", cursor(0, 3), "ihe<C-\\><C-n>u");
+neovim_test!(insert, ctrl_backslash_n_change_undo, "foo bar", cursor(0, 3), "ihe<C-\\><C-n>xu");
+neovim_test!(insert, ctrl_backslash_n_dot, "foo bar", cursor(0, 3), "ihe<C-\\><C-n>.");
+neovim_test!(insert, ctrl_backslash_n_count, "foo bar", cursor(0, 3), "3ihe<C-\\><C-n>");
+neovim_test!(insert, ctrl_backslash_n_count_dot, "foo bar", cursor(0, 3), "3ihe<C-\\><C-n>.");
+neovim_test!(insert, ctrl_backslash_n_open_count, "foo\nbar", "3ohe<C-\\><C-n>");
+neovim_test!(insert, ctrl_backslash_n_abbreviation, "", ":iab foo bar<CR>ifoo<C-\\><C-n>");
+neovim_test!(insert, ctrl_backslash_n_after_ctrl_o, "foo bar", cursor(0, 3), "ihe<C-o><C-\\><C-n>x");
+neovim_test!(insert, ctrl_backslash_g, "foo bar", cursor(0, 3), "ihe<C-\\><C-g>u");

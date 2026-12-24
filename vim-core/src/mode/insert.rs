@@ -44,8 +44,6 @@ impl ModeHandler for InsertModeHandler {
                 insert_mode: InsertMode::Insert, // Always Insert — this is the Insert handler
             },
             GrammarResult::Continue(_) => ModeAction::Pending,
-            // Ctrl-\ Ctrl-N universal escape produces ModeChange from any mode.
-            GrammarResult::ModeChange(..) => ModeAction::Pipeline(result),
             // The key that ends a wait is used up.
             GrammarResult::Cancel => ModeAction::InsertCommand {
                 command: Command::Insert(InsertKind::Nop),

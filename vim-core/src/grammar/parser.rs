@@ -122,12 +122,15 @@ impl Parser {
         // if this key is Ctrl-N to complete the escape sequence.
         if matches!(self.state, InputState::AwaitingCtrlBackslashN) {
             self.state = InputState::default();
+            if mode.is_insert() && (key == KeyEvent::ctrl('n') || key == KeyEvent::ctrl('g')) {
+                return GrammarResult::Execute(Command::InsertExit);
+            }
             if key == KeyEvent::ctrl('n') {
                 return GrammarResult::ModeChange(Mode::Normal, None);
             }
-            // edit.c `edit()` puts any key but `<C-g>` and `<C-o>` back
-            // (`vungetc()`); normal.c `nv_normal()` drops it.
-            if !mode.is_insert() || key == KeyEvent::ctrl('g') {
+            // edit.c `edit()` puts any other key back (`vungetc()`);
+            // normal.c `nv_normal()` drops it.
+            if !mode.is_insert() {
                 return GrammarResult::Cancel;
             }
         }
@@ -794,18 +797,15 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_backslash_ctrl_n_from_insert() {
-        let mut parser = Parser::new();
+    fn ctrl_backslash_ctrl_n_and_ctrl_g_from_insert() {
         let keymap = Keymap::default();
-
-        parser.process(KeyEvent::ctrl('\\'), &keymap, Mode::Insert);
-        let result = parser.process(KeyEvent::ctrl('n'), &keymap, Mode::Insert);
-
-        assert!(matches!(
-            result,
-            GrammarResult::ModeChange(Mode::Normal, None)
-        ));
-        assert!(parser.state().is_ready());
+        for key in ['n', 'g'] {
+            let mut parser = Parser::new();
+            parser.process(KeyEvent::ctrl('\\'), &keymap, Mode::Insert);
+            let result = parser.process(KeyEvent::ctrl(key), &keymap, Mode::Insert);
+            assert_eq!(result, GrammarResult::Execute(Command::InsertExit));
+            assert!(parser.state().is_ready());
+        }
     }
 
     #[test]

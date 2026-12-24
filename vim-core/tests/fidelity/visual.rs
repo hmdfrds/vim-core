@@ -358,3 +358,4 @@ neovim_test!(visual, vapd_line_blank_above_paragraph_before_end, "aa\nbb\n\ncc\n
 neovim_test!(visual, vipipd_line_blank_above_paragraph_before_end, "aa\nbb\n\ncc\ndd\n\nee\n", cursor(5, 0), "Vipipd");
 
 neovim_test!(visual, visual_line_blank_to_empty_last_line_delete_paste, "a\n\n\n", cursor(2, 0), "VjdP");
+neovim_test!(visual, block_insert_ctrl_backslash_n, "foo\nbar", "<C-v>jIhe<C-\\><C-n>");

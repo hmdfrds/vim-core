@@ -284,7 +284,12 @@ pub fn dispatch_insert(cmd: &Command, ctx: &InsertContext<'_>) -> CommandResult 
         // ── Special insert commands ────────────────────────────────────
         Command::Insert(InsertKind::OneShot) => {
             // Engine handles set_return_to() on VimState.
-            let mut effects = insert_effects::one_shot_normal();
+            // edit.c `ins_esc()` sets the `'^` mark here too.
+            let mut effects = insert_effects::one_shot_normal().set_mark(
+                crate::primitives::MarkName::INSERT_STOP,
+                ctx.cursor,
+                None,
+            );
             // edit.c ins_esc(): past the end of a line, not in its first
             // column, the cursor goes onto the last character; curswant
             // stays past it.
