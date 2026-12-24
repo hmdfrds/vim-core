@@ -506,3 +506,16 @@ fn part_of_a_node_with_a_group_open_is_an_edit_of_its_own() {
     s.feed("u");
     assert_eq!(s.cursor_offset(), 8);
 }
+
+/// The host stopped inside the change, as no key does.
+#[test]
+fn part_of_a_joined_node_is_an_edit_of_its_own() {
+    let mut s = TestSession::new(TEXT);
+    s.feed("x0x:undojoin|normal onew<CR>");
+    let node = current(&s);
+    assert!(info(&s, node).joined());
+    host_undoes(&mut s);
+    assert_eq!(info(&s, node).parent(), Some(current(&s)));
+    s.feed("$");
+    assert_eq!(undo_of_part_of(&mut s, node), 8);
+}

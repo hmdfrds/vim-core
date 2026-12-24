@@ -1751,6 +1751,7 @@ impl UndoTree {
 
         self.current = id;
         self.arrival = None;
+        self.landing = Landing::default();
         self.sequence_cur = change;
         if !joined {
             self.time_cur = timestamp.saturating_add(1);
