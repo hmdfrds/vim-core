@@ -97,9 +97,8 @@ impl VimEngine {
         if output.clear_jumplist {
             self.state.jump_list_mut().clear();
         }
-        // :undojoin merges the next undo group into the previous one.
         if output.undo_join_pending {
-            self.state.undo_tree_mut().begin_merge();
+            self.state.undo_tree_mut().join_next();
         }
         if output.last_ex_for_dot.is_some() {
             self.state

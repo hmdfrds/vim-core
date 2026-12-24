@@ -169,6 +169,7 @@ fn feed(s: &mut VimSession<Log>, keys: &str) {
 fn undone(keys: &str) -> Vec<String> {
     let mut s = session();
     feed(&mut s, keys);
+    assert_eq!(s.engine().mode(), Mode::Normal, "{keys}");
     let mut texts = vec![s.host().text.clone()];
     loop {
         feed(&mut s, "u");
@@ -201,7 +202,14 @@ fn every_group_closes_and_carries_its_node() {
         "ifoo<C-g>ubar<Esc>",
         "ifoo<C-o>xbar<Esc>",
         "i<C-o>x<Esc>",
-        "ifoo<C-o><Esc>",
+        "ifoo<C-o><Esc><Esc>",
+        "ifoo<C-o><Esc>bar<Esc>",
+        "ifoo<C-o><C-c>",
+        "ifoo<C-o>dx<Esc>",
+        ":m2<CR>",
+        "x:2m0<CR>x",
+        "qq:m2<CR>xq@q",
+        "x:undojoin|norm x<CR>x",
         "ifoo<C-o>lbar<Esc>",
         "ifoo<C-o>ozz<Esc>",
         "ifoo<C-o>cwzz<Esc>",
@@ -310,7 +318,13 @@ fn insert_ctrl_o_makes_an_undo_step_on_each_side() {
         first("i<C-o>xbar<Esc>"),
         ["barbc def ghi", "bc def ghi", "abc def ghi"]
     );
-    assert_eq!(first("ifoo<C-o><Esc>"), ["fooabc def ghi", "abc def ghi"]);
+    for keys in ["ifoo<C-o><Esc><Esc>", "ifoo<C-o><C-c>"] {
+        assert_eq!(first(keys), ["fooabc def ghi", "abc def ghi"], "{keys}");
+    }
+    assert_eq!(
+        first("ifoo<C-o><Esc>bar<Esc>"),
+        ["foobarabc def ghi", "fooabc def ghi", "abc def ghi"]
+    );
     assert_eq!(
         first("Rfoo<C-o>xbar<Esc>"),
         ["foobar ghi", "foodef ghi", "foo def ghi", "abc def ghi"]

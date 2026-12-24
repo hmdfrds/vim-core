@@ -227,3 +227,12 @@ neovim_test!(undo, redo_takes_the_branch_of_undo_n, "abc def ghi", "xuwx:undo 1<
 neovim_test!(undo, redo_delete_marks_the_line_after, "one\ntwo\nthree\nfour", cursor(1, 0), "dju<C-r>");
 neovim_test!(undo, undo_o_marks_the_line_below, "one\ntwo\nthree\nfour", cursor(1, 0), "onew<Esc>u");
 neovim_test!(undo, undo_split_line_marks_one_line, "one\ntwo\nthree\nfour", cursor(1, 0), "Anew<CR>two<Esc>u");
+
+// `:m` is one step, `:undojoin` joins what is not typed: undo.c u_savecommon(),
+// ex_undojoin(). The cursor of `:m` and `:t`: ex_docmd.c ex_copymove()
+neovim_test!(undo, undo_move_down, "l1\nl2\nl3\nl4\nl5\nl6", cursor(0, 1), ":2,3m5<CR>u");
+neovim_test!(undo, undo_move_up, "l1\nl2\nl3\nl4\nl5\nl6", cursor(0, 1), ":4,5m1<CR>u");
+neovim_test!(undo, undojoin_normal, "abcdef", "x:undojoin|normal x<CR>u");
+neovim_test!(undo, undojoin_then_typed, "abcdef", "x:undojoin<CR>xu");
+neovim_test!(undo, move_keeps_the_column, "abcd\nabcd\nabcd", cursor(0, 2), ":m1<CR>");
+neovim_test!(undo, copy_keeps_the_column, "abcd\nabcd\nabcd", cursor(0, 2), ":t.<CR>");

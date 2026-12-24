@@ -21,6 +21,10 @@ pub(super) struct BatchText<'a> {
     original: &'a str,
     /// What the edits so far cover, in current offsets.
     edited: Option<(usize, usize)>,
+    /// `edited` is known to start with a line break.
+    starts_with_break: bool,
+    /// `edited` is known to end with one.
+    ends_with_break: bool,
     /// Bytes added before the text behind `edited`.
     delta: isize,
     /// The line of the last edit: its start and its text.
@@ -32,6 +36,8 @@ impl<'a> BatchText<'a> {
         Self {
             original,
             edited: None,
+            starts_with_break: false,
+            ends_with_break: false,
             delta: 0,
             line: None,
         }
@@ -124,6 +130,12 @@ impl<'a> BatchText<'a> {
             let to = to.max(pos + old_len).saturating_add_signed(delta);
             (from.min(pos), to.max(pos + new.len()))
         });
+        if self.edited.is_none_or(|(from, _)| pos <= from) {
+            self.starts_with_break = new.starts_with('\n');
+        }
+        if self.edited.is_none_or(|(_, to)| pos + old_len >= to) {
+            self.ends_with_break = new.ends_with('\n');
+        }
         self.edited = Some((from, to));
         self.delta += delta;
         self.line = line;
@@ -202,9 +214,27 @@ impl TextAround for BatchText<'_> {
         self.original.get(at(range.start)?..at(range.end)?)
     }
 
-    fn rest(&self, from: usize) -> Option<&str> {
-        let end = self.original.len().checked_add_signed(self.delta)?;
-        self.get(from..end)
+    fn line_start(&self, at: usize) -> Option<usize> {
+        if let Some(before) = self.get(0..at) {
+            return before.line_start(at);
+        }
+        let end = self.edited?.1;
+        let behind = self.get(end..at)?;
+        let at_edited = self.ends_with_break.then_some(end);
+        behind.rfind('\n').map(|i| end + i + 1).or(at_edited)
+    }
+
+    fn to_line_end(&self, from: usize) -> Option<usize> {
+        if let Some(rest) = self.get(from..self.text_len()) {
+            return Some(rest.find('\n').unwrap_or(rest.len()));
+        }
+        let before = self.get(from..self.edited?.0)?;
+        let at_edited = self.starts_with_break.then_some(before.len());
+        before.find('\n').or(at_edited)
+    }
+
+    fn text_len(&self) -> usize {
+        self.original.len().saturating_add_signed(self.delta)
     }
 }
 
@@ -260,12 +290,27 @@ mod tests {
                 new,
                 line.map(|(start, _, line)| (start, line)),
             );
+            assert_eq!(batch.text_len(), now.len());
             for at in (0..=now.len()).filter(|&at| now.is_char_boundary(at)) {
                 if let Some((start, line)) = batch.line_at(at) {
                     assert!(now[start..].starts_with(&*line), "{at} {text:?} {edits:?}");
                     assert!(start == 0 || now[..start].ends_with('\n'));
                     let end = start + line.len();
                     assert!(end == now.len() || now[end..].starts_with('\n'));
+                }
+                if let Some(start) = batch.line_start(at) {
+                    assert_eq!(
+                        Some(start),
+                        now.as_str().line_start(at),
+                        "{at} {text:?} {edits:?}"
+                    );
+                }
+                if let Some(end) = batch.to_line_end(at) {
+                    assert_eq!(
+                        Some(end),
+                        now.as_str().to_line_end(at),
+                        "{at} {text:?} {edits:?}"
+                    );
                 }
             }
         }
@@ -283,6 +328,7 @@ mod tests {
             (3, 0, "n\nm"),
             (15, 0, "q"),
             (0, 0, "\n"),
+            (15, 0, "k\n"),
         ];
         for &a in &edits {
             for &b in &edits {

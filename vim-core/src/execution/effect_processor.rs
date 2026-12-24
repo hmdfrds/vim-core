@@ -676,7 +676,7 @@ fn process_one_effect(
             state.set_change_start_mark_set(false);
             // Mirror Neovim's b_new_change = true in u_savecommon():
             // the next text mutation will create a new changelist entry.
-            state.set_changelist_new_change(true);
+            start_changelist_entry(state);
             // Capture mark snapshot before mutation begins.
             let marks_snapshot = MarkSnapshot::capture(state.marks());
             // Undo tree: begin a pending group with all cursor positions.
@@ -1000,17 +1000,19 @@ fn process_one_effect(
             ref mut steps,
         } => {
             split_merge_before_undo(state);
-            let mut last_change_marks: Option<(Option<Offset>, Option<Offset>)> = None;
-            let mut last_mark_dot: Option<Offset> = None;
-            for _ in 0..*count {
+            let mut marks = None;
+            let mut left = *count;
+            while left > 0 {
                 let undone_node = state.undo_tree().current();
                 if let Some(step) = state.undo_with_marks() {
-                    last_change_marks = Some((step.change_mark_start(), step.change_mark_end()));
-                    last_mark_dot = step.mark_dot();
+                    marks = step.landing_marks();
                     steps.push(UndoNavStep {
                         node_id: undone_node,
                         cursors: SmallVec::from_slice(step.cursors()),
                     });
+                    if !step.goes_on() {
+                        left -= 1;
+                    }
                     // Mirror Neovim: u_undoredo calls changed_lines → changed_common
                     // which updates the last changelist entry to the edit position
                     // (line-start, col=0). Use change_mark_start (= line-start of
@@ -1068,11 +1070,8 @@ fn process_one_effect(
                     break;
                 }
             }
-            if let Some((Some(mark_start), end)) = last_change_marks {
-                state
-                    .marks_mut()
-                    .set_change_region(mark_start, end.unwrap_or(mark_start));
-                let dot = last_mark_dot.unwrap_or(mark_start);
+            if let Some([start, end, dot]) = marks {
+                state.marks_mut().set_change_region(start, end);
                 state.marks_mut().set_last_change(dot);
             }
             EffectDisposition::Keep
@@ -1082,16 +1081,18 @@ fn process_one_effect(
             ref mut steps,
         } => {
             split_merge_before_undo(state);
-            let mut last_change_marks: Option<(Option<Offset>, Option<Offset>)> = None;
-            let mut last_mark_dot: Option<Offset> = None;
-            for _ in 0..*count {
+            let mut marks = None;
+            let mut left = *count;
+            while left > 0 {
                 if let Some(step) = state.redo_with_marks() {
-                    last_change_marks = Some((step.change_mark_start(), step.change_mark_end()));
-                    last_mark_dot = step.mark_dot();
+                    marks = step.landing_marks();
                     steps.push(UndoNavStep {
                         node_id: step.node(),
                         cursors: SmallVec::from_slice(step.cursors()),
                     });
+                    if !step.goes_on() {
+                        left -= 1;
+                    }
                     // Mirror Neovim: redo calls changed_lines → changed_common
                     // which updates the last changelist entry to the edit position.
                     let edit_pos = step.change_mark_start().unwrap_or(step.cursor());
@@ -1139,11 +1140,8 @@ fn process_one_effect(
                     break;
                 }
             }
-            if let Some((Some(mark_start), end)) = last_change_marks {
-                state
-                    .marks_mut()
-                    .set_change_region(mark_start, end.unwrap_or(mark_start));
-                let dot = last_mark_dot.unwrap_or(mark_start);
+            if let Some([start, end, dot]) = marks {
+                state.marks_mut().set_change_region(start, end);
                 state.marks_mut().set_last_change(dot);
             }
             EffectDisposition::Keep
@@ -1523,7 +1521,7 @@ fn sync_one_effect_readonly(
             // The undo tree handles it by committing the pending group first.
             state.set_last_change_mark_set(false);
             state.set_change_start_mark_set(false);
-            state.set_changelist_new_change(true);
+            start_changelist_entry(state);
             let marks_snapshot = MarkSnapshot::capture(state.marks());
             let cursor_offsets: SmallVec<[Offset; 1]> = {
                 let sels = state.multi_cursor().selections();
@@ -2064,6 +2062,14 @@ fn changelist_push(state: &mut VimState, offset: Offset, text: Option<&str>) {
     // `:s` only calls changed_common once at the end. Our per-effect
     // calls would drift the entry. Commands with separate undo groups
     // (like `xp`) are handled by the new_change=true path above.
+}
+
+/// The next change makes a changelist entry, or after `:undojoin` moves the
+/// last one: undo.c `u_savecommon()` sets `b_new_change` with a new header.
+const fn start_changelist_entry(state: &mut VimState) {
+    let joins = state.undo_tree().is_unsynced();
+    state.set_changelist_new_change(!joins);
+    state.set_changelist_follow_next(joins);
 }
 
 /// Handle SetMode effect: start insert session if entering Insert mode

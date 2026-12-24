@@ -62,7 +62,7 @@ pub use key_interest::KeyInterestSet;
 pub use macro_replay::{parse_keys_from_string, MacroOutput};
 pub use public_api::HostMapping;
 mod drift;
-mod edited_text;
+pub(super) mod edited_text;
 pub(crate) mod fork;
 mod recording;
 mod shadow;
@@ -748,6 +748,9 @@ impl VimEngine {
         }
 
         if is_typed_key {
+            if !mode.is_command_line() {
+                self.state.undo_tree_mut().sync_at_typed_key();
+            }
             self.record_due_jump(ctx.doc().text(), ctx.cursor_offset().get());
         }
 

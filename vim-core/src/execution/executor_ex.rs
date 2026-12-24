@@ -139,6 +139,16 @@ pub(crate) enum UndoNavigation {
     Redo,
 }
 
+/// How many changes the undo groups of a command are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Changes {
+    /// A change each.
+    #[default]
+    EachGroup,
+    /// One change: `:m` saves twice for one header (ex_cmds.c `do_move()`).
+    One,
+}
+
 /// Execution output for an ex command.
 #[derive(Debug, Default)]
 pub(crate) struct ExExecutionOutput {
@@ -175,12 +185,11 @@ pub(crate) struct ExExecutionOutput {
     /// The executor has only `&VimState` so it cannot mutate the jump list;
     /// it signals the engine via this flag instead.
     pub clear_jumplist: bool,
-    /// If true, the next text-mutating command should merge into the
-    /// previous undo group (`:undojoin`).
-    ///
-    /// The executor signals this; the engine applies it by calling
-    /// `begin_merge()` on the undo tree before the next edit.
+    /// If true, the changes until the next typed key go on with the last
+    /// one (`:undojoin`).
     pub undo_join_pending: bool,
+    /// How many changes the undo groups of `effects` are.
+    pub changes: Changes,
     /// If `Some`, store as the last ex command for dot-repeat.
     ///
     /// Only text-mutating ex commands set this. The engine saves it so that
@@ -285,6 +294,32 @@ pub(crate) fn global_line_matches<D: Document>(
     crate::commands::ex::global::line_matches_pattern(&global.pattern, line, &ex_ctx)
 }
 
+/// Put the cursor of `:m` and `:t`, at the start of a line, on curswant:
+/// ex_docmd.c `ex_copymove()` ends with `beginline(BL_SOL | BL_FIX)`, which
+/// is `coladvance(curswant)` with 'nostartofline'.
+fn keep_curswant<D: Document>(mut effects: Effects, ctx: &ExecutionContext<'_, D>) -> Effects {
+    let text = ctx.doc().text();
+    let Some(after) = super::engine::edited_text::EditedText::new(text, effects.as_slice(), true)
+    else {
+        return effects;
+    };
+    let tabstop = ctx.options.tabstop();
+    let curswant = ctx.state.sticky_column().map_or_else(
+        || crate::commands::helpers::curswant_of(text, ctx.cursor_offset(), tabstop),
+        crate::primitives::VirtualColumn::get,
+    );
+    for effect in effects.as_mut_slice() {
+        let Effect::SetCursor { offset } = effect else {
+            continue;
+        };
+        let (start, end) = after.line_bounds(offset.get());
+        let line = after.slice(start, end).unwrap_or_default();
+        let column = crate::commands::motions::line::coladvance_byte(&line, curswant, tabstop);
+        *offset = crate::primitives::Offset::new(start + column);
+    }
+    effects
+}
+
 /// Execute a parsed ex command.
 pub(crate) fn execute_ex_command<D: Document>(
     command: &ExCommand,
@@ -314,9 +349,20 @@ pub(crate) fn execute_ex_command<D: Document>(
         ex_ctx = ex_ctx.with_tree(tree);
     }
 
-    if let Some(result) = crate::dispatch::dispatch_ex_core(command, &ex_ctx) {
+    if let Some(mut result) = crate::dispatch::dispatch_ex_core(command, &ex_ctx) {
+        let moves = matches!(command, ExCommand::Move { .. });
+        if moves || matches!(command, ExCommand::Copy { .. }) {
+            result = result.map(|effects| keep_curswant(effects, ctx));
+        }
         return if command.mutates_text() {
-            effects_only_undo(result)
+            effects_only_undo(result).map(|output| ExExecutionOutput {
+                changes: if moves {
+                    Changes::One
+                } else {
+                    Changes::EachGroup
+                },
+                ..output
+            })
         } else {
             effects_only(result)
         };
@@ -898,7 +944,9 @@ pub(crate) fn execute_ex_command<D: Document>(
         }),
         // ── :undojoin ────────────────────────────────────────────────
         ExCommand::UndoJoin => {
-            if ctx.state.undo_tree().last_was_undo() {
+            // undo.c `ex_undojoin()`: "b_u_curhead != NULL".
+            let tree = ctx.state.undo_tree();
+            if tree.can_redo() && !tree.pending_has_edits() {
                 return Err(VimError::E790);
             }
             Ok(ExExecutionOutput {

@@ -202,14 +202,16 @@ pub fn move_lines(
     let mark_dot = Offset::new(first_start.min(block_start));
 
     let line_count = resolved.line_count();
-    // Neovim's do_move() calls u_save() twice (once before the insert at
-    // the destination, once before the delete at the source), producing two
-    // changelist entries.  We use two undo groups so that sync_effects_with_text
-    // resets changelist coalescing at the second BeginUndoGroup, allowing each
-    // mutation to push its own changelist entry.  Insert first matches Neovim's
-    // operation order, yielding changelist entries [insert_pos, delete_pos].
-    let effects = Effects::new()
-        .begin_undo()
+    // Two groups, for the two u_save() of do_move() and an entry in the
+    // changelist for each. The engine joins them into one change.
+    let begin = match undo_cursor_line(first, last, dest, ctx) {
+        None => Effects::new().begin_undo_force_entry(),
+        Some(line) => {
+            let at = line_start(line).ok_or_else(invalid)?;
+            Effects::new().begin_undo_at(Offset::new(at))
+        }
+    };
+    let effects = begin
         .insert(Offset::new(insert_at), insert_text)
         .end_undo()
         .begin_undo()
@@ -222,6 +224,22 @@ pub fn move_lines(
         .end_undo();
 
     Ok(effects)
+}
+
+/// The line an undo of `:m` puts the cursor on, `None` for where it was
+/// (undo.c `u_undoredo()`): the first of its two entries with the cursor in
+/// it or beside it, or else the first line it brings back. The entry of the
+/// delete comes first, and has its lines as they were after the insert.
+fn undo_cursor_line(first: usize, last: usize, dest: usize, ctx: &ExContext) -> Option<usize> {
+    let (count, cursor) = (last + 1 - first, ctx.cursor_line + 1);
+    // `top` of the delete's entry.
+    let top = if dest < first { last + 1 } else { first };
+    let beside = |top: usize, lines: usize| (top..=top + lines + 1).contains(&cursor);
+    if beside(top, count) || (dest < top && beside(dest, 0)) {
+        return None;
+    }
+    let lines = ctx.total_lines - usize::from(ctx.total_lines > 1 && ctx.text.ends_with('\n'));
+    Some(top.min(lines.saturating_sub(1)))
 }
 
 /// Copy lines to a target address (`:t` or `:copy`).

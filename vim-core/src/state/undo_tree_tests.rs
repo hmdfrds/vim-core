@@ -2430,6 +2430,8 @@ fn every_field_of_a_node_is_accounted_for() {
         parent,                 // the order of the nodes
         children: _,            // the order of the nodes
         sequence,               // the host's path to another branch
+        change: _,              // none: a typed `:undo N` and the messages read it
+        joined: _,              // `:m` and `:undojoin` in `tests/undo_one_change.rs`
         cursors_before: _,      // the cursor; the host's path with two cursors
         cursor_after: _,        // the cursor, after a redone delete of the last line
         first_edit_offset: _,   // the cursor; the jumplist of the host's path

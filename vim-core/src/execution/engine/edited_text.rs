@@ -5,7 +5,7 @@
 use crate::effects::Effect;
 
 /// `head`, then `span`, then `tail`, as the edits left the text.
-pub(super) struct EditedText<'a> {
+pub(in crate::execution) struct EditedText<'a> {
     head: &'a str,
     span: String,
     tail: &'a str,
@@ -17,7 +17,11 @@ impl<'a> EditedText<'a> {
     /// left. With `clamp`, an offset past the end means the end and an
     /// empty deletion is skipped; without, such an edit gives `None`, as an
     /// edit off a character boundary does.
-    pub(super) fn new(text: &'a str, effects: &[Effect], clamp: bool) -> Option<Self> {
+    pub(in crate::execution) fn new(
+        text: &'a str,
+        effects: &[Effect],
+        clamp: bool,
+    ) -> Option<Self> {
         let edits = effects.iter().filter_map(|e| match e {
             Effect::Insert { offset, text } => Some((offset.get(), offset.get(), text.as_str())),
             // With `clamp` an empty deletion is no edit, wherever it is.
@@ -69,7 +73,7 @@ impl<'a> EditedText<'a> {
         })
     }
 
-    pub(super) const fn len(&self) -> usize {
+    pub(in crate::execution) const fn len(&self) -> usize {
         self.head.len() + self.span.len() + self.tail.len()
     }
 
@@ -83,21 +87,21 @@ impl<'a> EditedText<'a> {
     }
 
     /// The bytes of the text, in order.
-    pub(super) fn bytes(&self) -> impl DoubleEndedIterator<Item = u8> + '_ {
+    pub(in crate::execution) fn bytes(&self) -> impl DoubleEndedIterator<Item = u8> + '_ {
         self.head
             .bytes()
             .chain(self.span.bytes())
             .chain(self.tail.bytes())
     }
 
-    pub(super) fn is_char_boundary(&self, at: usize) -> bool {
+    pub(in crate::execution) fn is_char_boundary(&self, at: usize) -> bool {
         self.parts().iter().any(|&(base, part)| {
             at >= base && at <= base + part.len() && part.is_char_boundary(at - base)
         })
     }
 
     /// The text from `from` to `to`, `None` off a character boundary.
-    pub(super) fn slice(&self, from: usize, to: usize) -> Option<String> {
+    pub(in crate::execution) fn slice(&self, from: usize, to: usize) -> Option<String> {
         let mut out = String::with_capacity(to.saturating_sub(from));
         self.push_slice(&mut out, from, to)?;
         Some(out)
@@ -105,7 +109,12 @@ impl<'a> EditedText<'a> {
 
     /// Append the text from `from` to `to` to `out`, `None` off a
     /// character boundary.
-    pub(super) fn push_slice(&self, out: &mut String, from: usize, to: usize) -> Option<()> {
+    pub(in crate::execution) fn push_slice(
+        &self,
+        out: &mut String,
+        from: usize,
+        to: usize,
+    ) -> Option<()> {
         if from > to || to > self.len() {
             return None;
         }
@@ -118,7 +127,7 @@ impl<'a> EditedText<'a> {
     }
 
     /// The line `at` is on, counted from 0.
-    pub(super) fn line_of(&self, at: usize) -> usize {
+    pub(in crate::execution) fn line_of(&self, at: usize) -> usize {
         self.parts()
             .iter()
             .map(|&(base, part)| {
@@ -129,7 +138,7 @@ impl<'a> EditedText<'a> {
     }
 
     /// The start of the line `at` is on, and its end before the line break.
-    pub(super) fn line_bounds(&self, at: usize) -> (usize, usize) {
+    pub(in crate::execution) fn line_bounds(&self, at: usize) -> (usize, usize) {
         let parts = self.parts();
         let start = parts
             .iter()
