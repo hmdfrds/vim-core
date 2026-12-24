@@ -7,8 +7,9 @@ use crate::document::Document;
 use crate::effects::Effect;
 use crate::execution::{ExternalEdit, ExternalEditKind, HostRequest};
 use crate::primitives::byte_delta;
-use crate::primitives::Offset;
+use crate::primitives::{NodeId, Offset};
 use crate::state::mark_snapshot::MarkSnapshot;
+use crate::state::UndoRule;
 
 /// Clamp a range to `doc_text` bounds and extract the corresponding slice.
 fn clamp_and_extract<'a>(doc_text: &'a str, range: &crate::primitives::Range) -> &'a str {
@@ -48,6 +49,33 @@ impl VimEngine {
     /// host-initiated text changes (LSP refactors, collaborator edits,
     /// autocomplete acceptance, etc.).
     pub fn apply_external_edit(&mut self, edit: ExternalEdit) -> Response {
+        self.apply_host_edit(edit, None)
+    }
+
+    /// Like [`apply_external_edit`](Self::apply_external_edit), for an edit
+    /// that stands for part of the change of `node`: the host kept the first
+    /// part of it when its own undo took back the rest. The undo of the new
+    /// node leaves the cursors where the undo of `node` does, and in its mode.
+    ///
+    /// Call it in the state `node` was made in: its parent is the current
+    /// node, and [`set_shadow_text`](Self::set_shadow_text) has the text of
+    /// that. The local marks and the last Visual area are the live ones, which
+    /// are those from before `node` once
+    /// [`apply_effect`](Self::apply_effect) has undone it.
+    ///
+    /// The host has made the edit already, so there is no error. It is recorded
+    /// as [`apply_external_edit`](Self::apply_external_edit) does when a group
+    /// is open, when `node` is not a live child of the current node, and when
+    /// it is only one of several nodes of a change
+    /// ([`NodeInfo::joined`](crate::state::NodeInfo::joined),
+    /// [`NodeInfo::goes_on`](crate::state::NodeInfo::goes_on)): the undo of
+    /// the change goes by all of them. It is a change of its own unless it
+    /// joins the open group.
+    pub fn apply_external_edit_for(&mut self, edit: ExternalEdit, node: NodeId) -> Response {
+        self.apply_host_edit(edit, Some(node))
+    }
+
+    fn apply_host_edit(&mut self, edit: ExternalEdit, part_of: Option<NodeId>) -> Response {
         debug!(target: "vim::engine::external", "applying external edit (kind={:?}, deleted={}, inserted={})", edit.kind, edit.deleted.len(), edit.inserted.len());
         let dropped = self.resolve_host_prefix_by_edit(edit.deleted, &edit.inserted);
         self.shift_macro_anchor(
@@ -315,9 +343,15 @@ impl VimEngine {
             let timestamp = self.state.undo_timestamp_hint();
             let last_visual = self.state.last_visual();
             let was_in_insert = self.state.mode().is_insert();
+            let rule = part_of
+                .and_then(|node| {
+                    let tree = self.state.undo_tree();
+                    tree.undo_rule_of(node, Offset::new(offset))
+                })
+                .unwrap_or_else(|| UndoRule::first_edit(cursor_before));
 
             let (broke_merge, force_committed) = self.state.undo_tree_mut().begin_external_group(
-                cursor_before,
+                &rule,
                 marks_snapshot,
                 last_visual,
                 t0_len,
@@ -652,7 +686,7 @@ impl VimEngine {
             let timestamp = self.state.undo_timestamp_hint();
             let last_visual = self.state.last_visual();
             let (_broke_merge, force_committed) = self.state.undo_tree_mut().begin_external_group(
-                cursor_before,
+                &UndoRule::first_edit(cursor_before),
                 marks_snapshot,
                 last_visual,
                 t0_len,
@@ -708,7 +742,7 @@ impl VimEngine {
             let last_visual = self.state.last_visual();
 
             let (broke_merge, force_committed) = self.state.undo_tree_mut().begin_external_group(
-                cursor_before,
+                &UndoRule::first_edit(cursor_before),
                 marks_snapshot,
                 last_visual,
                 t0_len,

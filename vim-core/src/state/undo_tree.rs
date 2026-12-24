@@ -523,6 +523,25 @@ impl UndoNode {
     }
 }
 
+/// Where the undo of a host's edit leaves the cursors, and in which mode.
+#[derive(Debug, Clone)]
+pub(crate) struct UndoRule {
+    cursors_before: SmallVec<[Offset; 1]>,
+    cursor_strategy: crate::primitives::UndoCursorStrategy,
+    mode: Mode,
+}
+
+impl UndoRule {
+    /// The rule of an edit of its own, with `cursor` the one before it.
+    pub(crate) fn first_edit(cursor: Offset) -> Self {
+        Self {
+            cursors_before: smallvec::smallvec![cursor],
+            cursor_strategy: crate::primitives::UndoCursorStrategy::FirstEdit,
+            mode: Mode::Normal,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct PendingGroup {
     cursors_before: SmallVec<[Offset; 1]>,
@@ -984,6 +1003,45 @@ impl UndoTree {
     // External edit undo isolation
     // ═══════════════════════════════════════════════════════════════════════
 
+    /// The rule for a host's edit from `edit_start` on that stands for part of
+    /// the change of `node`: its undo leaves the cursors where that of `node`
+    /// does. `None` with a group open, and when `node` is not a whole change
+    /// made on the current text.
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "cursors_before is always non-empty"
+    )]
+    pub(crate) fn undo_rule_of(&self, node: NodeId, edit_start: Offset) -> Option<UndoRule> {
+        use crate::primitives::UndoCursorStrategy;
+        let change = self.nodes.get(node.index()).filter(|n| !n.pruned)?;
+        let whole = !change.joined && !self.goes_on(node);
+        if self.pending.is_some() || change.parent != Some(self.current) || !whole {
+            return None;
+        }
+        let mut rule = UndoRule {
+            cursors_before: change.cursors_before.clone(),
+            cursor_strategy: change.cursor_strategy,
+            mode: change.mode,
+        };
+        let one = rule.cursors_before.len() == 1;
+        let by_edit = match rule.cursor_strategy {
+            UndoCursorStrategy::EntryPosition => false,
+            UndoCursorStrategy::At(_) => !one,
+            UndoCursorStrategy::FirstEdit => true,
+        };
+        // Another part of the change can have its first edit.
+        let cursor = change.undo_cursor();
+        if by_edit && cursor != edit_start {
+            rule.cursor_strategy = if one {
+                UndoCursorStrategy::At(cursor)
+            } else {
+                rule.cursors_before[0] = cursor;
+                UndoCursorStrategy::EntryPosition
+            };
+        }
+        Some(rule)
+    }
+
     /// Begin an undo group for an external edit, force-breaking any active merge.
     ///
     /// During macro replay, all undo groups are merged into one via
@@ -1002,12 +1060,17 @@ impl UndoTree {
     /// two systems stay in sync.
     pub(crate) fn begin_external_group(
         &mut self,
-        cursor_before: Offset,
+        rule: &UndoRule,
         marks: MarkSnapshot,
         last_visual: Option<LastVisualInfo>,
         t0_text_len: Option<usize>,
         timestamp: u64,
     ) -> (bool, Option<NodeId>) {
+        #[allow(
+            clippy::indexing_slicing,
+            reason = "cursors_before is always non-empty"
+        )]
+        let cursor_before = rule.cursors_before[0];
         self.sync();
         if self.merging {
             #[allow(
@@ -1020,12 +1083,12 @@ impl UndoTree {
                 .map_or(cursor_before, |p| p.cursors_before[0]);
             self.commit_merge(commit_cursor, timestamp, None);
 
-            self.begin_group(
-                cursor_before,
-                crate::primitives::UndoCursorStrategy::FirstEdit,
+            self.begin_group_multi(
+                &rule.cursors_before,
+                rule.cursor_strategy,
                 marks,
                 t0_text_len,
-                Mode::Normal,
+                rule.mode,
                 last_visual,
                 false,
             );
@@ -1036,12 +1099,12 @@ impl UndoTree {
             } else {
                 None
             };
-            self.begin_group(
-                cursor_before,
-                crate::primitives::UndoCursorStrategy::FirstEdit,
+            self.begin_group_multi(
+                &rule.cursors_before,
+                rule.cursor_strategy,
                 marks,
                 t0_text_len,
-                Mode::Normal,
+                rule.mode,
                 last_visual,
                 false,
             );
