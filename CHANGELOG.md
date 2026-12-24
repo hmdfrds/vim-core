@@ -1,5 +1,86 @@
 # Changelog
 
+## v0.12.0-rc.1
+
+A release candidate. This section lists what has landed since v0.11.0.
+
+### Breaking Changes
+
+- A change can take several undo nodes: `:m` makes two, and `:undojoin` adds
+  nodes to the change before it. `Effect::Undo` and `Effect::Redo` count
+  changes and list every node in `steps`, so `steps` can be longer than
+  `count`: apply all of them. A host that moves the tree with
+  `UndoTree::undo()` or `redo()` goes on while `UndoStep::goes_on()`.
+- `UndoTree::goto_sequence()` returns the numbers of changes to undo and
+  redo. For a node inside a change it goes to the end of that change.
+- `UndoTree::undo()` no longer chooses the branch `<C-r>` takes. A host that
+  goes to another branch with `goto_sequence()` calls it once, before the
+  steps.
+- `<C-o><Esc>` in Insert ends with `SetMode` Insert and `BeginUndoGroup`, as
+  a finished `<C-o>` command does. It used to end with `SetMode` Normal.
+
+### New
+
+- `VimEngine::apply_external_edit_for(edit, node)`, for a host whose own undo
+  took back part of the change of `node`. It records what is left as an edit
+  of its own, and the undo of that edit leaves the cursors where the undo of
+  the whole change does.
+- `UndoStep::goes_on()`, `NodeInfo::goes_on()` and `NodeInfo::joined()`, for
+  changes of several nodes.
+
+### Behaviour Changes
+
+- `:undo N`, `g-`, `g+`, `:earlier` and `:later` go over the whole undo tree,
+  as Vim's `undo_time()` does. Before, `g-` and `:earlier` only went up from
+  the current change, and `:undo N` for a change on another branch ended on
+  the branch it left. `u` and `<C-r>` then stay on the branch used last.
+- `:earlier Nf` and `:later Nf` count writes over the whole tree.
+  `:earlier 1f` with no write goes to the original text.
+- `:redo` is always `<C-r>`.
+- The messages of these commands name the change: `2 changes; after #1`.
+- `:m` is one undo step. The cursor goes back where Vim puts it.
+- `:m` and `:t` keep the cursor's column.
+- `:undojoin` joins the changes that follow on the same command line, in a
+  mapping or in a macro with the last one, until a key is typed. It gives
+  E790 only with a change left to redo. Before, it joined nothing.
+- `<C-o><Esc>`, and a `<C-o>` command that fails or is cut short, go back to
+  Insert or Replace. `<C-c>` leaves it, also after a count, a register or an
+  operator.
+- After an undo or a redo, `'[` and `']` are at the start of the first and the
+  last line changed. A redo deletes the local marks on lines it deletes, and
+  a mark set since then moves with its line.
+
+### Bug Fixes
+
+- The undo of an Ex command puts the cursor back where the host had it, also
+  after a mouse click.
+- A host edit has the time given to `set_undo_timestamp()`. It had the count
+  of keys typed so far, so `:earlier 10s` compared seconds with keys. Without
+  a clock it has no time, as a typed change.
+- The undo of a host edit or a batch brings back what `gv` selects. After an
+  edit that ends the group of an Insert, the undo of the text typed next
+  brings back the local marks and what `gv` selects too.
+- `undo_auto_group_ms` waits for its window. The first
+  `tick_undo_auto_group()` closed the group, since seconds were compared with
+  milliseconds. The window starts at the first tick after the last edit.
+
+### Known Limits
+
+- Without a clock from the host (`set_undo_timestamp`) no change has a time,
+  and `:earlier 10s` stays where it is.
+- A mapping with two changes makes two undo steps. Vim makes one.
+- `g-` and `:undo N` record no jump.
+- The messages count changes, where Vim's `u` counts lines.
+- A redone delete keeps global marks on the lines it deletes.
+- `:m` drops the local marks on the lines it moves.
+
+### Tests
+
+- Round trips of undo and redo check the text, the cursors, the marks and the
+  last Visual area, for typed keys and for a host that moves the tree with
+  `apply_effect`. A random test undoes and redoes mixes of `:m`, `:t`, `:g`
+  and `:undojoin`.
+
 ## v0.11.0
 
 ### Breaking Changes
