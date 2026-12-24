@@ -677,3 +677,25 @@ fn ctrl_o_undo_in_a_macro_and_a_repeat() {
         assert_eq!(s.host().text, want, "{keys}");
     }
 }
+
+/// `g-`, `g+` and `:undo N` leave the cursor where `u` and `<C-r>` do: all
+/// of them end in undo.c `u_undoredo()`.
+#[test]
+fn undo_navigation_leaves_the_cursor_of_its_last_step() {
+    for (by_steps, by_navigation) in [
+        ("wxu", "wx:undo 0<CR>"),
+        ("wxwxuu", "wxwx:undo 0<CR>"),
+        ("A0<Esc>u", "A0<Esc>g-"),
+        ("ohello<Esc>u<C-r>", "ohello<Esc>ug+"),
+        ("ohello<Esc>u<C-r>", "ohello<Esc>u:later<CR>"),
+        ("ohello<Esc>u<C-r>", "ohello<Esc>u:undo 1<CR>"),
+        ("wxwxuu<C-r><C-r>", "wxwxuu2g+"),
+    ] {
+        let [a, b] = [by_steps, by_navigation].map(|keys| {
+            let mut s = session();
+            feed(&mut s, keys);
+            (s.host().text.clone(), s.host().cursor)
+        });
+        assert_eq!(a, b, "{by_steps} and {by_navigation}");
+    }
+}

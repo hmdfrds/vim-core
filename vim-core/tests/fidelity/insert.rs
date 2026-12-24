@@ -560,3 +560,5 @@ neovim_test!(insert, ctrl_o_undo_count, "extends Node\nvar a = 1\nvar b = 2\n", 
 neovim_test!(insert, ctrl_o_redo, "extends Node\nvar a = 1\nvar b = 2\n", cursor(1, 0), "Ahello<Esc>uA<C-o><C-r>7<Esc>");
 neovim_test!(insert, ctrl_o_redo_to_line_end, "extends Node\nvar a = 1\nvar b = 2\n", cursor(1, 0), "$xA<C-o>u<C-o><C-r>7<Esc>");
 neovim_test!(insert, ctrl_o_undo_open_line, "extends Node\nvar a = 1\nvar b = 2\n", cursor(1, 0), "ohey<C-o>u7<Esc>");
+neovim_test!(insert, ctrl_o_ex_undo_0, "extends Node\nvar a = 1\nvar b = 2\n", cursor(1, 0), "A0<C-o>:undo 0<CR>7<Esc>");
+neovim_test!(insert, ctrl_o_g_plus_open_line, "extends Node\nvar a = 1\nvar b = 2\n", cursor(1, 0), "ohey<C-o>g-<C-o>g+7<Esc>");
