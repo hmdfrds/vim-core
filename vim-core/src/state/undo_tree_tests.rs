@@ -1839,7 +1839,13 @@ fn begin_external_group_breaks_merge() {
     );
 
     // External edit arrives — should break the merge and commit accumulated work.
-    let (broke, _fc) = tree.begin_external_group(Offset::new(20), MarkSnapshot::new(), None, 200);
+    let (broke, _fc) = tree.begin_external_group(
+        &UndoRule::first_edit(Offset::new(20)),
+        MarkSnapshot::new(),
+        None,
+        None,
+        200,
+    );
     assert!(broke, "merge was active, should return true");
     assert!(!tree.is_merging(), "merge ended by begin_external_group");
 
@@ -1857,12 +1863,53 @@ fn begin_external_group_breaks_merge() {
     assert_eq!(tree.change_count(), 2);
 }
 
+/// In a replay, after `:undojoin`: a change of its own with the rule given.
+#[test]
+fn external_group_in_a_merge_is_no_part_of_another_change() {
+    let mut tree = UndoTree::new();
+    for at in [3, 8] {
+        tree.begin_group(
+            Offset::new(5),
+            crate::primitives::UndoCursorStrategy::EntryPosition,
+            MarkSnapshot::new(),
+            None,
+            Mode::Insert,
+            None,
+            false,
+        );
+        tree.mark_edit_at(Offset::new(at));
+        tree.end_group(Offset::new(at), 1, None);
+    }
+    let second = tree.current();
+    tree.undo(&mut Marks::new(), &mut None);
+    let first = tree.current();
+
+    tree.join_next();
+    tree.begin_merge();
+    let rule = tree.undo_rule_of(second, Offset::new(8)).expect("a rule");
+    let (broke, _) = tree.begin_external_group(&rule, MarkSnapshot::new(), None, None, 2);
+    assert!(broke);
+    tree.mark_edit_at(Offset::new(8));
+    let made = tree.end_group(Offset::new(9), 2, None).expect("a node");
+    let info = tree.node_info(made).expect("a live node");
+    assert_eq!((info.parent(), info.joined()), (Some(first), false));
+    let step = tree.undo(&mut Marks::new(), &mut None).expect("a step");
+    assert_eq!(step.cursors(), [Offset::new(5)]);
+    assert_eq!(step.mode(), Mode::Insert);
+}
+
 #[test]
 fn begin_external_group_without_merge_returns_false() {
     let mut tree = UndoTree::new();
 
     // No merge active — should just begin a normal group.
-    let (broke, _fc) = tree.begin_external_group(Offset::new(0), MarkSnapshot::new(), None, 100);
+    let (broke, _fc) = tree.begin_external_group(
+        &UndoRule::first_edit(Offset::new(0)),
+        MarkSnapshot::new(),
+        None,
+        None,
+        100,
+    );
     assert!(!broke, "no merge active, should return false");
     assert!(tree.has_pending_group());
 

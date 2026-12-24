@@ -943,11 +943,14 @@ pub enum Effect {
     },
     /// Request undo.
     ///
-    /// Undo the last `count` changes.
+    /// Undo the last `count` changes. A change can take several nodes, and
+    /// `steps` has one entry for each node: a host applies all of `steps` and
+    /// does not count them.
     Undo {
         /// Number of changes to undo.
         count: u32,
-        /// Navigation steps filled by effect_processor. Empty before processing.
+        /// The nodes to apply, in order. Filled by effect_processor, empty
+        /// before processing.
         steps: Vec<UndoNavStep>,
     },
     /// Request line-local undo (`U`).
@@ -959,11 +962,13 @@ pub enum Effect {
     },
     /// Request redo.
     ///
-    /// Redo the last `count` undone changes.
+    /// Redo the last `count` undone changes. `steps` has one entry for each
+    /// node of them, as for [`Undo`](Self::Undo).
     Redo {
         /// Number of changes to redo.
         count: u32,
-        /// Navigation steps filled by effect_processor. Empty before processing.
+        /// The nodes to apply, in order. Filled by effect_processor, empty
+        /// before processing.
         steps: Vec<UndoNavStep>,
     },
 

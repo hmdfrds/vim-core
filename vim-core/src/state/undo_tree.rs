@@ -64,6 +64,9 @@ pub struct NodeInfo {
     /// See [`joined`](Self::joined).
     #[cfg_attr(feature = "serde", serde(default))]
     joined: bool,
+    /// See [`goes_on`](Self::goes_on).
+    #[cfg_attr(feature = "serde", serde(default))]
+    goes_on: bool,
 }
 
 impl NodeInfo {
@@ -73,6 +76,16 @@ impl NodeInfo {
     #[must_use]
     pub const fn joined(&self) -> bool {
         self.joined
+    }
+
+    /// Whether the change of the node has another node after it, which is
+    /// then [`joined`](Self::joined) to this one. No undo or redo stops at
+    /// this node, and [`UndoTree::goto_sequence`] with its number goes to the
+    /// end of the change.
+    #[inline]
+    #[must_use]
+    pub const fn goes_on(&self) -> bool {
+        self.goes_on
     }
 
     /// Node identifier.
@@ -506,6 +519,25 @@ impl UndoNode {
             edit.min(self.cursor_after)
         } else {
             edit
+        }
+    }
+}
+
+/// Where the undo of a host's edit leaves the cursors, and in which mode.
+#[derive(Debug, Clone)]
+pub(crate) struct UndoRule {
+    cursors_before: SmallVec<[Offset; 1]>,
+    cursor_strategy: crate::primitives::UndoCursorStrategy,
+    mode: Mode,
+}
+
+impl UndoRule {
+    /// The rule of an edit of its own, with `cursor` the one before it.
+    pub(crate) fn first_edit(cursor: Offset) -> Self {
+        Self {
+            cursors_before: smallvec::smallvec![cursor],
+            cursor_strategy: crate::primitives::UndoCursorStrategy::FirstEdit,
+            mode: Mode::Normal,
         }
     }
 }
@@ -971,6 +1003,45 @@ impl UndoTree {
     // External edit undo isolation
     // ═══════════════════════════════════════════════════════════════════════
 
+    /// The rule for a host's edit from `edit_start` on that stands for part of
+    /// the change of `node`: its undo leaves the cursors where that of `node`
+    /// does. `None` with a group open, and when `node` is not a whole change
+    /// made on the current text.
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "cursors_before is always non-empty"
+    )]
+    pub(crate) fn undo_rule_of(&self, node: NodeId, edit_start: Offset) -> Option<UndoRule> {
+        use crate::primitives::UndoCursorStrategy;
+        let change = self.nodes.get(node.index()).filter(|n| !n.pruned)?;
+        let whole = !change.joined && !self.goes_on(node);
+        if self.pending.is_some() || change.parent != Some(self.current) || !whole {
+            return None;
+        }
+        let mut rule = UndoRule {
+            cursors_before: change.cursors_before.clone(),
+            cursor_strategy: change.cursor_strategy,
+            mode: change.mode,
+        };
+        let one = rule.cursors_before.len() == 1;
+        let by_edit = match rule.cursor_strategy {
+            UndoCursorStrategy::EntryPosition => false,
+            UndoCursorStrategy::At(_) => !one,
+            UndoCursorStrategy::FirstEdit => true,
+        };
+        // Another part of the change can have its first edit.
+        let cursor = change.undo_cursor();
+        if by_edit && cursor != edit_start {
+            rule.cursor_strategy = if one {
+                UndoCursorStrategy::At(cursor)
+            } else {
+                rule.cursors_before[0] = cursor;
+                UndoCursorStrategy::EntryPosition
+            };
+        }
+        Some(rule)
+    }
+
     /// Begin an undo group for an external edit, force-breaking any active merge.
     ///
     /// During macro replay, all undo groups are merged into one via
@@ -989,11 +1060,17 @@ impl UndoTree {
     /// two systems stay in sync.
     pub(crate) fn begin_external_group(
         &mut self,
-        cursor_before: Offset,
+        rule: &UndoRule,
         marks: MarkSnapshot,
+        last_visual: Option<LastVisualInfo>,
         t0_text_len: Option<usize>,
         timestamp: u64,
     ) -> (bool, Option<NodeId>) {
+        #[allow(
+            clippy::indexing_slicing,
+            reason = "cursors_before is always non-empty"
+        )]
+        let cursor_before = rule.cursors_before[0];
         self.sync();
         if self.merging {
             #[allow(
@@ -1006,13 +1083,13 @@ impl UndoTree {
                 .map_or(cursor_before, |p| p.cursors_before[0]);
             self.commit_merge(commit_cursor, timestamp, None);
 
-            self.begin_group(
-                cursor_before,
-                crate::primitives::UndoCursorStrategy::FirstEdit,
+            self.begin_group_multi(
+                &rule.cursors_before,
+                rule.cursor_strategy,
                 marks,
                 t0_text_len,
-                Mode::Normal,
-                None,
+                rule.mode,
+                last_visual,
                 false,
             );
             (true, None)
@@ -1022,13 +1099,13 @@ impl UndoTree {
             } else {
                 None
             };
-            self.begin_group(
-                cursor_before,
-                crate::primitives::UndoCursorStrategy::FirstEdit,
+            self.begin_group_multi(
+                &rule.cursors_before,
+                rule.cursor_strategy,
                 marks,
                 t0_text_len,
-                Mode::Normal,
-                None,
+                rule.mode,
+                last_visual,
                 false,
             );
             (false, force_committed)
@@ -1674,6 +1751,7 @@ impl UndoTree {
 
         self.current = id;
         self.arrival = None;
+        self.landing = Landing::default();
         self.sequence_cur = change;
         if !joined {
             self.time_cur = timestamp.saturating_add(1);
@@ -1860,9 +1938,7 @@ impl UndoTree {
         let is_at_save_point = node.save_nr > 0;
         let below = node.redo_replaces.as_ref().map(|r| (r.range.end, r.delta));
         let (timestamp, save_nr) = (node.timestamp, node.save_nr);
-        let goes_on = self
-            .resolve_redo_child(child_id)
-            .is_some_and(|next| self.nodes[next.index()].joined);
+        let goes_on = self.goes_on(child_id);
         self.note_arrival(timestamp, (save_nr > 0).then_some(save_nr));
 
         self.last_was_undo = true;
@@ -2014,6 +2090,7 @@ impl UndoTree {
             timestamp: node.timestamp,
             depth: node.depth,
             joined: node.joined,
+            goes_on: self.goes_on(id),
         })
     }
 
@@ -2033,6 +2110,7 @@ impl UndoTree {
             timestamp: 0,
             depth: 0,
             joined: false,
+            goes_on: false,
         })
     }
 
