@@ -312,7 +312,7 @@ impl VimEngine {
             // Create a new separate undo group for this edit.
             let cursor_before = self.state.undo_cursor_hint();
             let t0_len = self.shadow.as_ref().map(|s| s.text().len());
-            let timestamp = self.keystroke_seq;
+            let timestamp = self.state.undo_timestamp_hint();
             let was_in_insert = self.state.mode().is_insert();
 
             let (broke_merge, force_committed) = self.state.undo_tree_mut().begin_external_group(
@@ -646,7 +646,7 @@ impl VimEngine {
         if self.state.insert_state().is_some() && self.state.undo_tree().has_pending_group() {
             let cursor_before = self.state.undo_cursor_hint();
             let t0_len = self.shadow.as_ref().map(|s| s.text().len());
-            let timestamp = self.keystroke_seq;
+            let timestamp = self.state.undo_timestamp_hint();
             let (_broke_merge, force_committed) = self.state.undo_tree_mut().begin_external_group(
                 cursor_before,
                 marks_snapshot,
@@ -698,7 +698,7 @@ impl VimEngine {
             // ⑥ Create one undo group for the entire batch
             let cursor_before = self.state.undo_cursor_hint();
             let t0_len = self.shadow.as_ref().map(|s| s.text().len());
-            let timestamp = self.keystroke_seq;
+            let timestamp = self.state.undo_timestamp_hint();
 
             let (broke_merge, force_committed) = self.state.undo_tree_mut().begin_external_group(
                 cursor_before,
@@ -1583,7 +1583,7 @@ mod tests {
         // The continuation group has no edits, so end_group commits an
         // empty group (which the tree may discard or keep depending on
         // whether any edit extents were marked).
-        let timestamp = engine.keystroke_seq;
+        let timestamp = engine.state.undo_timestamp_hint();
         let cursor_after = Offset::new(7);
         let _end_result = engine
             .state

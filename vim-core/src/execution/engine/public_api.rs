@@ -491,11 +491,13 @@ impl VimEngine {
         self.state.undo_tree_mut()
     }
 
-    /// Set the timestamp hint for undo tree group commits.
+    /// Set the time the next changes get, for `:earlier {N}s` and
+    /// `:later {N}s`.
     ///
-    /// Hosts should call this with a monotonic seconds value before
-    /// each `process()` call to enable time-based undo navigation
-    /// (`:earlier Ns` / `:later Ns`).
+    /// Any clock that does not go back, in seconds. A host with one calls this
+    /// before each `process()` and before it reports an edit of its own. 0,
+    /// as without a call, means no time: the changes made then have none, and
+    /// a move by time stays where it is.
     #[inline]
     pub const fn set_undo_timestamp(&mut self, secs: u64) {
         self.state.set_undo_timestamp_hint(secs);
