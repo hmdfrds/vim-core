@@ -298,9 +298,9 @@ pub(crate) fn process_effects_with_text(
         },
     );
 
-    // Undo auto-grouping post-pass: update timestamp.
+    // Undo auto-grouping post-pass: the next tick has the time.
     if state.undo_auto_group_active() && text_mutated {
-        state.set_undo_auto_group_last_edit_ms(state.undo_timestamp_hint());
+        state.set_undo_auto_group_last_edit_ms(0);
     }
 
     // Capture unnamed register text if it was written during this batch.

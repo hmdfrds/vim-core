@@ -716,3 +716,21 @@ fn undo_navigation_leaves_the_cursor_of_its_last_step() {
         assert_eq!(a, b, "{by_steps} and {by_navigation}");
     }
 }
+
+/// The window of `undo_auto_group_ms` starts at the first tick after an edit,
+/// whatever the clock of `set_undo_timestamp()` says.
+#[test]
+fn an_auto_group_stays_open_for_its_window() {
+    let mut s = session();
+    s.engine_mut()
+        .options_mut()
+        .set_undo_auto_group_ms(Some(300));
+    s.engine_mut().set_undo_timestamp(7);
+    feed(&mut s, "x");
+    let ticks = |s: &mut VimSession<Log>, times: [u64; 3]| {
+        times.map(|now| s.engine_mut().tick_undo_auto_group(now))
+    };
+    assert_eq!(ticks(&mut s, [9000, 9100, 9300]), [false; 3]);
+    feed(&mut s, "x");
+    assert_eq!(ticks(&mut s, [9500, 9800, 9801]), [false, false, true]);
+}

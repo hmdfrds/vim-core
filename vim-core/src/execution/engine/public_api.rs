@@ -505,6 +505,10 @@ impl VimEngine {
 
     /// Close a stale auto-opened undo group if the time window has expired.
     ///
+    /// `now_ms` is any clock in milliseconds, not the one of
+    /// [`set_undo_timestamp`](Self::set_undo_timestamp). The window starts at
+    /// the first call after the last edit.
+    ///
     /// Returns `true` if an auto-group was closed.
     pub fn tick_undo_auto_group(&mut self, now_ms: u64) -> bool {
         let window = match self.options.undo_auto_group_ms() {
@@ -515,6 +519,10 @@ impl VimEngine {
             return false;
         }
         let last = self.state.undo_auto_group_last_edit_ms();
+        if last == 0 {
+            self.state.set_undo_auto_group_last_edit_ms(now_ms);
+            return false;
+        }
         if now_ms.saturating_sub(last) <= window {
             return false;
         }

@@ -183,7 +183,8 @@ pub struct VimState {
     // These fields are used during effect processing and undo tracking.
     // They are skipped by serde and reset on buffer switches or engine
     // resets. Logically they form a "TransientProcessingState" group.
-    /// Timestamp (ms) of the last text-mutating edit under an auto-opened undo group.
+    /// The host's clock (ms) at the first tick after the last edit under an
+    /// auto-opened undo group, 0 before that tick.
     #[cfg_attr(feature = "serde", serde(skip))]
     undo_auto_group_last_edit_ms: u64,
 
@@ -754,13 +755,14 @@ impl VimState {
 
     // === Undo auto-grouping state ===
 
-    /// Timestamp (ms) of the last edit under an auto-opened undo group.
+    /// The host's clock (ms) at the first tick after the last edit under an
+    /// auto-opened undo group, 0 before that tick.
     #[must_use]
     pub const fn undo_auto_group_last_edit_ms(&self) -> u64 {
         self.undo_auto_group_last_edit_ms
     }
 
-    /// Set the timestamp of the last edit under an auto-opened undo group.
+    /// Set the time of the last edit under an auto-opened undo group.
     pub const fn set_undo_auto_group_last_edit_ms(&mut self, ms: u64) {
         self.undo_auto_group_last_edit_ms = ms;
     }
