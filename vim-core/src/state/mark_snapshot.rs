@@ -6,11 +6,43 @@
 //! `execution` or `dispatch`. State modules are pure data containers with
 //! no execution logic.
 
+use std::ops::Range;
+
 use super::marks::Marks;
-use crate::primitives::{Mark, MarkName};
+use crate::primitives::{Mark, MarkName, Offset};
 
 /// Number of local marks (a-z).
 const LOCAL_MARK_COUNT: usize = 26;
+
+/// The lines an undo or a redo replaces, in the text it is made on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReplacedLines {
+    pub(crate) range: Range<usize>,
+    /// Marks on them are deleted: the number of lines changes.
+    pub(crate) deletes: bool,
+    /// Lines in the middle of `range` stay. Which ones is not known, so only
+    /// marks the last swap brought back count as deleted.
+    pub(crate) scattered: bool,
+    /// Bytes the text below them moves by.
+    pub(crate) delta: isize,
+}
+
+impl ReplacedLines {
+    /// Where a mark goes that the snapshot has no other place for (mark.c
+    /// `mark_adjust()`), `None` when it is deleted.
+    fn adjust(&self, mark: Mark, brought_back: bool) -> Option<Mark> {
+        let at = mark.offset().get();
+        if at >= self.range.end {
+            let moved = Offset::new(at.saturating_add_signed(self.delta));
+            return Some(
+                Mark::with_topline_offset(moved, mark.topline_offset())
+                    .with_past_end(mark.past_end()),
+            );
+        }
+        let deleted = self.deletes && at >= self.range.start && (brought_back || !self.scattered);
+        (!deleted).then_some(mark)
+    }
+}
 
 /// Snapshot of local marks (a-z) for undo/redo restoration.
 ///
@@ -27,6 +59,8 @@ const LOCAL_MARK_COUNT: usize = 26;
 pub(crate) struct MarkSnapshot {
     /// Marks a-z indexed by `(c - b'a')`. `None` = mark was not set.
     marks: [Option<Mark>; LOCAL_MARK_COUNT],
+    /// The marks the last swap set where none was.
+    brought_back: Vec<(MarkName, Mark)>,
     /// Visual selection marks `<` and `>`.
     /// Neovim's uh_namedm includes these; they must survive undo/redo
     /// because text edits during visual operations adjust them.
@@ -43,6 +77,7 @@ impl MarkSnapshot {
     pub(crate) const fn new() -> Self {
         Self {
             marks: [None; LOCAL_MARK_COUNT],
+            brought_back: Vec::new(),
             visual_start: None,
             visual_end: None,
         }
@@ -67,6 +102,7 @@ impl MarkSnapshot {
         }
         Self {
             marks: snapshot,
+            brought_back: Vec::new(),
             visual_start: marks.get(MarkName::VISUAL_START),
             visual_end: marks.get(MarkName::VISUAL_END),
         }
@@ -80,9 +116,8 @@ impl MarkSnapshot {
     ///   2. If the snapshot has `Some(mark)`, overwrite the live mark.
     ///   3. Store the saved live value into the snapshot slot.
     ///
-    /// If the snapshot slot is `None`, the live mark is **not** cleared —
-    /// this matches Neovim's behavior where undo does not remove marks
-    /// that didn't exist at snapshot time.
+    /// If the snapshot slot is `None`, the live mark stays on its line, and
+    /// goes with it when `lines` are deleted.
     ///
     /// # Complexity
     ///
@@ -91,13 +126,25 @@ impl MarkSnapshot {
     /// amortized `marks.set()`.
     ///
     /// Space: O(1)
-    pub(crate) fn swap_with(&mut self, marks: &mut Marks) {
+    pub(crate) fn swap_with(&mut self, marks: &mut Marks, lines: Option<&ReplacedLines>) {
+        let brought_back = std::mem::take(&mut self.brought_back);
         for (i, slot) in self.marks.iter_mut().enumerate() {
             let name = MarkName::from_local_index(i);
             let live = marks.get(name);
 
             if let Some(mark) = *slot {
                 marks.set(name, mark);
+                if live.is_none() {
+                    self.brought_back.push((name, mark));
+                }
+            } else if let (Some(mark), Some(lines)) = (live, lines) {
+                match lines.adjust(mark, brought_back.contains(&(name, mark))) {
+                    None => {
+                        marks.delete(name);
+                    }
+                    Some(moved) if moved != mark => marks.set(name, moved),
+                    Some(_) => {}
+                }
             }
 
             *slot = live;
@@ -120,7 +167,6 @@ impl MarkSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::primitives::Offset;
 
     /// Helper to create a `MarkName` from a char.
     fn mn(c: char) -> MarkName {
@@ -142,14 +188,14 @@ mod tests {
         marks.set(mn('b'), Mark::new(Offset::new(888)));
 
         // Swap — should restore original values
-        snapshot.swap_with(&mut marks);
+        snapshot.swap_with(&mut marks, None);
 
         assert_eq!(marks.get(mn('a')).unwrap().offset().get(), 100);
         assert_eq!(marks.get(mn('b')).unwrap().offset().get(), 200);
 
         // Snapshot should now contain the changed values
         // Swap again to verify
-        snapshot.swap_with(&mut marks);
+        snapshot.swap_with(&mut marks, None);
 
         assert_eq!(marks.get(mn('a')).unwrap().offset().get(), 999);
         assert_eq!(marks.get(mn('b')).unwrap().offset().get(), 888);
@@ -171,13 +217,13 @@ mod tests {
         marks.set(mn('z'), Mark::new(Offset::new(266)));
 
         // First swap: restores snapshot, snapshot gets live values
-        snapshot.swap_with(&mut marks);
+        snapshot.swap_with(&mut marks, None);
         assert_eq!(marks.get(mn('a')).unwrap().offset().get(), 10);
         assert_eq!(marks.get(mn('c')).unwrap().offset().get(), 30);
         assert_eq!(marks.get(mn('z')).unwrap().offset().get(), 260);
 
         // Second swap: restores the changed values
-        snapshot.swap_with(&mut marks);
+        snapshot.swap_with(&mut marks, None);
         assert_eq!(marks.get(mn('a')).unwrap().offset().get(), 11);
         assert_eq!(marks.get(mn('c')).unwrap().offset().get(), 33);
         assert_eq!(marks.get(mn('z')).unwrap().offset().get(), 266);
@@ -196,7 +242,7 @@ mod tests {
         marks.set(mn('m'), Mark::new(Offset::new(500)));
 
         // Swap with empty snapshot — live marks should NOT be cleared
-        snapshot.swap_with(&mut marks);
+        snapshot.swap_with(&mut marks, None);
 
         assert_eq!(marks.get(mn('a')).unwrap().offset().get(), 100);
         assert_eq!(marks.get(mn('m')).unwrap().offset().get(), 500);
@@ -204,7 +250,7 @@ mod tests {
         // But the snapshot should have captured the live values
         // Verify by swapping again into fresh marks
         let mut fresh_marks = Marks::new();
-        snapshot.swap_with(&mut fresh_marks);
+        snapshot.swap_with(&mut fresh_marks, None);
 
         assert_eq!(fresh_marks.get(mn('a')).unwrap().offset().get(), 100);
         assert_eq!(fresh_marks.get(mn('m')).unwrap().offset().get(), 500);
@@ -219,7 +265,7 @@ mod tests {
         marks.set(mn('z'), Mark::new(Offset::new(999)));
 
         let mut snapshot = MarkSnapshot::new();
-        snapshot.swap_with(&mut marks);
+        snapshot.swap_with(&mut marks, None);
 
         // All live marks should still be there
         assert_eq!(marks.get(mn('a')).unwrap().offset().get(), 42);
@@ -239,7 +285,7 @@ mod tests {
 
         // Clear live mark 'a' and swap — only 'a' should be restored
         marks.delete(mn('a'));
-        snapshot.swap_with(&mut marks);
+        snapshot.swap_with(&mut marks, None);
 
         assert_eq!(marks.get(mn('a')).unwrap().offset().get(), 100);
         // Global and special marks are untouched by snapshot swap
@@ -264,7 +310,7 @@ mod tests {
         }
 
         // Swap restores originals
-        snapshot.swap_with(&mut marks);
+        snapshot.swap_with(&mut marks, None);
 
         for i in 0..26 {
             let name = MarkName::from_local_index(i);
@@ -318,7 +364,7 @@ mod tests {
         marks.set(mn('b'), Mark::new(Offset::new(888)));
 
         // Swap — should restore original marks with topline_offset
-        snapshot.swap_with(&mut marks);
+        snapshot.swap_with(&mut marks, None);
 
         let a = marks.get(mn('a')).unwrap();
         assert_eq!(a.offset().get(), 100);
@@ -352,7 +398,7 @@ mod tests {
         );
 
         // Swap restores original (no topline_offset)
-        snapshot.swap_with(&mut marks);
+        snapshot.swap_with(&mut marks, None);
 
         let a = marks.get(mn('a')).unwrap();
         assert_eq!(a.offset().get(), 100);
@@ -376,12 +422,12 @@ mod tests {
         );
 
         // First swap: restore snapshot values
-        snapshot.swap_with(&mut marks);
+        snapshot.swap_with(&mut marks, None);
         assert_eq!(marks.get(mn('a')).unwrap().offset().get(), 10);
         assert_eq!(marks.get(mn('a')).unwrap().topline_offset().unwrap(), 0);
 
         // Second swap: restore live values
-        snapshot.swap_with(&mut marks);
+        snapshot.swap_with(&mut marks, None);
         assert_eq!(marks.get(mn('a')).unwrap().offset().get(), 20);
         assert_eq!(marks.get(mn('a')).unwrap().topline_offset().unwrap(), 10);
     }

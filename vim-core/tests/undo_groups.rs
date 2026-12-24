@@ -599,14 +599,17 @@ fn random_replays_keep_the_hosts_steps() {
     }
 }
 
-/// `g-` in a replay the same (undo.c `undo_time()` calls `u_sync(TRUE)`).
+/// `g-` in a replay the same (undo.c `undo_time()` calls `u_sync(TRUE)`). The
+/// change before that of `@w` is the one `g-` undid in the recording.
 #[test]
 fn undo_navigation_in_a_replay_undoes_the_replays_change() {
-    for keys in [":norm xg-<CR>", "qwxg-q@w"] {
+    for (keys, left) in [(":norm xg-<CR>", 1), ("qwxg-q", 1), ("qwxg-q@w", 2)] {
         let mut s = session();
         feed(&mut s, "x");
         feed(&mut s, keys);
-        assert_eq!(s.host().text, &TEXT[1..], "{keys}");
+        assert_eq!(s.host().text, &TEXT[left..], "{keys}");
+        let current = s.engine_mut().undo_tree().current_info().sequence();
+        assert_eq!(current, left as u64, "{keys}");
     }
     // The replay's change is the only one.
     let mut s = session();

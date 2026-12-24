@@ -2415,3 +2415,44 @@ fn task_5_4_undo_not_at_save_point() {
         "landing on non-saved node should not report is_at_save_point"
     );
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Every field of a node
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// A new field does not compile here until someone says which round trip of
+/// `tests/undo_restores.rs` covers it, or why none is needed.
+#[test]
+fn every_field_of_a_node_is_accounted_for() {
+    let mut tree = UndoTree::new();
+    let id = commit_group(&mut tree, 0, 5, 0, 100);
+    let UndoNode {
+        parent,                 // the order of the nodes
+        children: _,            // the order of the nodes
+        sequence,               // the host's path to another branch
+        cursors_before: _,      // the cursor; the host's path with two cursors
+        cursor_after: _,        // the cursor, after a redone delete of the last line
+        first_edit_offset: _,   // the cursor; the jumplist of the host's path
+        last_edit_end: _,       // the jumplist of the host's path
+        edit_delta: _,          // the jumplist of the host's path
+        timestamp: _,           // none: only `:earlier` and `:later` read it
+        depth: _,               // none: only `:undolist` and the snapshot read it
+        cursor_strategy: _,     // the cursor
+        preferred_child_idx: _, // the order of the nodes; the other branch
+        marks: _,               // the local mark; `'<` and `'>` of the Visual area
+        mode: _,                // none: a step reports it, and no undo restores it
+        last_visual: _,         // the last Visual area
+        was_changed: _,         // none: never read back
+        pruned: _,              // none: a pruned node is not undone or redone
+        save_nr: _,             // none: a step reports it, and no undo restores it
+        undo_mark_start: _,     // the change marks; the changelist
+        undo_mark_end: _,       // the change marks
+        undo_mark_dot: _,       // the change marks
+        redo_mark_dot: _,       // none: only a block insert sets it
+        redo_mark_end: _,       // the change marks
+        redo_mark_start: _,     // the change marks
+        undo_replaces: _,       // the local mark
+        redo_replaces: _,       // the local mark
+    } = &tree.nodes[id.index()];
+    assert_eq!((*parent, *sequence), (Some(NodeId::ROOT), 1));
+}

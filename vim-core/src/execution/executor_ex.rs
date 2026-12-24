@@ -135,6 +135,8 @@ pub(crate) enum UndoNavigation {
     UndoTree,
     /// Jump to the node with the given sequence number (`:undo N`).
     GotoSequence(u64),
+    /// Redo one change (`:redo`).
+    Redo,
 }
 
 /// Execution output for an ex command.
@@ -551,7 +553,7 @@ pub(crate) fn execute_ex_command<D: Document>(
             meta: sequencer.next_meta(),
             path: path.clone(),
         }),
-        ExCommand::Redo => undo_navigation(UndoNavigation::Later(TimeAmount::Changes(1))),
+        ExCommand::Redo => undo_navigation(UndoNavigation::Redo),
         ExCommand::Earlier { amount } => undo_navigation(UndoNavigation::Earlier(*amount)),
         ExCommand::Later { amount } => undo_navigation(UndoNavigation::Later(*amount)),
         ExCommand::UndoList => undo_navigation(UndoNavigation::UndoList),

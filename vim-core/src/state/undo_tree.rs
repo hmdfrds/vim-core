@@ -14,7 +14,16 @@
 //!
 //! Node access uses arena indexing with [`NodeId`] values. Pruned slots
 //! are reused via a free list, so `NodeId` values may be recycled.
-use super::mark_snapshot::MarkSnapshot;
+mod changed_lines;
+mod navigate;
+
+pub(crate) use changed_lines::TextAround;
+use changed_lines::{ChangedLines, LineMarks};
+pub(crate) use navigate::{NoTarget, Position, Route, UndoTarget};
+
+use std::ops::Range;
+
+use super::mark_snapshot::{MarkSnapshot, ReplacedLines};
 use super::Marks;
 use crate::primitives::byte_delta;
 use crate::primitives::{LastVisualInfo, Mode};
@@ -356,7 +365,7 @@ struct UndoNode {
     /// Strategy for cursor placement after undoing this group.
     cursor_strategy: crate::primitives::UndoCursorStrategy,
     /// Index into `children` for the preferred redo direction.
-    /// Updated by `undo()` to remember the branch we came from.
+    /// The node made last, or the one on the way to where a move went.
     preferred_child_idx: Option<u16>,
     /// Snapshot of local marks (a-z) at the time this undo group was created.
     /// Swapped with live marks on undo/redo (Neovim `uh_namedm` pattern).
@@ -413,6 +422,13 @@ struct UndoNode {
     /// For block visual insert, redo `']'` should be the last changed line
     /// start in the post-edit (T1) text.
     redo_mark_end: Option<Offset>,
+    /// Override for mark `'['` after redo, when it differs from
+    /// `undo_mark_start`.
+    redo_mark_start: Option<Offset>,
+    /// The lines an undo replaces, in the text it is made on.
+    undo_replaces: Option<ReplacedLines>,
+    /// The lines a redo replaces, in the text it is made on.
+    redo_replaces: Option<ReplacedLines>,
 }
 
 impl UndoNode {
@@ -515,6 +531,10 @@ struct PendingGroup {
     precomputed_redo_mark_end: Option<Offset>,
     /// Where the Insert session of this group started.
     entry_cursor: Option<Offset>,
+    /// The lines the edits changed, as far as their text was known.
+    lines: Option<ChangedLines>,
+    /// How many edits have an offset. `lines` counts only with all of them.
+    edits: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -541,12 +561,11 @@ struct ReplayScope {
 ///
 /// # Navigation model
 ///
-/// - **Undo** moves to the parent node and sets the parent's preferred child
-///   to the node we came from (so redo returns to it).
-/// - **Redo** moves to the preferred child.
-/// - **`:earlier N`** undoes N changes along the ancestor path.
-/// - **`:earlier Ns`** undoes until finding a node at or before T−N seconds.
-/// - **`:later`** is the dual of `:earlier`, following the preferred path.
+/// - **Undo** moves to the parent node.
+/// - **Redo** moves to the preferred child: the node made last, or the one on
+///   the way to where a move went.
+/// - **`:undo N`**, **`:earlier`** and **`:later`** go to a change anywhere in
+///   the tree, by its sequence number, its time or the write it was saved by.
 ///
 /// # Metadata only
 ///
@@ -615,6 +634,15 @@ pub struct UndoTree {
     /// `last_was_undo` before the pending group began, restored when the
     /// group is discarded.
     last_was_undo_before_pending: bool,
+    /// Vim's `b_u_seq_cur`: the current change, which is not the one of
+    /// `current` after a move back in time to just before a change.
+    sequence_cur: u64,
+    /// Vim's `b_u_time_cur`.
+    time_cur: u64,
+    /// Vim's `b_u_save_nr_cur`.
+    save_cur: u32,
+    /// The node a planned route ends at and the `sequence_cur` to have there.
+    arrival: Option<(NodeId, u64)>,
 }
 
 impl Default for UndoTree {
@@ -651,6 +679,9 @@ impl UndoTree {
             undo_mark_dot: None,
             redo_mark_dot: None,
             redo_mark_end: None,
+            redo_mark_start: None,
+            undo_replaces: None,
+            redo_replaces: None,
         };
         Self {
             nodes: vec![root],
@@ -668,6 +699,10 @@ impl UndoTree {
             split_node: None,
             last_was_undo: false,
             last_was_undo_before_pending: false,
+            sequence_cur: 0,
+            time_cur: 0,
+            save_cur: 0,
+            arrival: None,
         }
     }
 
@@ -970,6 +1005,8 @@ impl UndoTree {
             precomputed_redo_mark_dot: None,
             precomputed_redo_mark_end: None,
             entry_cursor: None,
+            lines: None,
+            edits: 0,
         });
     }
 
@@ -985,6 +1022,7 @@ impl UndoTree {
     pub const fn mark_edit_at(&mut self, offset: Offset) {
         if let Some(ref mut p) = self.pending {
             p.has_edits = true;
+            p.edits += 1;
             p.first_edit_offset = Some(match p.first_edit_offset {
                 None => offset,
                 Some(existing) => existing.min(offset),
@@ -1106,6 +1144,7 @@ impl UndoTree {
     pub const fn mark_edit_range(&mut self, offset: Offset, old_len: usize) {
         if let Some(ref mut p) = self.pending {
             p.has_edits = true;
+            p.edits += 1;
             p.first_edit_offset = Some(match p.first_edit_offset {
                 None => offset,
                 Some(existing) => existing.min(offset),
@@ -1138,6 +1177,22 @@ impl UndoTree {
                 None => last_ls,
                 Some(existing) => existing.max(last_ls),
             });
+        }
+    }
+
+    /// Note the lines an edit changes, before it is made: `range` gets `new`.
+    /// [`mark_edit_at`](Self::mark_edit_at) or
+    /// [`mark_edit_range`](Self::mark_edit_range) still has to record it.
+    pub(crate) fn note_changed_lines(
+        &mut self,
+        range: Range<usize>,
+        new: &str,
+        text: &(impl TextAround + ?Sized),
+    ) {
+        if let Some(p) = self.pending.as_mut() {
+            if p.lines.as_ref().map_or(0, |lines| lines.edits) == p.edits {
+                p.lines = ChangedLines::add(p.lines.take(), range, new, text);
+            }
         }
     }
 
@@ -1254,7 +1309,7 @@ impl UndoTree {
 
     /// Forget the edits of the pending group, whose net change is none:
     /// it closes as if nothing had changed.
-    pub(crate) const fn forget_pending_edits(&mut self) {
+    pub(crate) fn forget_pending_edits(&mut self) {
         if let Some(p) = self.pending.as_mut() {
             p.has_edits = false;
             p.has_insert_or_replace = false;
@@ -1264,6 +1319,8 @@ impl UndoTree {
             p.first_edit_line_start = None;
             p.last_edit_end_line_start = None;
             p.edit_delta = 0;
+            p.lines = None;
+            p.edits = 0;
         }
     }
 
@@ -1412,6 +1469,12 @@ impl UndoTree {
             undo_mark_start
         };
 
+        // With the changed lines known, the marks are exactly Vim's.
+        let known = pending.lines.filter(|lines| lines.edits == pending.edits);
+        let (undone, redone) = known.map(|lines| lines.marks()).unzip();
+        let start = |marks: &Option<LineMarks>| marks.as_ref().map(|m| Offset::new(m.start));
+        let end = |marks: &Option<LineMarks>| marks.as_ref().map(|m| Offset::new(m.end));
+
         let parent_depth = self.nodes[self.current.index()].depth;
         let seq = self.next_sequence;
         self.next_sequence += 1;
@@ -1435,11 +1498,14 @@ impl UndoTree {
             was_changed: pending.was_changed,
             pruned: false,
             save_nr: 0,
-            undo_mark_start,
-            undo_mark_end,
+            undo_mark_start: start(&undone).or(undo_mark_start),
+            undo_mark_end: end(&undone).or(undo_mark_end),
             undo_mark_dot,
             redo_mark_dot: pending.precomputed_redo_mark_dot,
-            redo_mark_end: pending.precomputed_redo_mark_end,
+            redo_mark_end: end(&redone).or(pending.precomputed_redo_mark_end),
+            redo_mark_start: start(&redone),
+            undo_replaces: undone.map(|m| m.replaced),
+            redo_replaces: redone.map(|m| m.replaced),
         };
 
         let id = if let Some(reuse_idx) = self.free_list.pop() {
@@ -1469,6 +1535,9 @@ impl UndoTree {
         parent.preferred_child_idx = Some(u16::try_from(child_idx).unwrap_or(u16::MAX));
 
         self.current = id;
+        self.arrival = None;
+        self.sequence_cur = seq;
+        self.time_cur = timestamp.saturating_add(1);
         Some(id)
     }
 
@@ -1478,18 +1547,15 @@ impl UndoTree {
 
     /// Undo one step (move to parent node).
     ///
-    /// Updates the parent's preferred child to point back to the node we
-    /// came from so that subsequent redo returns to it. Swaps the current
+    /// A redo returns to the node: the path to the current node is always the
+    /// preferred one, except where a planned route branches off it. Swaps the
     /// node's mark snapshot with the live marks before navigating.
     ///
     /// Returns `None` if already at root.
     ///
     /// # Complexity
     ///
-    /// Time: O(C) where C = number of children of the parent node
-    /// (for the linear `position()` search to update `preferred_child_idx`).
-    /// C is typically 1-2 (SmallVec inline capacity = 2). The mark snapshot
-    /// swap is O(26) = O(1). Arena index lookups are O(1).
+    /// Time: O(1). The mark snapshot swap is O(26) = O(1).
     ///
     /// Space: O(1)
     #[allow(
@@ -1505,19 +1571,10 @@ impl UndoTree {
         let parent_id = self.nodes[cur_idx].parent?;
 
         // Swap mark snapshot with live marks before moving current.
-        self.nodes[cur_idx].marks.swap_with(marks);
+        let node = &mut self.nodes[cur_idx];
+        node.marks.swap_with(marks, node.undo_replaces.as_ref());
         // Swap last_visual with engine's live value.
         std::mem::swap(&mut self.nodes[cur_idx].last_visual, live_last_visual);
-
-        // Update parent's preferred child to remember where we came from.
-        let child_pos = self.nodes[parent_id.index()]
-            .children
-            .iter()
-            .position(|&c| c == self.current);
-        if let Some(pos) = child_pos {
-            self.nodes[parent_id.index()].preferred_child_idx =
-                Some(u16::try_from(pos).unwrap_or(u16::MAX));
-        }
 
         // Compute undo cursors: EntryPosition overrides first_edit_offset.
         // For multi-cursor, each stored cursor_before is returned as-is when
@@ -1549,7 +1606,9 @@ impl UndoTree {
         let mode = node.mode;
         let last_visual = node.last_visual;
 
+        let (timestamp, save_nr) = (node.timestamp, node.save_nr);
         self.current = parent_id;
+        self.note_arrival(timestamp, save_nr.checked_sub(1));
 
         // Check if we landed on a save point.
         let is_at_save_point =
@@ -1604,7 +1663,8 @@ impl UndoTree {
         self.current = child_id;
 
         // Swap mark snapshot with live marks after moving to child.
-        self.nodes[child_id.index()].marks.swap_with(marks);
+        let node = &mut self.nodes[child_id.index()];
+        node.marks.swap_with(marks, node.redo_replaces.as_ref());
         // Swap last_visual with engine's live value.
         std::mem::swap(
             &mut self.nodes[child_id.index()].last_visual,
@@ -1632,7 +1692,7 @@ impl UndoTree {
         // (block insert groups have different T1 line-start offsets than T0).
         // Fall back to the undo values for non-block-insert groups where
         // T0 and T1 line starts are typically identical.
-        let change_mark_start = node.undo_mark_start;
+        let change_mark_start = node.redo_mark_start.or(node.undo_mark_start);
         let change_mark_end = node.redo_mark_end.or(node.undo_mark_end);
 
         let first_edit_offset = node.first_edit_offset;
@@ -1644,6 +1704,8 @@ impl UndoTree {
 
         // Check if we landed on a save point.
         let is_at_save_point = node.save_nr > 0;
+        let (timestamp, save_nr) = (node.timestamp, node.save_nr);
+        self.note_arrival(timestamp, (save_nr > 0).then_some(save_nr));
 
         self.last_was_undo = true;
 
@@ -1660,6 +1722,23 @@ impl UndoTree {
             last_visual,
             is_at_save_point,
         })
+    }
+
+    /// The end of `u_undoredo()`: where the undo or redo of a change left us.
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "current is always a valid arena index"
+    )]
+    fn note_arrival(&mut self, timestamp: u64, save: Option<u32>) {
+        self.time_cur = timestamp;
+        self.save_cur = save.unwrap_or(self.save_cur);
+        self.sequence_cur = match self.arrival {
+            Some((node, sequence)) if node == self.current => {
+                self.arrival = None;
+                sequence
+            }
+            _ => self.nodes[self.current.index()].sequence,
+        };
     }
 
     /// Whether undo is possible (not at root).
@@ -2228,6 +2307,7 @@ impl UndoTree {
     )]
     pub fn mark_save(&mut self) {
         self.save_counter += 1;
+        self.save_cur = self.save_counter;
         self.nodes[self.current.index()].save_nr = self.save_counter;
     }
 
@@ -2351,12 +2431,6 @@ impl UndoTree {
         clippy::indexing_slicing,
         reason = "arena NodeId values are valid by construction"
     )]
-    /// # Panics
-    ///
-    /// Panics in debug builds if a non-root node on the redo path is observed
-    /// without a parent. This indicates a corruption of the undo tree's
-    /// internal arena and should be unreachable for trees built through the
-    /// public API.
     pub fn goto_sequence(&mut self, seq: u64) -> Option<(u32, u32, Offset)> {
         // Find the target node by sequence number.
         let target_id = self.nodes.iter().enumerate().find_map(|(i, n)| {
@@ -2373,83 +2447,11 @@ impl UndoTree {
             return Some((0, 0, cursor));
         }
 
-        // Build ancestor path from current to root.
-        let mut current_ancestors: Vec<NodeId> = Vec::new();
-        {
-            let mut probe = self.current;
-            loop {
-                current_ancestors.push(probe);
-                match self.nodes[probe.index()].parent {
-                    Some(p) => probe = p,
-                    None => break,
-                }
-            }
-        }
-
-        // Build ancestor path from target to root.
-        let mut target_ancestors: Vec<NodeId> = Vec::new();
-        {
-            let mut probe = target_id;
-            loop {
-                target_ancestors.push(probe);
-                match self.nodes[probe.index()].parent {
-                    Some(p) => probe = p,
-                    None => break,
-                }
-            }
-        }
-
-        // Find LCA (lowest common ancestor) as the last common node in both
-        // ancestor paths (both paths end at the root).
-        let current_set: std::collections::HashSet<usize> =
-            current_ancestors.iter().map(|n| n.index()).collect();
-        let lca = target_ancestors
-            .iter()
-            .find(|n| current_set.contains(&n.index()))
-            .copied()
-            .unwrap_or(NodeId::ROOT);
-
-        // undo_count = distance from current to LCA.
-        let undo_count = byte_delta::to_u32(
-            current_ancestors
-                .iter()
-                .position(|&n| n == lca)
-                .unwrap_or(0),
-        );
-
-        // redo_count = distance from LCA to target (excluding LCA itself).
-        let lca_pos = target_ancestors.iter().position(|&n| n == lca).unwrap_or(0);
-        let redo_count = byte_delta::to_u32(lca_pos);
-
-        // Set preferred_child_idx along the redo path (LCA → target) so that
-        // subsequent redo() calls follow the correct branch instead of the
-        // source branch that undo() just stamped.
-        // target_ancestors is [target, ..., LCA, ...root]. The redo path from
-        // LCA to target is target_ancestors[0..lca_pos] in reverse order.
-        // Each pair (parent, child) needs preferred_child_idx set on parent.
-        for i in (0..lca_pos).rev() {
-            let child_id = target_ancestors[i];
-            #[allow(
-                clippy::expect_used,
-                reason = "non-root nodes always have a parent by tree construction — arena indices are monotonically allocated and never removed"
-            )]
-            let parent_id = self.nodes[child_id.index()]
-                .parent
-                .expect("non-root node on target path must have parent");
-            if let Some(pos) = self.nodes[parent_id.index()]
-                .children
-                .iter()
-                .position(|&c| c == child_id)
-            {
-                // Branch arity is small; saturate the rare overflow rather than
-                // silently truncating with `as u16`.
-                let idx = u16::try_from(pos).unwrap_or(u16::MAX);
-                self.nodes[parent_id.index()].preferred_child_idx = Some(idx);
-            }
-        }
-
+        self.arrival = None;
+        self.prefer_branch_of(target_id);
+        let Route { undos, redos } = self.route_to(target_id);
         let cursor = self.nodes[target_id.index()].cursor_after;
-        Some((undo_count, redo_count, cursor))
+        Some((undos, redos, cursor))
     }
 
     // ═══════════════════════════════════════════════════════════════════════

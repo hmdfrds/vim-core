@@ -8,6 +8,7 @@
 use crate::commands::ex::effects as ex_effects;
 use crate::effects::Effects;
 use crate::execution::executor_ex::UndoNavigation;
+use crate::state::{NoTarget, Position, Route, UndoTarget};
 use crate::VimString;
 use std::fmt::Write;
 
@@ -22,11 +23,12 @@ impl super::VimEngine {
             super::super::effect_processor::split_merge_before_undo(&mut self.state);
         }
         match nav {
-            UndoNavigation::Earlier(amount) => self.navigate_earlier(*amount),
-            UndoNavigation::Later(amount) => self.navigate_later(*amount),
+            UndoNavigation::Earlier(amount) => self.navigate_by(*amount, true),
+            UndoNavigation::Later(amount) => self.navigate_by(*amount, false),
             UndoNavigation::UndoList => self.format_undolist(),
             UndoNavigation::UndoTree => self.emit_undo_tree_snapshot(),
-            UndoNavigation::GotoSequence(seq) => self.navigate_to_sequence(*seq),
+            UndoNavigation::GotoSequence(seq) => self.navigate_to(UndoTarget::Sequence(*seq)),
+            UndoNavigation::Redo => self.redo_once(),
         }
     }
 
@@ -35,67 +37,71 @@ impl super::VimEngine {
         Effects::new().undo_tree_snapshot(snapshot)
     }
 
-    fn navigate_earlier(&self, amount: crate::grammar::types::TimeAmount) -> Effects {
-        let result = if let Some(count) = amount.as_changes() {
-            self.state.undo_tree().earlier_by_count(count)
-        } else if let Some(saves) = amount.as_file_saves() {
-            self.state.undo_tree().earlier_by_saves(saves as usize)
-        } else {
-            let seconds = amount.to_seconds().unwrap_or(0);
-            let current_time = self.state.undo_timestamp_hint();
-            self.state
-                .undo_tree()
-                .earlier_by_time(seconds, current_time)
-        };
-
-        match result {
-            Some((undo_count, _)) => {
-                let msg = format_navigation_message(undo_count, true);
-                Effects::new().undo(undo_count).show_message(msg)
+    fn navigate_by(&mut self, amount: crate::grammar::types::TimeAmount, back: bool) -> Effects {
+        let step = |n: u64| {
+            let n = i64::try_from(n).unwrap_or(i64::MAX);
+            if back {
+                -n
+            } else {
+                n
             }
-            None => ex_effects::show_message(VimString::from("Already at oldest change")),
-        }
+        };
+        let target = if let Some(count) = amount.as_changes() {
+            UndoTarget::Changes(step(count.into()))
+        } else if let Some(saves) = amount.as_file_saves() {
+            UndoTarget::Saves(step(saves.into()))
+        } else {
+            UndoTarget::Seconds {
+                step: step(amount.to_seconds().unwrap_or(0)),
+                now: self.state.undo_timestamp_hint(),
+            }
+        };
+        self.navigate_to(target)
     }
 
-    fn navigate_later(&self, amount: crate::grammar::types::TimeAmount) -> Effects {
-        let result = if let Some(count) = amount.as_changes() {
-            self.state.undo_tree().later_by_count(count)
-        } else if let Some(saves) = amount.as_file_saves() {
-            self.state.undo_tree().later_by_saves(saves as usize)
-        } else {
-            let seconds = amount.to_seconds().unwrap_or(0);
-            self.state.undo_tree().later_by_time(seconds)
-        };
-
-        match result {
-            Some((redo_count, _)) => {
-                let msg = format_navigation_message(redo_count, false);
-                Effects::new().redo(redo_count).show_message(msg)
-            }
-            None => ex_effects::show_message(VimString::from("Already at newest change")),
-        }
-    }
-
-    fn navigate_to_sequence(&mut self, seq: u64) -> Effects {
-        match self.state.undo_tree_mut().goto_sequence(seq) {
-            Some((0, 0, _cursor)) => {
-                ex_effects::show_message(VimString::from("Already at that change"))
-            }
-            Some((undo_count, redo_count, _)) => {
+    fn navigate_to(&mut self, target: UndoTarget) -> Effects {
+        let tree = self.state.undo_tree_mut();
+        match tree.plan_route(target) {
+            Ok(route) => {
+                let absolute = matches!(target, UndoTarget::Sequence(_));
+                let position = tree.position_after(route, absolute);
                 let mut effects = Effects::new();
-                if undo_count > 0 {
-                    effects = effects.undo(undo_count);
+                if route.undos > 0 {
+                    effects = effects.undo(route.undos);
                 }
-                if redo_count > 0 {
-                    effects = effects.redo(redo_count);
+                if route.redos > 0 {
+                    effects = effects.redo(route.redos);
                 }
-                let msg = format!("undo #{seq}");
-                effects.show_message(VimString::from(msg))
+                effects.show_message(format_navigation_message(route, position))
             }
-            None => ex_effects::show_message(VimString::from(format!(
-                "E830: Undo number {seq} not found"
-            ))),
+            Err(NoTarget::Oldest) => {
+                ex_effects::show_message(VimString::from("Already at oldest change"))
+            }
+            Err(NoTarget::Newest) => {
+                ex_effects::show_message(VimString::from("Already at newest change"))
+            }
+            Err(NoTarget::NotFound) => {
+                let UndoTarget::Sequence(seq) = target else {
+                    return Effects::new();
+                };
+                ex_effects::show_message(VimString::from(format!(
+                    "E830: Undo number {seq} not found"
+                )))
+            }
         }
+    }
+
+    /// `:redo` takes the branch `<C-r>` takes (ex_docmd.c `ex_redo()`).
+    fn redo_once(&self) -> Effects {
+        let tree = self.state.undo_tree();
+        if !tree.can_redo() {
+            return ex_effects::show_message(VimString::from("Already at newest change"));
+        }
+        let route = Route { undos: 0, redos: 1 };
+        let position = tree.position_after(route, false);
+        Effects::new()
+            .redo(1)
+            .show_message(format_navigation_message(route, position))
     }
 
     fn format_undolist(&self) -> Effects {
@@ -118,10 +124,16 @@ impl super::VimEngine {
     }
 }
 
-fn format_navigation_message(count: u32, is_earlier: bool) -> VimString {
-    let direction = if is_earlier { "before" } else { "after" };
+/// The message of undo.c `u_undo_end()`, counting the changes: the engine does
+/// not know how many lines they changed.
+fn format_navigation_message(route: Route, position: Position) -> VimString {
+    let count = route.undos + route.redos;
     let plural = if count == 1 { "change" } else { "changes" };
-    VimString::from(format!("{count} {plural}; {direction}"))
+    let (direction, seq) = match position {
+        Position::Before(seq) => ("before", seq),
+        Position::After(seq) => ("after", seq),
+    };
+    VimString::from(format!("{count} {plural}; {direction} #{seq}"))
 }
 
 fn format_timestamp(secs: u64) -> String {
@@ -214,17 +226,16 @@ mod tests {
     }
 
     #[test]
-    fn earlier_at_root_shows_already_oldest() {
+    fn earlier_at_the_origin_stays_there() {
         let mut engine = VimEngine::new();
+        build_tree_with_groups(engine.undo_tree_mut(), 1);
+        undo_n(engine.undo_tree_mut(), &mut Marks::new(), 1);
 
         let nav = super::UndoNavigation::Earlier(crate::grammar::types::TimeAmount::Changes(1));
         let effects = engine.apply_undo_navigation(&nav);
 
-        let effects_vec: Vec<_> = effects.iter().collect();
-        assert!(effects_vec
-            .iter()
-            .any(|e| matches!(e, Effect::ShowInfo { info: crate::effects::InfoMessage::Text(text) } if text.contains("oldest"))));
-        assert!(!effects_vec.iter().any(|e| matches!(e, Effect::Undo { .. })));
+        assert!(effects.iter().any(|e| matches!(e, Effect::ShowInfo { info: crate::effects::InfoMessage::Text(text) } if text.as_str() == "0 changes; before #1")));
+        assert!(!effects.iter().any(|e| matches!(e, Effect::Undo { .. })));
     }
 
     #[test]
@@ -266,9 +277,9 @@ mod tests {
         // Undo all 3 (earlier_by_count is now peek-only, so use undo() directly)
         let mut marks = Marks::new();
         undo_n(engine.undo_tree_mut(), &mut marks, 3);
-        // Current time 0 (at root), later by 250s → target t=250 → reach t=200
-        engine.set_undo_timestamp(0);
-        let nav = super::UndoNavigation::Later(crate::grammar::types::TimeAmount::Seconds(250));
+        // undo_time() counts from the change undone last, made at t=100.
+        engine.set_undo_timestamp(300);
+        let nav = super::UndoNavigation::Later(crate::grammar::types::TimeAmount::Seconds(120));
         let effects = engine.apply_undo_navigation(&nav);
 
         let effects_vec: Vec<_> = effects.iter().collect();
