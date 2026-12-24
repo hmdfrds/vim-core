@@ -26,6 +26,12 @@ use smallvec::SmallVec;
 
 use super::per_cursor::PerCursorRegisterOverride;
 
+/// Whether `key`, which ended a mode, is the second one of `<C-\><C-n>` or
+/// `<C-\><C-g>`: neither ends a mode alone.
+fn is_ctrl_backslash_exit(key: crate::keymap::KeyEvent) -> bool {
+    key == crate::keymap::KeyEvent::ctrl('n') || key == crate::keymap::KeyEvent::ctrl('g')
+}
+
 impl VimEngine {
     /// Execute engine-side effects for a mode handler's decision.
     ///
@@ -48,11 +54,21 @@ impl VimEngine {
                     // A typed Ctrl-C sets got_int: no count repeat, no block
                     // copy (ops.c op_insert()) and no InsertLeave.
                     if let Some(is) = self.state.insert_state_mut() {
-                        is.drop_count();
                         let _ = is.take_block_insert();
                     }
                 }
-                let mut response = match self.expand_abbreviation_on_esc(mode, key, text, cursor) {
+                // `<C-\><C-n>` and `<C-\><C-g>`: edit.c `edit()`, `count = 0;
+                // goto doESCkey;`, past the abbreviation check of `<Esc>`.
+                let at_once = ctrl_c || is_ctrl_backslash_exit(key);
+                if at_once {
+                    if let Some(is) = self.state.insert_state_mut() {
+                        is.drop_count();
+                    }
+                }
+                let abbreviation = (!at_once)
+                    .then(|| self.expand_abbreviation_on_esc(mode, text, cursor))
+                    .flatten();
+                let mut response = match abbreviation {
                     Some((mut effects, expanded, cursor)) => {
                         let mut response = self.handle_insert_exit(cursor, &expanded);
                         effects.extend(std::mem::take(&mut response.effects));
@@ -251,6 +267,15 @@ impl VimEngine {
                 response
             }
             PlannedAction::ModeChange(new_mode, count) => {
+                // normal.c `nv_normal()`: `restart_edit = 0`.
+                if is_ctrl_backslash_exit(key)
+                    && mode != Mode::CommandLine
+                    && self.state.take_return_to().is_some()
+                {
+                    let _ = self.state.take_insert();
+                    self.state.set_dot_reads_old_record(false);
+                    self.parser.restore_previous_command();
+                }
                 let intent = if new_mode == Mode::CommandLine {
                     self.parser.take_command_line_intent()
                 } else {
@@ -2048,12 +2073,10 @@ impl VimEngine {
     fn expand_abbreviation_on_esc(
         &mut self,
         mode: Mode,
-        key: crate::keymap::KeyEvent,
         text: &str,
         cursor: usize,
     ) -> Option<(Effects, String, usize)> {
         if mode != Mode::Insert
-            || key == crate::keymap::KeyEvent::ctrl('c')
             || self.abbrev_table.is_empty()
             || self
                 .typeahead

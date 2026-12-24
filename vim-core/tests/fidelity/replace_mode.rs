@@ -121,3 +121,5 @@ neovim_test!(replace_mode, r_visual_line, "hello\nworld", "VjrX");
 neovim_test!(replace_mode, r_visual_line_goes_to_line_start, "abc\nx", cursor(0, 2), "Vr€");
 neovim_test!(replace_mode, replace_ctrl_x_other_key_is_typed, "foo bar baz", cursor(0, 3), "R<C-x>hello<Esc>");
 neovim_test!(replace_mode, replace_ctrl_g_unknown_key, "foo bar baz", cursor(0, 3), "R<C-g>hello<Esc>");
+neovim_test!(replace_mode, replace_ctrl_backslash_n, "foo bar", cursor(0, 3), "3Rhe<C-\\><C-n>");
+neovim_test!(replace_mode, replace_ctrl_backslash_n_undo, "foo bar", cursor(0, 3), "Rhe<C-\\><C-n>u");

@@ -13,7 +13,7 @@ use vim_core::execution::{
     HostCapabilitySet, HostCursorCause, HostRequest, HostTypeOutcome, HostTypeRequest,
     InputContext, MacroOutput, RequestDisposition, TrustAll, VimEngine, VimHost, VimSession,
 };
-use vim_core::keymap::{Key, KeyEvent, Modifiers};
+use vim_core::keymap::{Key, KeyClaim, KeyEvent, KeyHold, Modifiers};
 use vim_core::primitives::{
     LineNumber, Mode, NodeId, Offset, Position, Range, RegisterName, SelectionRange,
 };
@@ -2115,4 +2115,27 @@ fn a_key_that_ends_a_wait_is_typed_by_the_engine() {
     assert_eq!(s.engine().key_hold(), None);
     type_live(&mut s, "e");
     assert_eq!(text(&s), "he\n");
+}
+
+/// `<C-\><C-n>` is the engine's, and ends the text the host typed as one
+/// undo step (edit.c `edit()`, `goto doESCkey`).
+#[test]
+fn ctrl_backslash_ctrl_n_ends_the_insert_of_the_host() {
+    for exit in ['n', 'g'] {
+        let mut s = editor("\n", 0);
+        feed(&mut s, "3i");
+        type_live(&mut s, "he");
+        assert_eq!(s.engine().claim_key(KeyEvent::ctrl('\\')), KeyClaim::Engine);
+        feed(&mut s, "<C-\\>");
+        assert_eq!(s.engine().key_hold(), Some(KeyHold::ParserArgument));
+        assert_eq!(s.engine().claim_key(KeyEvent::ctrl(exit)), KeyClaim::Engine);
+        assert!(s.process_key(KeyEvent::ctrl(exit)).consumed);
+        assert_eq!(s.engine().key_hold(), None);
+        assert_eq!((text(&s), s.engine().mode()), ("he\n", Mode::Normal));
+        assert!(requested(&s).is_empty());
+        feed(&mut s, "xu");
+        assert_eq!(text(&s), "he\n");
+        feed(&mut s, "u");
+        assert_eq!(text(&s), "\n");
+    }
 }
