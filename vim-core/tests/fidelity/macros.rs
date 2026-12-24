@@ -143,4 +143,5 @@ neovim_test!(macros, macro_with_substitute, "foo\nfoo\nfoo", "qa:s/foo/bar/<CR>j
 neovim_test!(macros, macro_nested, "abc", "qaiX<Esc>qqb@aq@b");
 neovim_test!(macros, macro_append_register, "abc\ndef", "qax<Esc>jqqAx<Esc>q@a");
 neovim_test!(macros, macro_search_ciw_replay_undo, "i want to change the world\ni want to change the world\ni want to change the world", "qa0/change<CR>ciwlol<Esc>jq2@auu");
-
+neovim_test!(macros, insert_ctrl_x_other_key, "foo bar", cursor(0, 3), "qai<C-x>he<Esc>q@a");
+neovim_test!(macros, insert_ctrl_g_unknown_key, "foo bar", cursor(0, 3), "qai<C-g>he<Esc>q@a");

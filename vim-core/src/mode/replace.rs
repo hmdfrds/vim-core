@@ -6,7 +6,7 @@
 //! a clear home and the `insert_mode` field is guaranteed correct.
 
 use super::{InsertMode, ModeAction, ModeContext, ModeHandler};
-use crate::grammar::{Command, GrammarResult};
+use crate::grammar::{Command, GrammarResult, InsertKind};
 use crate::keymap::{KeyClass, KeyEvent};
 use crate::primitives::Mode;
 
@@ -48,6 +48,11 @@ impl ModeHandler for ReplaceModeHandler {
             GrammarResult::Continue(_) => ModeAction::Pending,
             // Ctrl-\ Ctrl-N universal escape produces ModeChange from any mode.
             GrammarResult::ModeChange(..) => ModeAction::Pipeline(result),
+            // The key that ends a wait is used up.
+            GrammarResult::Cancel => ModeAction::InsertCommand {
+                command: Command::Insert(InsertKind::Nop),
+                insert_mode,
+            },
             _ => ModeAction::Ignored,
         }
     }
@@ -56,7 +61,7 @@ impl ModeHandler for ReplaceModeHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::grammar::{InsertKind, Parser};
+    use crate::grammar::Parser;
     use crate::keymap::Keymap;
     use crate::state::VimState;
 

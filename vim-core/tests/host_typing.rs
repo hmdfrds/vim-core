@@ -2045,3 +2045,74 @@ fn a_caret_key_is_recorded_once() {
     assert_eq!(register(&s, 'w'), "j@q");
     assert_eq!(text(&s), "axb\ncxd\n");
 }
+
+/// The key that ends a `<C-x>` or `<C-\>` wait is typed by the host, once,
+/// and the host types the next one itself (insexpand.c `set_ctrl_x_mode()`,
+/// edit.c `edit()`).
+#[test]
+fn a_key_that_ends_a_wait_is_typed_by_the_host() {
+    for wait in ["<C-x>", "<C-\\>"] {
+        let mut s = editor("\n\n", 0);
+        feed(&mut s, "qqi");
+        feed(&mut s, wait);
+        assert!(s.engine().key_hold().is_some(), "{wait}");
+        feed(&mut s, "(");
+        assert_eq!(s.engine().key_hold(), None, "{wait}");
+        assert_eq!(text(&s), "()\n\n", "{wait}");
+        assert_eq!(requested(&s), ["("], "{wait}");
+        type_live(&mut s, "x");
+        feed(&mut s, "<Esc>q");
+        assert_eq!(text(&s), "(x)\n\n", "{wait}");
+        let ctrl = if wait == "<C-x>" { "\x18" } else { wait };
+        assert_eq!(register(&s, 'q'), format!("i{ctrl}(x\x1b"), "{wait}");
+        assert_eq!(s.engine().state().last_insert_strokes().len(), 2, "{wait}");
+        feed(&mut s, "j0@q");
+        assert_eq!(text(&s), "(x)\n(x)\n", "{wait}");
+        assert_eq!(s.engine().mode(), Mode::Normal, "{wait}");
+        feed(&mut s, "u");
+        assert_eq!(text(&s), "(x)\n\n", "{wait}");
+        feed(&mut s, "u");
+        assert_eq!(text(&s), "\n\n", "{wait}");
+    }
+}
+
+/// An unknown key after `<C-g>` is used up, by the engine (edit.c
+/// `ins_ctrl_g()`), and the host types the next one itself.
+#[test]
+fn an_unknown_key_after_ctrl_g_is_not_typed() {
+    let mut s = editor("\n", 0);
+    feed(&mut s, "i<C-g>");
+    let result = s.process_key(KeyEvent::char('h'));
+    assert!(result.consumed);
+    assert_eq!(s.engine().key_hold(), None);
+    type_live(&mut s, "ello");
+    assert_eq!(text(&s), "ello\n");
+    assert!(requested(&s).is_empty());
+}
+
+/// The key that ends the wait completes an abbreviation as any key.
+#[test]
+fn a_key_that_ends_a_wait_completes_an_abbreviation() {
+    let mut s = editor("\n", 0);
+    config(&mut s, "iabbrev teh the\n");
+    feed(&mut s, "i");
+    type_live(&mut s, "teh");
+    feed(&mut s, "<C-x>(");
+    assert_eq!(text(&s), "the()\n");
+    assert_eq!(requested(&s), ["("]);
+}
+
+/// A host without typing requests: the engine types the key.
+#[test]
+fn a_key_that_ends_a_wait_is_typed_by_the_engine() {
+    let mut s = VimSession::with_host(model(
+        "\n",
+        0,
+        HostCapabilitySet::CORE.with(HostCapability::NativeInsert),
+    ));
+    s.engine_mut().set_shadow_text("\n");
+    feed(&mut s, "i<C-x>h");
+    assert_eq!(s.engine().key_hold(), None);
+    type_live(&mut s, "e");
+    assert_eq!(text(&s), "he\n");
+}

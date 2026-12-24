@@ -14,7 +14,7 @@ use crate::commands::operators::ShiftDirection;
 use crate::document::Document;
 use crate::effects::Effect;
 use crate::execution::response::ResponseKind;
-use crate::execution::{ExternalEdit, ExternalEditKind, InputContext, Validated};
+use crate::execution::{ExternalEdit, ExternalEditKind, HostRequestKind, InputContext, Validated};
 use crate::grammar::{Command, Parser};
 use crate::keymap::{Key, KeyEvent, Modifiers};
 use crate::primitives::{AutoPairs, InsertEntryType, Mode, Offset, Range};
@@ -61,6 +61,12 @@ impl SelectedKey {
 
 const fn insert_like(mode: Mode) -> bool {
     mode.is_insert() || mode.is_replace()
+}
+
+/// Whether the keys held are a `<C-x>` or `<C-\>`, whose wait any key ends
+/// that is then handled as usual.
+pub(super) fn ends_with_the_next_key(held: &[KeyEvent]) -> bool {
+    matches!(held, [k] if *k == KeyEvent::ctrl('x') || *k == KeyEvent::ctrl('\\'))
 }
 
 fn char_count(s: &str) -> u32 {
@@ -734,8 +740,19 @@ impl VimEngine {
             is.record_mut().drop_held();
             return;
         }
+        // A `<C-x>` or `<C-\>` before the key is no part of the change, nor is
+        // a completion that is asked for (Vim's redo buffer has neither).
+        if ends_with_the_next_key(is.record().held()) {
+            is.record_mut().drop_held();
+        }
         if response.kind == ResponseKind::Pending {
-            is.record_mut().hold(key);
+            let completes = response
+                .host_requests
+                .iter()
+                .any(|r| r.kind() == HostRequestKind::RequestCompletion);
+            if !completes {
+                is.record_mut().hold(key);
+            }
             return;
         }
         let held = is.record().held().to_vec();

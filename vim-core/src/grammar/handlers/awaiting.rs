@@ -157,7 +157,8 @@ impl Parser {
 
     /// Handle `AwaitingInsertCtrlG` state.
     ///
-    /// After Ctrl-G in insert mode: `u` breaks undo, `j`/`k`/arrows move cursor.
+    /// After Ctrl-G in insert mode: `u` breaks undo, `j`/`k`/arrows move
+    /// cursor. Any other key is used up (edit.c `ins_ctrl_g()` beeps).
     pub(crate) const fn handle_awaiting_insert_ctrl_g(key: KeyEvent) -> GrammarResult {
         use crate::grammar::types::Motion;
         use crate::keymap::Key;
@@ -180,37 +181,39 @@ impl Parser {
             // drift: Ctrl-G sub-commands are char-based; non-arrow named keys fall through to the char dispatch below
             _ => {}
         }
-        if let Some(c) = key.as_char() {
-            return match c {
-                'u' => GrammarResult::Execute(Command::Insert(InsertKind::BreakUndoSequence)),
-                'U' => GrammarResult::Execute(Command::Insert(InsertKind::DontSyncUndo)),
-                'j' => GrammarResult::Execute(Command::Motion {
-                    motion: Motion::Down,
-                    count: NonZeroU32::MIN,
-                    explicit_count: false,
-                }),
-                'k' => GrammarResult::Execute(Command::Motion {
-                    motion: Motion::Up,
-                    count: NonZeroU32::MIN,
-                    explicit_count: false,
-                }),
-                _ => GrammarResult::Invalid,
-            };
+        let c = match key.exact_ctrl_char() {
+            Some(c @ ('j' | 'k')) => Some(c),
+            _ => key.as_char(),
+        };
+        match c {
+            Some('u') => GrammarResult::Execute(Command::Insert(InsertKind::BreakUndoSequence)),
+            Some('U') => GrammarResult::Execute(Command::Insert(InsertKind::DontSyncUndo)),
+            Some('j') => GrammarResult::Execute(Command::Motion {
+                motion: Motion::Down,
+                count: NonZeroU32::MIN,
+                explicit_count: false,
+            }),
+            Some('k') => GrammarResult::Execute(Command::Motion {
+                motion: Motion::Up,
+                count: NonZeroU32::MIN,
+                explicit_count: false,
+            }),
+            _ => GrammarResult::Cancel,
         }
-        GrammarResult::Invalid
     }
 
     /// Handle `AwaitingInsertDigraph1` state.
     ///
     /// After Ctrl-K in insert mode, the next printable character is the
-    /// first half of the digraph pair.
+    /// first half of the digraph pair. Any other key is used up: Vim types
+    /// its name (edit.c `ins_digraph()`), which is left out.
     pub(crate) const fn handle_awaiting_insert_digraph1(key: KeyEvent) -> GrammarResult {
         if let Some(c) = key.as_char() {
             if c >= ' ' {
                 return GrammarResult::Continue(InputState::AwaitingInsertDigraph2 { c1: c });
             }
         }
-        GrammarResult::Invalid
+        GrammarResult::Cancel
     }
 
     /// Handle `AwaitingInsertDigraph2` state.
@@ -225,7 +228,7 @@ impl Parser {
                 return GrammarResult::Execute(Command::Insert(InsertKind::Digraph { c1, c2 }));
             }
         }
-        GrammarResult::Invalid
+        GrammarResult::Cancel
     }
 
     /// Handle `InsertLiteral` state (all sub-states).
@@ -252,9 +255,10 @@ impl Parser {
     /// Handle `AwaitingInsertCtrlX` state.
     ///
     /// After Ctrl-X in insert mode, the next key selects a completion kind.
-    /// Ctrl-{L,N,P,K,T,I,],F,D,V,U,O,S} and plain `s` map to completion kinds.
-    /// Ctrl-E and Ctrl-Y cancel the completion sub-mode.
-    /// Any other key is invalid.
+    /// Ctrl-{L,N,P,K,T,I,],F,D,V,Q,U,O,S}, Tab and plain `s` map to completion
+    /// kinds. Ctrl-E, Ctrl-Y and Ctrl-Z cancel the completion sub-mode.
+    /// Any other key is `Invalid`: the caller ends the sub-mode and handles
+    /// the key as usual.
     pub(crate) fn handle_awaiting_insert_ctrl_x(key: KeyEvent) -> GrammarResult {
         use crate::keymap::{Key, Modifiers};
         use crate::primitives::CompletionKind;
@@ -272,12 +276,12 @@ impl Parser {
                     ']' => Some(CompletionKind::Tag),
                     'f' => Some(CompletionKind::FileName),
                     'd' => Some(CompletionKind::DefinitionMacro),
-                    'v' => Some(CompletionKind::VimCommand),
+                    'v' | 'q' => Some(CompletionKind::VimCommand),
                     'u' => Some(CompletionKind::UserDefined),
                     'o' => Some(CompletionKind::Omni),
                     's' => Some(CompletionKind::Spelling),
-                    // Ctrl-E and Ctrl-Y cancel completion sub-mode
-                    'e' | 'y' => return GrammarResult::Cancel,
+                    // Ctrl-E, Ctrl-Y and Ctrl-Z cancel completion sub-mode
+                    'e' | 'y' | 'z' => return GrammarResult::Cancel,
                     _ => None,
                 };
                 if let Some(kind) = kind {
@@ -286,6 +290,13 @@ impl Parser {
                     ));
                 }
             }
+        }
+
+        // Tab is Ctrl-I, and Shift-Tab does the same.
+        if key.key == Key::Tab && (key.modifiers & !Modifiers::SHIFT).is_empty() {
+            return GrammarResult::Execute(Command::Insert(InsertKind::RequestCompletion {
+                kind: CompletionKind::IncludePath,
+            }));
         }
 
         // Plain 's' (no modifiers) also triggers spelling completion
@@ -617,7 +628,8 @@ fn handle_insert_literal_first(key: KeyEvent) -> GrammarResult {
         Key::Delete => {
             GrammarResult::Execute(Command::Insert(InsertKind::LiteralChar { char: '\x7f' }))
         }
-        _ => GrammarResult::Invalid, // drift: unrecognized keys in Ctrl-V literal input are rejected
+        // Vim types the key's name (edit.c `insert_special()`), left out here.
+        _ => GrammarResult::Cancel,
     }
 }
 
@@ -953,24 +965,20 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_x_unrecognized_key_invalid() {
-        // Plain 'a' (not a completion trigger) should be Invalid.
+    fn ctrl_x_other_key_is_typed() {
         let result = ctrl_x_then(KeyEvent::char('a'));
         assert_eq!(
             result,
-            GrammarResult::Invalid,
-            "Ctrl-X + unrecognized key should be Invalid"
+            GrammarResult::Execute(Command::Insert(InsertKind::Char { char: 'a' })),
         );
     }
 
     #[test]
-    fn ctrl_x_ctrl_unrecognized_key_invalid() {
-        // Ctrl-A after Ctrl-X is not a completion trigger.
+    fn ctrl_x_other_ctrl_key_runs() {
         let result = ctrl_x_then(KeyEvent::ctrl('a'));
         assert_eq!(
             result,
-            GrammarResult::Invalid,
-            "Ctrl-X Ctrl-A should be Invalid"
+            GrammarResult::Execute(Command::Insert(InsertKind::LastInserted)),
         );
     }
 
