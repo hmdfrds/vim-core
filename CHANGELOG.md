@@ -1,89 +1,570 @@
 # Changelog
 
-## v0.11.0-rc.6
-
-The sixth release candidate. This section lists what has landed since
-v0.11.0-rc.5: linewise operators at a final line break as Vim edits a file,
-closed folds taken whole by a linewise motion, word operators that end where
-Vim's do, marks and a cursor that stay on characters in multibyte text, and
-`.` and macros over a selection on other lines than the live one.
+## v0.11.0
 
 ### Breaking Changes
 
-- `cursor_after_delete()` takes the `LineEnds` of the range as a fifth
+- A host that types Insert keys itself (`HostCapability::NativeInsert`)
+  reports each one with `reconcile_typed_edit(edit, key)`.
+  `ExternalEditKind::Insert` and `ExternalEditKind::Replace` are removed:
+  `ExternalEditKind::Typed` covers both and is the default kind. With serde
+  the old names no longer deserialize.
+- Such a host also reports each caret key without Shift that it handled in
+  Insert, once, with `apply_host_cursor(position,
+  HostCursorCause::Key(key))`, also when the caret did not move. A macro
+  being recorded loses the key otherwise. Report a character typed with AltGr
+  without modifiers.
+- Such a host no longer appends the keys it typed to a recording with
+  `append_to_recording`. The engine records what `reconcile_typed_edit`
+  reports, so a host that still appends records each key twice.
+- Undo groups can nest, and every `BeginUndoGroup` has its `EndUndoGroup`.
+  Only the outermost End names a node. A host keeps one undo step for the
+  outermost group: it takes its text before at the outermost Begin, commits
+  at the outermost End and ignores the inner ones. `<C-o>` in Insert ends the
+  group and the restarted Insert begins one. An undo or redo in a replay
+  stands between an `EndUndoGroup`, which can have no node, and a
+  `BeginUndoGroup`.
+- The last step of `Effect::Undo` or `Effect::Redo` has the cursor. No
+  `SetCursor` follows it for `g-`, `g+`, `:undo N`, `:earlier` and `:later`,
+  nor when the undo came from Insert `<C-o>`. A host that moves that cursor
+  back onto the last character for Normal mode does not do so when the same
+  effects have a `SetMode` to Insert or Replace.
+- A host that defers a file request answers it with `complete_request` or
+  `cancel_request`: until then the engine holds every key (see Behaviour
+  Changes). A host that drops such a request calls `discard_held_keys()`.
+- `VimSession::cancel_request` (and so `HostSession::cancel_request`) returns
+  `Option<ProcessResult>` instead of `bool`: `None` where it returned
+  `false`, else the requests that the fallback and the keys it released made.
+  Handle those requests as after `complete_request`.
+- `HostRequest::WriteQuit` gains `write: bool`, whether to write before
+  quitting, and `ExCommand::WriteQuit` gains `changed_only: bool`, set for
+  `:x`, `:xit`, `:exit` and `ZZ`. Match both with `..` and read `write`
+  instead of always writing. The host marks each write it makes with
+  `UndoTree::mark_save`.
+- `Effect::NormCommand` and `HostRequest::ExecuteNorm` gain
+  `at_cursor: bool`, set when the `:normal` had no range: its keys run once
+  from the cursor. `ExCommand::Norm.range` is an `Option<ExRange>`, and
+  `commands::ex::effects::norm_command` takes `at_cursor` as its third
   argument.
-- New fields that break a struct literal: `fold_provider` in
-  `OperatorLineInput` and `OperatorMarkInput`, `last_visual_past_end` in
-  `VisualContext`, `line_ends` in `SelectionOperatorContext`.
-- `InsertStroke::Selected` has `extent: SelectionExtent` in place of
-  `other_end`, and `InsertStroke::Edit` has the new fields `back_lines` and
-  `forward_lines`. Macro registers of v0.11.0-rc.5 are still read.
+- `VimEngine::resolve_timeout()` returns the `Response`, which can hold an
+  `EvaluateMapping` request to answer. It returned nothing.
+  `VimSession::process_timeout()` answers it.
+- A host that calls `VimEngine::process` directly: a printable key in Select
+  mode changes the selection and goes back into the typeahead. It is typed
+  when the host drains it with `drain_next_key`, as for mappings and macros.
+  One `process` call used to do both. `VimSession` drains, so a host that
+  uses it sees no change.
+- `ProcessResult` is `#[non_exhaustive]` and gains `replayed` and `typed`.
+  Build it with `ProcessResult::new(consumed)` and `with_host_requests`,
+  `with_deferred_actions`, `with_replayed` and `with_typed`.
+- `Providers` is `#[non_exhaustive]` and gains `home`. Build it with
+  `Providers::new()` and the `with_*` methods.
+- `MacroOutput` is `#[non_exhaustive]`, so a `match` or a `let` on it needs a
+  fallback, and `MacroOutput::TextBlock` is removed: a text block in a
+  register replays through the engine as an edit.
+- `VimEngine::source_config_text`, deprecated since v0.10.0, is removed. Use
+  `source_script`.
+- `ExternalEditKind::recorded_for_repeat()` and
+  `commands::insert::compute_repeat_text` (also at
+  `commands::insert::exit::compute_repeat_text`) are removed. `.` and counts
+  replay the keys of the Insert, so there is no repeat text to compute.
+- `:sethandler x:` covers Visual mode only, where it also covered Select.
+  `s:` is new for Select mode and `v:` covers both.
+- `HandlerMap::get` folds Shift for a Ctrl key that is not an ASCII letter: a
+  handler set for `<C-@>` also covers Ctrl+Shift+@, unless the shifted key
+  has a handler of its own. `<C-S-p>` stays its own key.
+- `Parser::restore_previous_command()` restores the command saved at `<C-o>`
+  only when no command was set since `save_previous_command()`. It always
+  restored it.
+- `Motion::is_infallible()` is false for `_`.
 - `Mark` is 24 bytes, it was 16, and `==` compares `past_end` too: a mark
   with a column past its line differs from `Mark::new()` at the same offset.
-- `HostTypeRequest::Key` can hold any key the host reported with
-  `reconcile_typed_edit()`. A host that answers `Unsupported` for a key it
-  does not know needs no change.
-- `ex_effects::cancel_command_line()`, `search_not_found()` and
-  `missing_pattern()` take the mode to return to.
 - `simple_offset_to_pos()` returns `None` for an offset inside a character.
-- `adjust_change_word_range()` and `adjust_yank_word_range()` are gone from
-  `commands::operators::range`.
 - No key makes an `Operator::Composed` any more. The type stays.
+- `InputState::AwaitingTextObject` gains `force_type`, the `v`, `V` or
+  `CTRL-V` typed before the object, and `Command::OperatorTextObject` carries
+  it in the `force_type` that was always `None`. `compute_word_object()`
+  returns an empty range for `iw` on an empty line, where it returned `None`,
+  and `None` for `aw` with no word after the white space.
+- `OptionId` gains `SmartTab`, so an exhaustive match on it needs an arm.
+- Insert internals. `CursorInsertStart`, `InsertState::set_cursor_starts` and
+  `InsertState::set_primary_head` are removed and `InsertState::cursor_start`
+  is crate-private. `InsertContext` gains `smarttab` (with `with_smarttab`)
+  and `InsertExitParams` gains `did_ai`. `ReplaceRestoreAction` is no longer
+  `Copy` and its `JoinLine` variant gains `blanks`.
+  `replace_backspace_join_line` takes the blanks to put back as a third
+  argument. `commands::insert::entry::execute` and `dispatch_insert_entry`
+  take `expandtab` after `tabstop`.
+- Operator internals. `cursor_after_delete()` takes the `LineEnds` of the
+  range as a fifth argument. New fields break a struct literal:
+  `fold_provider` in `OperatorLineInput` and `OperatorMarkInput`,
+  `last_visual_past_end` in `VisualContext`, and `line_ends` in
+  `SelectionOperatorContext`. `adjust_change_word_range()` and
+  `adjust_yank_word_range()` are gone from `commands::operators::range`.
+- `cancel_command_line()`, `search_not_found()` and `missing_pattern()` in
+  `commands::ex::effects` take the mode to return to.
+- Some behaviour a host may rely on changed too: keys with an extra modifier
+  go to the host, `:sethandler` applies to typed keys only, and
+  `would_handle_key()` counts more keys. See Behaviour Changes.
+
+### New
+
+- Key claims, for a host with its own typing and shortcuts that routes each
+  key once. `VimEngine::claim_key()` and `claim_key_at()`, and
+  `VimSession::claim_key()`, answer `KeyClaim::Engine`, `Host` or `Prefix`
+  for a key in the current state, from the tables dispatch reads (the core
+  keymap, the Insert grammar, the command-line keys, mappings and
+  `:sethandler`). When the host types in Insert mode (`native_insert`), the
+  engine claims only Vim's own Insert keys: Esc, Insert and the Ctrl
+  commands, `<C-@>` among them. Tab, Backspace, Enter, the arrows and the
+  other typing keys stay with the host, except while Vim multi-cursor,
+  Visual-block insert or a bracketed paste types through the engine. With the
+  document (`claim_key_at()`), a key that completes an abbreviation or at
+  which 'textwidth' formatting would break the line goes to the engine.
+  Replace and Virtual Replace claim every key they act on. Ctrl+Space is
+  `<C-@>` only when the host sends it as `<C-@>`: `Char(' ')` with Ctrl is a
+  key of its own, which the host keeps.
+- `key_hold()` and `holds_keys()`, on `VimEngine` and `VimSession`, say
+  whether and why the engine takes every key now: `KeyHold::ParserArgument`,
+  `OneShot` (`<C-o>`), `CommandLineRegister`, `PendingMapping`, `Typeahead`,
+  `StickyPrefix` or `FileRequest`.
+- `VimEngine::handler_for_key(key)`: the `:sethandler` handler `process`
+  applies to a key now, or `None`, for a host that routes keys before it
+  calls `process`.
+- `would_format()`, on `VimEngine` and `VimSession`, says whether typing a
+  key at the cursor would make 'textwidth' formatting break the line,
+  honouring 'formatoptions', the comment leader and Replace.
+- Host-typed edits. `ExternalEditKind::Typed` and `reconcile_typed_edit` (on
+  `VimEngine` and `VimSession`, and on `HostSession` as
+  `reconcile_typed_edit_host`): the host reports an edit it typed with the
+  key that caused it. Marks, the change list, curswant, the undo group, `.`
+  and a macro being recorded follow it as for engine typing. An edit that is
+  not what typing the key makes, such as a completion accepted on `<Tab>`,
+  `<CR>` or a commit character, is recorded as that edit.
+- `VimEngine::reconcile_selected_edit(edit, key)` does the same for a key
+  typed over a selection, and `VimEngine::reconcile_edit_over_selection(edit,
+  key, selection)` for one whose edit reaches beyond the selection, such as
+  Tab and Shift+Tab indenting the selected lines. When the engine types such
+  a key in a replay, `<Tab>` and `<S-Tab>` shift the selected lines as `>`
+  and `<` do, and any other key whose edit reached beyond its selection stops
+  the replay with a message.
+- `apply_host_cursor` (on `VimEngine` and `VimSession`, and on `HostSession`
+  as `apply_host_cursor_host`) with `HostCursorCause` (`Key`, `Mouse`,
+  `Other`): follow a caret the host moved. It acts as the engine's own move
+  in every mode. Normal keeps the cursor on a character and cancels a pending
+  operator, Visual and Select extend from the anchor, and in Insert and
+  Replace it acts as an arrow key.
+- Mapping prefixes the host types at once. With `inoremap jk <Esc>`, `j` is
+  `KeyClaim::Prefix` for a host that types Insert keys, and the host types
+  it. When `k` follows, the `j` is taken back inside the Insert's undo step
+  and the mapping runs, leaving no trace in `.`, `u`, registers or marks.
+  `note_host_prefix`, `resolve_host_prefix`, `commit_host_prefix` and
+  `has_host_prefix`, on `VimEngine`, drive it. A host undo that removes a
+  waiting prefix drops it with nothing recorded.
+  `set_engine_held_prefixes(true)` keeps the engine holding the prefix
+  instead, and `engine_held_prefixes()` reads it.
+- Host typing for replays. With `HostCapability::HostTyping` (it implies
+  `NativeInsert` and is not in `HostCapabilitySet::FULL`), a key the host
+  types live is asked for again in `.`, in each round of a count, in a macro
+  and in a mapping, so the host's own rules apply, such as closing a bracket.
+  The response ends with a `HostTypeRequest`
+  (`Response::host_type_request()`): `Key`, which can hold any key the host
+  reported, or `Selected`, a key to type over a selection. Apply the
+  response's effects before answering. `VimSession` does so and hands the
+  request to the new `VimHost::type_key`; a host that drives the engine
+  directly answers with `VimEngine::complete_host_typing`.
+  `HostTypeOutcome::Typed(edit)` reconciles the edit. `Unsupported` (the
+  default of `type_key`) lets the engine type the key, or stops a macro or
+  `.` at a key the engine has no rule for. `Rejected` stops the replay with
+  "Replay stopped: the host did not type {key}". Replace mode, several
+  cursors, Visual-block insert, paste and Enter stay typed by the engine.
+  `VimEngine::host_typing()` and `set_host_typing()` read and set it.
+- Host rules for keys the engine still types in a replay:
+  `IndentProvider::split_line` (the text Enter inserts) and
+  `indent_for_line_above` (the indent of the line `O` opens), both `None` by
+  default, and `HomeProvider` for a smart Home, set with
+  `Providers::with_home`. `RuleText` carries the text a rule reads.
+- `InsertStroke` and `InsertRecord`: what each Insert key did, the record `.`
+  replays, with `SelectionExtent` for the size of a selection a key was typed
+  over. `VimState::last_insert_strokes()` and `dot_insert_strokes()` read it.
+- `ProcessResult::replayed`: the call ran keys from a register, a mapping or
+  `.`. `ProcessResult::typed`: the user typed the last key the call ran, or
+  left it to the host. `typed` is unset for a mapping's right-hand side, `.`
+  and a macro, and set for a key that completed an abbreviation, where
+  `replayed` does not tell them apart. A completion popup follows `typed`.
+- `VimSession::process_timeout()` ends the wait for a longer mapping and
+  returns a `ProcessResult`. It replaces `resolve_timeout()` followed by a
+  `drain_and_process_one()` loop.
+- `discard_held_keys()`, on `VimEngine` and `VimSession`, drops held keys and
+  the rest of a mapping or macro waiting in typeahead, for a host that
+  detaches or recovers from a panic. `HostRequestKind::is_file_request()`
+  names the requests that hold keys while deferred.
+- `HostOwnedOptions` and `set_host_owned_options()` (on `VimEngine` and
+  `VimSession`; `VimEngine::host_owned_options()` reads them back): a host
+  declares the options it owns, by full or short name, and the 'whichwrap'
+  flags it owns.
+- `HostCapability::KeepHiddenTarget`. A host that declares it (with
+  `Folding`) keeps a cursor that a search, a mark, `%`, `G` or a word motion
+  left inside a closed fold until the key and its mapping end, and then gets
+  `Effect::UnfoldLine` for that line. So `/foo<CR>x` acts at the match and
+  `n` reaches every match in one fold. A change reported in Insert mode on a
+  hidden line opens its fold too. It is not in `HostCapabilitySet::FULL`, so
+  no host changes until it asks.
+- `FoldProvider::screen_rows()` says how many screen rows a visible line
+  takes, such as 3 for a line the host wraps twice. The default is 1, so
+  existing providers behave as before. `ViewportInfo` gains `last_line` and a
+  `with_last_line()` builder for a host that knows its last fully visible
+  line; without it the engine counts `height` rows from `first_line` as
+  before.
+- `UndoTree::is_changed()`: whether the text differs from the last save
+  point, Vim's `curbufIsChanged()`.
+- `UndoCursorStrategy::At(Offset)` and `Effects::begin_undo_at()`: the cursor
+  an undo goes back to.
+- `Mark::past_end()` and `Mark::with_past_end()`: how far a mark's column is
+  past the end of its line. The value is not serialized.
+- `LineEnds`, `OperatorContext::line_ends` and
+  `OperatorContext::with_line_ends()` say whether a linewise range starts
+  with the line break before its lines, and whether it holds the last line.
+  `RangeResult::whole_lines` says that a range is the lines of a linewise
+  motion, not one that an exclusive motion came to.
+  `OperatorContext::starts_in_fold` and `with_starts_in_fold()` say that the
+  first line is in a closed fold.
+- `whole_text_copies()`, on `VimEngine` and `VimSession`: how many copies of
+  the whole text the engine has made.
+- Also added: `HandlerMap::explicit()`, which tells an explicit `Vim` handler
+  from an unset key (`HandlerMap::set` keeps such an entry),
+  `VimOptions::smarttab()` and `set_smarttab()`, `foldopen()` and
+  `set_foldopen()`, `whichwrap_has()` and `backspace_nostop()`,
+  `ReplacedChar::BlankAfterLineBreak`, and `InsertState::did_ai()`,
+  `set_did_ai()`, `ctrl_o_eol_line()` and `set_ctrl_o_eol_line()`.
 
 ### Behaviour Changes
+
+Insert and Replace:
+
+- `.`, a count at Esc, `<C-a>`, `<C-@>` and `<C-r>.` type the keys of the
+  Insert session again, as Vim replays its redo buffer (`getchar.c`
+  `start_redo()`, `edit.c` `ins_esc()`). The repeat was rebuilt from the net
+  text, so Backspace, `<C-w>` and autoindented line breaks now repeat as
+  typed, and `.` repeats an auto-paired closer, a completion or a snippet the
+  host typed. A count types each round where the caret is, inside a pair the
+  host closed: `2A(x<Esc>` gives `a(x(x))`.
+- An Insert arrow key ends the `.` record (`edit.c` `start_arrow()`), and the
+  next change starts a new one that `.` repeats as `1i` (`stop_arrow()`). Esc
+  right after an arrow skips the count.
+- `<C-x>`, `<C-g>` and `<C-\>` end their wait on a key they do not know, as
+  Vim does. After `<C-x>` and `<C-g>` nothing was typed until `<Esc>`, and
+  `<C-\>` dropped the key.
+  - After `<C-x>` the key is handled as any Insert key (`insexpand.c`
+    `set_ctrl_x_mode()`): `i<C-x>hello` types `hello`. `<C-x><C-x>` starts
+    the mode again, `<C-x><C-z>` stops it and `<C-x><C-r>` inserts a
+    register. `<C-x><C-q>` asks for the completion of `<C-x><C-v>`, and
+    `<C-x><Tab>` and `<C-x><S-Tab>` for that of `<C-x><C-i>`.
+  - After `<C-g>` an unknown key is used up and the next one is typed
+    (`edit.c` `ins_ctrl_g()`). `<C-g><C-j>` and `<C-g><C-k>` move as `<C-g>j`
+    and `<C-g>k`.
+  - After `<C-\>` any other key is handled as usual, without mapping
+    (`edit.c` `edit()`), and `<C-\><C-o>` runs as `<C-o>`.
+  - `<C-k>` and `<C-v>` end on a key without a character, such as an arrow,
+    and use it up. After a single `<C-r>`, a key that names no register ends
+    the wait (`ins_reg()`).
+  - A macro no longer stops at a key that ends a wait. `.` and a count type
+    what was inserted, without the `<C-x>` or `<C-\>`, and `.` does not ask
+    the host again for a completion.
+  - With `HostTyping`, the key that ends a `<C-x>` or `<C-\>` wait comes back
+    as a `HostTypeRequest`.
+- `<C-\><C-n>` leaves Insert, Replace and Virtual Replace as `<Esc>` does
+  (`edit.c` `edit()`): the insert is an undo step of its own, the cursor steps
+  left, `.` repeats it, and a block insert is copied to its other lines. A
+  count types the text once, and an abbreviation is not expanded. It only
+  changed the mode, so `u` undid nothing. `<C-\><C-g>` does the same, where it
+  did nothing. After Insert `<C-o>`, `<C-\><C-n>` stays in Normal mode.
+- Insert `<C-o>`, as `normal.c` `normal_cmd()` and `edit.c` `edit()`:
+  - An Ex command line returns to Insert as soon as it ran, also for a write
+    the host answers later and for a mapping ending in `<CR>`. A cancelled
+    command line or search (`<Esc>`, `<C-c>`, `<BS>` on an empty line)
+    returns to Insert too.
+  - `:normal` from `<C-o>` runs its keys in Normal mode and restarts the
+    Insert once they ran (`ex_docmd.c` `save_current_state()`).
+  - `<C-o>v` stays in Visual until an operator or Esc ends it
+    (`normal_end()`).
+  - Text typed after `<C-o>x` is one undo step, the command another and the
+    text before it a third (`getchar.c` `may_sync_undo()`).
+  - After `<C-o>u` Insert restarts where the undo left the cursor (`undo.c`
+    `u_undoredo()`), where it restarted at the place from before the undo.
+    The same holds for `<C-r>`, `U`, a count, `:undo`, `:redo`, a macro and
+    Replace.
+  - A change made from `<C-o>` stays the change `.` repeats:
+    `ifoo<C-o>x<Esc>j0.` deletes a character. `<Esc>` or `<C-c>` ending a
+    `<C-o>` command keeps the Insert as that change: `ifoo<C-o><Esc>j0.`
+    types `foo`.
+  - Past the end of a line, not in its first column, `<C-o>` puts the cursor
+    on the last character with curswant past it (`ins_esc()`), so
+    `ifoo<C-o>x` deletes the last `o`. When the Insert restarts, the cursor
+    goes back past the end only on the last character of the line `<C-o>`
+    left from past its end, or when curswant is beyond it (`<C-o>$`).
+  - `<C-o>` sets the `'^` mark (`ins_esc()`), so `gi` goes back there after
+    `<C-\><C-n>` ends the `<C-o>`.
+- Insert, Replace and command-line keys match with exact modifiers. A key
+  with an extra modifier no longer runs the command of the key without it:
+  Ctrl+Shift+V, AltGr+Q (Ctrl+Alt+@ on some layouts), Shift+Delete and
+  Ctrl+Alt+Left on the command line now belong to the host. The Ctrl commands
+  need exactly Ctrl (Ctrl and Shift on a symbol such as `@` or `^`); only
+  Shift+Enter, Shift+Backspace and Shift+Tab keep a meaning with Shift.
+- 'smarttab' is supported and on by default, as in Neovim: `:set nosmarttab`
+  makes a Backspace in the indent delete one character.
+- Esc takes an autoindent away when nothing but Backspaces followed it, after
+  any line break; a second Enter clears a line holding only its indent. An
+  indent from an `IndentProvider` counts as an autoindent.
+- Enter, `o` and `O` copy the indent with tabs unless 'expandtab'
+  (`open_line()`); `o` and `O` always used spaces. Without 'autoindent' Enter
+  keeps the blanks after the cursor, and inside the indent it gives the new
+  line only the blanks before the cursor.
+- `cc`, `S` and `cip` delete the indent without 'autoindent'; with it the
+  indent stays and Esc with nothing typed removes it.
+- Insert Ctrl-U deletes in Vim's stages (`ins_bs()`): the typed text, then
+  with 'autoindent' to the first non-blank, then the indent, following
+  'backspace'; `nostop` counts as `start`.
+- `<C-t>` and `<C-d>` stay in the Insert's undo step, as Vim's `ins_shift()`,
+  and move the start of the insert with the text.
+- Insert and Replace `<Left>` and `<Right>` wrap with the `[` and `]` flags
+  of 'whichwrap' (`ins_left()`, `ins_right()`), not `h` and `l`, and `<Left>`
+  wraps to past the end of the line above.
+- Insert `<Up>` and `<Down>` keep the wanted column past the end of a shorter
+  line, and `<PageUp>` and `<PageDown>` keep the column (`ins_up()`,
+  `ins_down()`, `ins_pageup()`, `ins_pagedown()` with 'nostartofline').
+- Esc expands an abbreviation before leaving Insert, so `:iab foo bar` then
+  `ifoo<Esc>` leaves `bar`, and `.` repeats it.
+- Ctrl-C leaves Insert without expanding an abbreviation, without the count,
+  without copying a block insert to the other lines and without `InsertLeave`
+  (`:help i_CTRL-C`).
+- In Replace mode Backspace puts back the blanks a line break took and
+  deletes the spaces an 'expandtab' Tab added. `.` of `R` overwrites one
+  character per typed character and, with several cursors, returns to Normal
+  mode.
+- Each cursor keeps its own Insert state (the insert start, the autoindent
+  flag and the Replace stack). With a cursor on "abc" and one on "xyz",
+  `Rq<BS>` leaves both lines as they were, where it left "qyz". Esc moves the
+  primary cursor back with the others.
+- A block insert after a line break follows `ops.c`: `op_insert()` copies
+  nothing once the cursor left the block's first line, and `op_change()`
+  copies what that line grew by, from the block column. Neither moves the
+  cursor. `<C-v>jc<CR><Esc>` on `ab` and `cd` gives `""`, `b`, `d` (it gave
+  four lines).
+- An edit by another plugin inside an Insert moves the Insert's caret to the
+  host's caret, so `.` types what was typed on both sides of it.
+
+Undo:
+
+- `u` after a linewise delete puts the cursor where the operator started
+  (`undo.c` `u_undoredo()`), and `<C-r>` where the delete left it.
+- `:normal` is one undo step, over a range too, and so are the `:normal`
+  commands of one `:g`. `u`, `<C-r>`, `g-`, `g+`, `:earlier`, `:later` and
+  `:undo N` in a macro or a `:normal` undo the replay's own changes first
+  (`undo.c` `u_undo()`).
+- Typed `g-` and `g+` move the undo tree and name their steps. They,
+  `:undo N`, `:earlier` and `:later` leave the cursor at the change, as `u`
+  and `<C-r>` do: `x:undo 0<CR>` put it at the start of the file.
+- `ys`, `ds`, `cs` and `S` in Visual are undo steps. With several cursors, a
+  command that fails at the first one and edits at another is an undo step.
+
+Motions and operators:
 
 - A final line break ends the last line, as in Vim editing the file. The
   empty line a host shows after it is not a line for a linewise operator,
   unless the operator starts there. `dd`, `dG`, `dap`, `:d` and the like on
   the last lines keep the final line break, and the cursor goes up: `ddp`
-  gives the text back. `2dd` on the last text line fails (`normal.c`
+  gives the text back. `2dd` on the last text line fails (`edit.c`
   `cursor_down()`).
-- `u` after a linewise delete puts the cursor where the operator started
-  (`undo.c` `u_undoredo()`), and `<C-r>` where the delete left it.
-- An operator with a linewise motion takes a closed fold whole at either end
-  (`ops.c` `do_pending_operator()`). `dd`, `yy`, `cc`, `>>` and Visual lines
-  take the lines they name.
-- An operator with `w`, `W`, `e` or `E` that starts on the line shown for a
-  closed fold ends on that line, with any count. `J` and `gJ` fail there.
-- `w` with an operator is `fwd_word()` with `eol` (`textobject.c`). `dw` on
-  the last word of a line takes its trailing blanks and keeps the
-  indentation above an empty line, `c2w` goes over an empty line, and `w`
-  stops on every empty line of a run.
+- `w` with an operator follows `fwd_word()` with `eol` (`textobject.c`).
+  `d2w` and `y2w` cross a line end; only the last step stops there. `dw` on
+  the last word of a line takes its trailing blanks and keeps the indentation
+  above an empty line, and `c2w` goes over an empty line. `>w`, `<w`, `=w`
+  and `!w` on a line's last word keep to that line, and `cw` from a blank
+  stops at the line's end.
+- `w` stops on every empty line of a run.
+- `iw`, `aw`, `iW` and `aW` are a port of `current_word()` (`textobject.c`).
+  They took a line break for white space, so `daw` on the last word of a line,
+  `diw` on trailing blanks and `ciw` on a line of blanks joined two lines.
+  - `daw` and `caw` on the last word of a line take the blanks after it on
+    that line, or else the blanks before it, but never the indent. `diw`,
+    `ciw` and `viw` on trailing blanks take these blanks only. `daw` there
+    still takes the first word of the next line, as Vim does.
+  - `diw` on a line of blanks leaves an empty line, and `ciw` types there.
+    `ciw` on an empty line enters Insert. It did nothing, and the text typed
+    after it ran as commands.
+  - With no word left (`daw` on the blanks at the end of the text, `d9aw`)
+    nothing changes, and the cursor stays where the search for the word ended.
+  - A count goes over a line end without counting it (`d3iw`). A delete that
+    leaves only blanks of its lines takes whole lines (`ops.c` `op_delete()`),
+    and so does an object that starts at the first word of a line and ends
+    before an empty line (`do_pending_operator()`). `yaw` and `caw` from an
+    empty line are characterwise; they took whole lines.
+  - `v` and `V` between an operator and a word object have their effect: `dViw`
+    takes the line.
+  - In Visual, `iw` and `aw` extend a selection by the same rules, forward and
+    back, use the words of 'iskeyword', and make linewise Visual characterwise.
+  - `gq` and `gw` format the lines of a word object from white space as well,
+    and `.` of a Visual `gq` that reaches an empty line formats that line too.
+- `dis` and `das` on a sentence that ends its line but does not start it leave
+  the line break (`do_pending_operator()`). They joined the next line.
 - `V` between an operator and a motion inside a line takes whole lines
   (`dVw`).
 - An operator key after another operator cancels it (`normal.c`
   `nv_operator()`): `y>w` and `gq<` do nothing. They ran both.
+- `{` and `}` fail when the count runs past the buffer edge, so an operator
+  with them does nothing. `g_` and `_` with a count fail on the last line.
+- `0`, `^`, `_`, `g_` and the like reset the column `j` and `k` keep to also
+  when the cursor is there already, and so do word motions, searches and
+  marks that fail.
+- `J` on an empty line before another keeps the cursor on its line.
 - A mark keeps its line and column when its line gets shorter (`mark.c`
   `mark_adjust()`), and a jump to it goes to the line's last character.
 - A failed search does not end Visual.
-- `ys`, `ds`, `cs` and `S` in Visual are undo steps.
-- With several cursors, a command that fails at the first one and edits at
-  another is an undo step.
-- `CTRL-T` and `CTRL-D` move the start of the insert with the text.
-- For a host that types Insert keys: `.` and a macro make a selection again
-  on the lines of the replay, `.` forward from the cursor. A key that only
-  the host has a rule for is asked for again with `HostTypeRequest::Key`. A
-  host that answers `Unsupported` stops the replay.
+- Visual mode takes `<C-w>` as Normal mode does, where `v<C-w>s` substituted
+  the selection. Splitting, closing, rotating and going to another window end
+  Visual first and set `'<` and `'>` (Vim's `do_window()`, `win_goto()`);
+  resizing keeps Visual.
+- Select mode, as `normal.c` `normal_cmd()`: a typed key fakes a `c` on the
+  selection and goes back at the front of the typeahead, remappable, so
+  Insert mode types it once (`ve<C-g>x` on `foo bar` gave `xx bar`). Insert
+  mappings apply to it and a macro records it once. The operator Select mode
+  runs (`c` for a typed key, `x` for `<BS>`) is recorded for `.`. `<CR>`,
+  `<S-CR>`, `<C-j>` and `<C-m>` replace the selection with a line break,
+  where they stayed in Select mode.
+- In Normal mode Ctrl-C cancels a pending command or `@` quietly instead of
+  giving `E354: Invalid register name: '^C'`.
 
-### Fixes
+Closed folds:
 
-- `d99w` past the end of multibyte text and `J` after a Visual mark past its
-  line panicked.
-- `u`, `J`, `gp`, `<Esc>`, `gu_` and the shift operators could leave the
+- A closed fold counts as one row in the viewport motions. `H`, `M`, `L` and
+  Ctrl-D, Ctrl-U, Ctrl-F, Ctrl-B, Ctrl-E and Ctrl-Y walk the lines the window
+  shows: on a 20-row window over a 30-line fold `M` and `L` land on 39 and
+  49, as Vim's, not 9 and 19 inside the fold. `H`, `M` and `L` keep
+  'scrolloff' by moving the cursor inside the margin (Vim's
+  `cursor_correct()`), not by scrolling. `+`, `-`, `_`, `gj` and `gk` land on
+  a closed fold's header, as `j` and `k` do.
+- `w`, `W`, `e` and `E` that leave the line shown for a closed fold skip its
+  hidden lines. The shown line is text, where Vim takes the whole fold: an
+  operator with one of them that starts there, with any count, ends on that
+  line. `db` and `dge` from below take the words only. `J` and `gJ` fail on
+  the shown line.
+- An operator with a linewise motion takes a closed fold whole at either end
+  (`ops.c` `do_pending_operator()`). `dd`, `yy`, `cc`, `>>` and Visual lines
+  take the lines they name.
+- `o` on a closed fold opens below the fold's last line, and `O` on a hidden
+  line opens above the line that shows the fold (Vim's `n_opencmd()`).
+
+Mappings and `:sethandler`:
+
+- A key is looked up in the mapping table of the state Vim reads it in (Vim's
+  `get_real_state()`), for mappings, the timeout, `:sethandler`, the key
+  claims and `would_handle_key()`:
+  - After an operator a key uses the Operator-pending mappings, with a count
+    between: with `onoremap <C-j> l`, `d<C-j>` deletes one character.
+  - A key a command reads as its argument is not mapped: the key after `g`,
+    `z`, `[`, `]`, `"`, `m`, `'`, `` ` ``, `q`, `@` and `<C-w>`, the object
+    after an operator's `i` or `a`, the register after Insert or command-line
+    `<C-r>` (also `<C-r><C-r>` and `<C-r><C-o>`), and the keys of Insert
+    `<C-v>`, `<C-k>`, `<C-g>` and `<C-x>`.
+  - `:xmap` runs in Visual mode, `:smap` in Select mode and `:vmap` in both;
+    they never ran.
+  - A `0` inside a count is never mapped, in Visual as in Normal.
+  - `<C-r>=` uses the command-line mappings for its expression.
+  - After a mapping timeout only the first waiting key runs unmapped and the
+    rest are looked up again, as after a key that breaks a partial match
+    (`handle_mapping()`).
+  - The key hints after a prefix list the mappings of the table the prefix
+    was looked up in.
+- An `<expr>` mapping that 'timeoutlen' resolves runs.
+- `:sethandler` applies to typed keys only. A key it hands to the host now
+  runs in Vim when a mapping, macro or `:normal` replays it, so
+  `nnoremap Q <C-a>` and `@a` holding `<C-a>` work where they stopped.
+  `:sethandler i:vim` without a key is an invalid argument instead of setting
+  nothing.
+- `would_handle_key()` answers from the key claims: it is true for any claim
+  but `Host`, so it now also counts a key that starts a mapping, any key
+  while the engine holds keys, and a key `:sethandler` gives to Vim.
+
+Macros:
+
+- A macro records a mapping's whole left-hand side (`qqAjkq` stored `Ak`). A
+  stopping `q` that broke a pending mapping prefix stays out of the register.
+- A macro keeps the arrows, `<Home>`, `<End>`, the page keys, `<C-Left>` and
+  `<C-Right>` a host moved its caret with in Insert. A Shift move or a chord
+  that moved the caret is kept as how far it went.
+- A macro records a key a host typed over a selection as the key, with the
+  selection's extent (`getchar.c` `gotchars()`: a register holds the keys
+  typed). A replay makes the selection again on its own lines and types the
+  key. `.` selects forward from the cursor, a macro in the direction of the
+  live selection.
+- An edit recorded for a typed key deletes after the caret in a replay only
+  up to the end of the line, unless the live edit joined lines. A host's
+  Enter whose edit is a line break and indents is recorded as `<CR>`, so a
+  replay indents for the line it reaches (`change.c` `open_line()`).
+- A text block in a register replays as an edit through the engine, in Normal
+  mode too, as one undo step that `.` repeats. A malformed edit entry replays
+  each byte as a key, as Vim's `put_in_typebuf()`.
+- Registers can hold new entries, for an edit and for a key typed over a
+  selection. They start with two Ctrl-V bytes, as the text block entry does,
+  and an older version reads them as plain keys. A typed U+0016 with no
+  modifier right after another is recorded as `<C-v>`, so typed characters
+  cannot form an entry.
+- Shadow replay (off by default) asks the host's providers nothing about text
+  it changed, stops at the first key the host would type and hands it to the
+  host with the last selection.
+
+Commands and options:
+
+- Keys wait behind a deferred file request, as Vim runs a write, close or
+  buffer switch before the next key. When a host defers a request for which
+  `HostRequestKind::is_file_request()` is true (a write, read, quit or close,
+  a buffer or tab change, or a jump to a global mark), keys typed meanwhile
+  wait in order and the rest of a mapping or macro runs before them, once
+  `complete_request` or `cancel_request` answers it. A failed file request
+  drops the rest of its mapping or macro and keeps the typed keys (Vim's
+  `emsg_core()` with `FLUSH_MINIMAL`). `reset()` and `emergency_reset()` drop
+  the held keys. `process_key_with_callbacks` answers the requests released
+  keys make until none is left, so a mapping of many writes runs them all.
+- `:x`, `:xit`, `:exit` and `ZZ` ask the host to write only when the buffer
+  changed since its last save point, and `:wq` always writes, as Vim's
+  `ex_exit()`. The engine marks no save itself: the host marks each write it
+  makes with `UndoTree::mark_save`, through `VimEngine::undo_tree_mut()`.
+  `:exi[t]` is parsed.
+- `:normal` ends an Insert, a command line or a command its keys leave
+  unfinished (`getchar.c` `vgetorpeek()`), and drops an operator without a
+  motion. Without a range it starts at the cursor.
+- `:set`, `:setlocal`, `:setglobal` and `:let &` skip an argument that would
+  change an option the host declared as its own (see New), apply the rest of
+  the line and show one warning per command naming what was skipped. The
+  warning is not an error, so a mapping or config goes on past it. A query
+  still shows the value.
+- `:silent` hides warnings and what a typed `:set` shows, as Vim's
+  `give_warning_with_source()`.
+- `:set startofline` gives E519; it was ignored without a word.
+- 'foldopen' is stored and shown by `:set` instead of warning as unknown;
+  nothing reads it.
+- The engine compares the texts after an edit of its own, so a host undo
+  right after it is seen.
+- The engine no longer copies the whole text for each Insert key, nor for the
+  cursor-column correction, the drift check and `HostSession` undo.
+
+### Bug Fixes
+
+- Fixed `d99w` past the end of multibyte text and `J` after a Visual mark
+  past its line panicking.
+- Fixed `u`, `J`, `gp`, `<Esc>`, `gu_` and the shift operators leaving the
   cursor inside a character.
-- `3cc` and `3yy` from an empty line to the last line lost a line.
-
-### New
-
-- `Mark::past_end()` and `Mark::with_past_end()`: how far a mark's column is
-  past the end of its line. The value is not serialized.
-- `LineEnds`, `OperatorContext::line_ends`,
-  `OperatorContext::with_line_ends()` and `RangeResult::whole_lines` say
-  whether a linewise range starts with the line break before its lines, and
-  whether it holds the last line.
-- `OperatorContext::starts_in_fold` and `with_starts_in_fold()`.
-- `UndoCursorStrategy::At(Offset)` and `Effects::begin_undo_at()`: the cursor
-  an undo goes back to.
+- Fixed `3cc` and `3yy` from an empty line to the last line losing a line.
+- Fixed panics and debug assertions in Insert mode. The selection of `<C-o>v`
+  could run past the end of the text. A `<C-u>` after a delete before the
+  insert start (`<C-u>`, `<C-w>`, `<BS>` with nothing typed) could land
+  inside a multibyte character; the delete now moves the start back, as Vim's
+  `ins_bs()` does. A mapping that leaves Insert while it waited for the
+  argument of `<C-r>`, `<C-k>`, `<C-v>`, `<C-g>` or `<C-x>` now ends that
+  wait.
+- `RUSTDOCFLAGS="-D warnings" cargo doc` passes: two redundant link targets
+  in the `effects::middleware` docs are gone.
 
 ### Known Limits
 
@@ -96,650 +577,53 @@ Vim's do, marks and a cursor that stay on characters in multibyte text, and
   line can end a word before or after where Vim does.
 - `d<Space>` does nothing.
 - `V`, `v` and `CTRL-V` between an operator and `f`, `t`, a mark, a search or
-  a text object have no effect.
-
-## v0.11.0-rc.5
-
-The fifth release candidate. This section lists what has landed since
-v0.11.0-rc.4: undo groups that always close, Insert `<C-o>` and `:normal`
-as undo steps of their own, `:normal` that ends as Vim's does, caret keys
-of a host kept in macros, word motions that skip the hidden lines of a
-closed fold, and a wanted column reset by motions that stay in place.
-
-### Breaking Changes
-
-- `Effect::NormCommand` and `HostRequest::ExecuteNorm` have a new field,
-  `at_cursor: bool`, set when the `:normal` had no range: its keys run once
-  from the cursor. `ExCommand::Norm.range` is an `Option<ExRange>`, and
-  `commands::ex::effects::norm_command` takes `at_cursor` as its third
-  argument.
-- `VimEngine::resolve_timeout()` returns the `Response`, which can hold an
-  `EvaluateMapping` request to answer. `VimSession::process_timeout()`
-  answers it.
-- `MacroOutput` is `#[non_exhaustive]`: a `match` or a `let` on it needs a
-  fallback.
-- Undo groups: only the outermost `EndUndoGroup` names a node, and every
-  Begin has its End. `<C-o>` in Insert ends the group and the restarted
-  Insert begins one. An undo or redo in a replay stands between an
-  `EndUndoGroup`, which can have no node, and a `BeginUndoGroup`. A host
-  that keeps one step for the outermost group, or one for each End with a
-  node, needs no change.
-- `Motion::is_infallible()` is false for `_`.
-- A host that types Insert keys reports every caret key without Shift it
-  handled, once, with `apply_host_cursor(position,
-  HostCursorCause::Key(key))`, also when the caret did not move, or a macro
-  loses the key. A character typed with AltGr is reported without
-  modifiers.
-
-### Behaviour Changes
-
-- Text typed after Insert `<C-o>x` is one undo step, the command another
-  and the text before it a third (`edit.c` `edit()`, `getchar.c`
-  `may_sync_undo()`).
-- `:normal` is one undo step, over a range too, and so are the `:normal`
-  commands of one `:g`. `u`, `CTRL-R`, `g-`, `g+`, `:earlier`, `:later` and
-  `:undo N` in a macro or a `:normal` undo the replay's own changes first
-  (`undo.c` `u_undo()`). Typed `g-` and `g+` move the undo tree and name
-  their steps.
-- `:normal` ends an Insert, a command line or a command its keys leave
-  unfinished (`getchar.c` `vgetorpeek()`), and drops an operator without a
-  motion. Without a range it starts at the cursor.
-- A macro keeps the arrows, `<Home>`, `<End>`, the page keys, `<C-Left>`
-  and `<C-Right>` a host moved its caret with in Insert. A Shift move or a
-  chord that moved the caret is kept as how far it went.
-- `w`, `W`, `e` and `E` that leave the line shown for a closed fold skip
-  its hidden lines. The shown line is text: `dw` and `cw` there take a
-  word, where Vim takes the whole fold. `db` and `dge` from below take the
-  words only.
-- `0`, `^`, `_`, `g_` and the like reset the column `j` and `k` keep to
-  also when the cursor is there already, and so do word motions, searches
-  and marks that fail. `g_` and `_` with a count fail on the last line.
-- `d2w` and `y2w` cross a line end; only the last step stops there. `>w`,
-  `<w`, `=w` and `!w` on a line's last word keep to that line, and `cw`
-  from a blank stops at the line's end.
-- `J` on an empty line before another keeps the cursor on its line.
-- `:set startofline` gives E519; it was ignored without a word.
-- An `<expr>` mapping that `'timeoutlen'` resolves runs.
-- Shadow replay (off by default) hands the host the key it stops at and
-  the last selection.
-
-### New
-
-- `ProcessResult::typed`: the user typed the last key the call ran, or left
-  it to the host. It is unset for a mapping's right-hand side, `.` and a
-  macro, and set for a key that completed an abbreviation, where `replayed`
-  does not tell them apart.
-- `VimSession::process_timeout()` ends the wait for a longer mapping and
-  returns a `ProcessResult`. It replaces `resolve_timeout()` followed by a
-  `drain_and_process_one()` loop.
-
-### Known Limits
-
-- `<C-Left>` and `<C-Right>` replay by Vim's rule for words, which can
-  differ from the host's.
+  a text object other than a word have no effect, nor has `CTRL-V` before a
+  word object. With several cursors the register after `yviw` or `dViw` holds
+  the text of the object without the `v` or `V`.
+- `diw` and `ciw` on an empty last line leave the line above alone, where Vim
+  joins the two. `yiw` and `ciw` on an empty line leave the registers alone,
+  where Vim puts an empty text there. `daw` in a text that is one line break
+  deletes it.
+- The word objects do not step over a closed fold, as Vim's do.
+- `is` and `as` do not stop at an empty line: in text without full stops `dis`
+  deletes all of it, where Vim deletes the paragraph's sentence. `das` on the
+  last sentence of a line leaves the blank before it, and `dis` on a sentence
+  after an indent leaves the indent, where Vim takes both.
+- 'selection' set to `exclusive` works in part, as before. `e`, `$` and the
+  text objects leave the cursor on the last character, where Vim puts it one
+  past. An operator leaves out the character before the cursor as well, so
+  `viwd` on `abc def` leaves `bc def`.
+- `<Esc>` typed as the `<C-o>` command itself leaves Insert. Vim 9.1's
+  `nv_esc()` (`normal.c`) restarts the Insert after it; only `<C-c>` leaves.
+- When `<C-o>` left from past the end of the line and the undo or redo lands
+  on the last character of that line, Vim moves past it (`edit.c` `edit()`,
+  `ins_at_eol`) and vim-core does not: `$xA<C-o>u7` on `var a = 1` gives
+  `var a = 71`, in Vim `var a = 17`. The column after `U` is the host's.
 - A mapping that contains Insert `<C-o>x` splits undo at once, where Vim
   waits for the next typed key.
+- The 0x1C that Vim types after `<C-\>` and an unknown key is left out, and
+  so is the key name (`<Left>`) that Vim types after `<C-k>` or `<C-v>` and a
+  key without a character.
 - `:%norm v` starts Visual again on each line, where Vim toggles it.
+- `<C-Left>` and `<C-Right>` in a macro replay by Vim's rule for words, which
+  can differ from the host's.
 
 ### Tests
 
-- New tests cover undo groups with a model host that follows the
-  documented rule, with random replays undone to the start and redone, how
-  a `:normal` ends, caret keys in macros, the wanted column for every
-  motion that can stay in place or fail, and word operators on a fold's
-  shown line against the same line with the fold open. 6,372 fidelity cases
-  pass; 53 known failures remain, all as recorded.
-
-## v0.11.0-rc.4
-
-The fourth release candidate. This section lists what has landed since
-v0.11.0-rc.3: a host's keys typed over a selection it made, Tab and
-Shift+Tab over a selection, and a host's Enter between a pair are now
-replayed as the keys, a replayed edit stays inside its line, and an undo
-of a waiting host-typed prefix records nothing.
-
-### Breaking Changes
-
-- `InsertStroke::Selected` has a new field, `beyond: bool`, set when the
-  host's edit for the key reached outside the selection (an indent). Code
-  that builds the variant must set it; a pattern must name it or use
-  `..`. `HostTypeRequest::Selected` is unchanged.
-- A response that asks the host to type a key over a selection in a
-  macro replay can start with a cursor effect: apply the response's
-  effects before answering the request. `VimSession` does this, so a host
-  that uses it sees no change.
-
-### Behaviour Changes
-
-- A macro records a key typed over a selection as the key, with how far
-  the cursor was from the macro's and the selection's extent and side
-  (`getchar.c` `gotchars()`: a register holds the keys typed). A replay
-  moves there, selects as far and types the key, through the host when
-  it types replays: `(` that wrapped `foo` live wraps the word `@q` runs
-  on, where it wrote `(foo)` again. The register entry starts with two
-  Ctrl-V bytes, as the text block and edit entries do; an older version
-  reads it as plain keys.
-- A typed U+0016 with no modifier right after another is recorded as
-  `<C-v>`, so typed characters cannot form a register entry.
-- A host's Enter whose edit is a line break and indents (between a pair,
-  the closer on its own line) is recorded as `<CR>`, so `.`, a count and
-  a macro indent for the line they reach with the host's
-  `IndentProvider` (`change.c` `open_line()`). It was recorded as its
-  text, which wrote the live line's indents on a deeper line. An Enter
-  that accepts a completion still replays as its text.
-- An edit recorded for a typed key (a completion that replaced the rest
-  of a word) deletes after the caret in `.`, a count, `<C-a>` and a macro
-  only up to the end of the line. A Ctrl+Delete that joined lines live
-  does not join them in a replay.
-- A host undo that removes a waiting host-typed prefix drops it with
-  nothing recorded. Reported as `ExternalEditKind::Typed`, the undo's
-  deletion joins no record and a session that had changed nothing keeps
-  no `'.` mark or changelist entry; a host need not commit the prefix
-  first.
-
-### New
-
-- `VimEngine::reconcile_edit_over_selection(edit, key, selection)`: a key
-  typed over a selection whose edit reaches beyond it (Godot's Tab and
-  Shift+Tab indent the selected lines). `.` and a macro ask the host to
-  select as far and type the key again. When the engine types it instead,
-  `<Tab>` and `<S-Tab>` shift the selected lines as `>` and `<` do, and
-  another key whose edit reached beyond its selection stops the replay
-  with a message. `reconcile_selected_edit(edit, key)` is this call with
-  the edit's deleted range as the selection.
-
-### Tests
-
-- New tests cover macros over a host selection made with Shift moves in
-  both directions, through the host and with the engine typing, Tab and
-  Shift+Tab over a selection (including the engine's fallback and a
-  smallest-diff edit), a host Enter between `()`, `[]` and `{}` replayed
-  on a deeper line, an accepted completion replayed on a blank line, an
-  undo of a waiting prefix, and the register entries' round trip. 6,353
-  fidelity cases pass; 53 known failures remain, all as recorded.
-
-## v0.11.0-rc.3
-
-The third release candidate. This section lists what has landed since
-v0.11.0-rc.2: replays that give what typing the keys live gives with a
-host that closes pairs, `<C-@>` claimed in Insert, Select mode typing a
-key once, and Insert `<C-o>` returning to Insert as Vim's does. The
-public API only gains two methods; the breaking changes are in
-behaviour.
-
-### Breaking Changes
-
-- With `HostCapability::HostTyping`, `.` and each round of a count ask
-  the host again for every key it typed, as a macro does. In rc.2 they
-  made the host's recorded edit again without asking. Typing a key again
-  does not always make the same edit (Enter's indent depends on the line),
-  so a host that types replays now gets a `HostTypeRequest` for each such
-  key in `.` and in every round of a count. A key is recorded as the key
-  only when the host's edit is what typing it makes: a character alone,
-  after blanks that dedent, or before the closer the engine's auto-pairs
-  add; `<BS>` deleting back from the caret; `<Tab>` as blanks. Any other
-  edit, such as a completion the host accepts on `<Tab>`, `<CR>` or a
-  commit character, still replays as that edit, as in rc.2.
-- `Parser::restore_previous_command()` restores the command saved at
-  `<C-o>` only when no command was set since `save_previous_command()`.
-  It always restored it, which dropped a change made from `<C-o>` from
-  `.`.
-- `HandlerMap::get` folds Shift for a Ctrl key that is not an ASCII
-  letter: a handler set for `<C-@>` also covers Ctrl+Shift+@, unless the
-  shifted key has a handler of its own. ASCII letters are not folded
-  (`<C-S-p>` stays its own key). The key claims, `would_handle_key()`,
-  the key interest set and `handler_for_key()` follow it.
-- A host that calls `VimEngine::process` directly: a printable key in
-  Select mode now changes the selection and goes back into the
-  typeahead, typed only when the host drains it with `drain_next_key`,
-  as for mappings, `.`, counts and macros. One `process` call used to
-  delete the selection and type the key. `VimSession` drains, so a host
-  that uses it sees no change.
-
-### Behaviour Changes
-
-- A counted insert types each round where the caret is, inside a pair
-  the host closed, as Vim retypes its redo buffer (`edit.c` `ins_esc()`,
-  `getchar.c` `start_redo_ins()`): `2A(x<Esc>` with a host that closes
-  pairs gives `a(x(x))`, where it gave `a(x)(x)`.
-- A typed key that only moved the host's caret (stepping over a closer)
-  is recorded as that step, so a count, `.` and `<C-a>` repeat it and
-  `".` holds the closer. A host-typed key is recorded as the key when the
-  engine's own typing, auto-pairs included, makes the same edit.
-- A replay the host rejects stops at that key: a counted replay no longer
-  starts its next round.
-- `<C-@>` is a Vim Insert key under native Insert and is now claimed,
-  with Shift as for `<C-^>`. `:sethandler <C-@> i:host` still gives it to
-  the host. Ctrl+Space is `<C-@>` only when the host sends it as `<C-@>`:
-  `Char(' ')` with Ctrl is a key of its own, which the host keeps.
-- Select mode, as `normal.c` `normal_cmd()`: a typed key fakes a `c` on
-  the selection and goes back at the front of the typeahead, remappable,
-  so Insert mode types it once (`ve<C-g>x` on `foo bar` gave `xx bar`).
-  Insert mappings apply to it, a macro records it once and a host that
-  types replays is asked for it. The operator Select mode runs (`c` for a
-  typed key, `x` for `<BS>`) is recorded for `.`. `<CR>`, `<S-CR>`,
-  `<C-j>` and `<C-m>` replace the selection with a line break, where they
-  stayed in Select mode.
-- A block insert after a line break, as `ops.c`: `op_insert()` copies
-  nothing once the cursor left the block's first line, and `op_change()`
-  copies what that line grew by, from the block column. Neither moves the
-  cursor. `<C-v>jc<CR><Esc>` on `ab` and `cd` gives `""`, `b`, `d` (it
-  gave four lines).
-- An edit by another plugin inside an Insert moves the Insert's caret to
-  the host's caret, so the record `.` types goes on: after `axy`, an edit
-  at the caret, `w<Esc>`, `.` types `xyw` (it typed `w`).
-- Insert `<C-o>`, as `normal.c` `normal_cmd()` and `edit.c` `edit()`:
-  - An Ex command line returns to Insert as soon as it ran, also for a
-    write the host answers later and for a mapping ending in `<CR>`. It
-    stayed in Normal mode until the next Normal command.
-  - A cancelled command line or search (`<Esc>`, `<C-c>`, `<BS>` on an
-    empty line) returns to Insert.
-  - `:normal` from `<C-o>` runs its keys in Normal mode and restarts the
-    Insert once they ran (`ex_docmd.c` `save_current_state()`).
-  - `<Esc>` or `<C-c>` ending a `<C-o>` command keeps the Insert as the
-    change `.` repeats: `ifoo<C-o><Esc>j0.` types `foo`.
-  - A change made from `<C-o>` stays the change `.` repeats:
-    `ifoo<C-o>x<Esc>j0.` deletes a character (it typed `foo`).
-  - Past the end of a line, not in its first column, `<C-o>` puts the
-    cursor on the last character with curswant past it (`ins_esc()`), so
-    `ifoo<C-o>x` deletes the last `o`. When the Insert restarts, the
-    cursor goes back past the end only on the last character of the line
-    `<C-o>` left from past its end, or when curswant is beyond it
-    (`<C-o>$`).
-
-### New
-
-- `InsertState::ctrl_o_eol_line()` and `set_ctrl_o_eol_line()`: the line
-  `<C-o>` left from past its end, if it did.
-
-### Bug Fixes
-
-- With a host that types, an abbreviation the engine expands, a
-  `'textwidth'` break it makes and an edit a replayed Insert stroke makes
-  reach the engine's copy of the text once. They were applied twice, so
-  the next key found drift, logged a warning and recorded an undo step
-  that changed nothing.
-
-### Known Differences from Vim
-
-- `<Esc>` typed as the `<C-o>` command itself leaves Insert, as before.
-  Vim 9.1's `nv_esc()` (`normal.c`) restarts the Insert after it; only
-  `<C-c>` leaves.
-
-### Tests
-
-- New suites cover replays with a host that closes pairs (a property test
-  that a count, a macro and its `.` give what live typing gives), Select
-  mode typing with the engine and with a host typing, `<C-@>` claims, a
-  line break in a block insert, `<C-o>` with Ex commands, `:normal`,
-  cancelled command lines and the cursor at the end of a line, and 14 Vim
-  gate cases for Select mode. 6,353 fidelity cases pass; 53 known
-  failures remain, all as recorded.
-
-## v0.11.0-rc.2
-
-The second release candidate. This section lists what has landed since
-v0.11.0-rc.1: Insert mode recorded as keys, host typing for replays,
-Insert state per cursor, mapping lookups by Vim's state, and macros that
-record what the host typed.
-
-### Breaking Changes
-
-- `ExternalEditKind::Insert` and `ExternalEditKind::Replace` are removed.
-  Report a key the host typed in Insert or Replace mode as
-  `ExternalEditKind::Typed` (now the default kind) through
-  `reconcile_typed_edit`, which also takes the key. With serde the old
-  names no longer deserialize.
-- `ExternalEditKind::recorded_for_repeat()`,
-  `commands::insert::compute_repeat_text` (also at
-  `commands::insert::exit::compute_repeat_text`) and `inject_repeat_text`
-  are removed. `.` and counts replay the Insert record (see Behaviour
-  Changes); there is no repeat text to compute or inject.
-- `VimEngine::source_config_text`, deprecated since v0.10.0, is removed.
-  Use `source_script`.
-- `MacroOutput::TextBlock` is removed: a text block in a register replays
-  through the engine as an edit, so `MacroOutput` has only `Key`.
-- `ProcessResult` is `#[non_exhaustive]` and gains `replayed: bool`. Build
-  it with `ProcessResult::new(consumed)` and `with_host_requests`,
-  `with_deferred_actions` and `with_replayed`.
-- `Providers` is `#[non_exhaustive]` and gains `home`. Build it with
-  `Providers::new()` and the `with_*` methods.
-- `:sethandler x:` covers Visual mode only, where it also covered Select.
-  `s:` is new for Select mode and `v:` covers both.
-- A host must no longer append keys it typed to a recording with
-  `append_to_recording`: the engine records them when the host reports
-  them with `reconcile_typed_edit`, so a host that still appends records
-  each key twice.
-- Undo groups can nest: a shadow replay can emit a `BeginUndoGroup`
-  inside an open one. A host keeps one undo step for the outermost group,
-  taking its text before at the outermost `BeginUndoGroup` and committing
-  at the outermost `EndUndoGroup`, and ignores the inner ones.
-- Insert internals: `CursorInsertStart`, `InsertState::set_cursor_starts`
-  and `InsertState::set_primary_head` are removed and
-  `InsertState::cursor_start` is crate-private.
-  `replace_backspace_join_line` takes a third argument, the blanks to put
-  back; `ReplaceRestoreAction` is no longer `Copy` and its `JoinLine`
-  variant gains `blanks`. `InsertContext` gains `smarttab` (with
-  `with_smarttab`) and `InsertExitParams` gains `did_ai`, so code that
-  builds either sets them. `OptionId` gains `SmartTab`, so an exhaustive
-  match on it needs an arm.
-
-### Behaviour Changes
-
-- `.`, a count at Esc, `<C-a>`, `<C-@>` and `<C-r>.` type the keys of
-  the Insert session again, as Vim replays its redo buffer (`getchar.c`
-  `start_redo()`, `edit.c` `ins_esc()`). The repeat was rebuilt from the
-  net text, so Backspace, `<C-w>` and autoindented line breaks now repeat
-  as typed, and `.` repeats an auto-paired closer, a completion or a
-  snippet the host typed.
-- With `inoremap jk <Esc>` a host that types Insert keys types `j` at
-  once. When `k` follows, the `j` is taken back inside the Insert's undo
-  step and the mapping runs, leaving no trace in `.`, `u`, registers or
-  marks. `KeyClaim::Prefix` is now given only when a longer mapping can
-  follow. `set_engine_held_prefixes(true)` keeps the engine holding the
-  prefix instead.
-- A macro records a mapping's whole left-hand side (`qqAjkq` stored
-  `Ak`), and after a key is flushed from a partial match the keys after
-  it are looked up again, as Vim's `handle_mapping()`.
-- A caret the host moves (`apply_host_cursor`) acts as the engine's own
-  move in every mode: Normal keeps the cursor on a character and cancels
-  a pending operator, Visual and Select extend from the anchor, and in
-  Insert and Replace it acts as an arrow key, so `.` repeats only what is
-  typed after it.
-- Each cursor keeps its own Insert state (the insert start, the
-  autoindent flag and the Replace stack). With a cursor on "abc" and one
-  on "xyz", `Rq<BS>` leaves both lines as they were, where it left "qyz".
-- `'smarttab'` is supported and on by default, as in Neovim:
-  `:set nosmarttab` makes a Backspace in the indent delete one character.
-- Esc takes an autoindent away when nothing but Backspaces followed it,
-  after any line break; a second Enter clears a line holding only its
-  indent. An indent from an `IndentProvider` counts as an autoindent.
-- Enter copies the indent with tabs unless `'expandtab'`; without
-  `'autoindent'` it keeps the blanks after the cursor, and inside the
-  indent it gives the new line only the blanks before the cursor.
-- `cc`, `S` and `cip` delete the indent without `'autoindent'`; with it
-  the indent stays and Esc with nothing typed removes it.
-- In Replace mode Backspace puts back the blanks a line break took and
-  deletes the spaces an `'expandtab'` Tab added. `.` of `R` overwrites one
-  character per typed character and, with several cursors, returns to
-  Normal mode. Esc moves the primary cursor back with the others.
-- `{` and `}` fail when the count runs past the buffer edge, so an
-  operator with them does nothing.
-- `<C-t>` and `<C-d>` stay in the Insert's undo step, as Vim's
-  `ins_shift()`: text typed after them is no longer a second undo step.
-- A key is looked up in the mapping table of the state Vim reads it in
-  (Vim's `get_real_state()`), for mappings, the timeout, `:sethandler`,
-  the key claims and `would_handle_key()`:
-  - After an operator a key uses the Operator-pending mappings, with a
-    count between: with `onoremap <C-j> l`, `d<C-j>` deletes one
-    character.
-  - A key a command reads as its argument is not mapped: the key after
-    `g`, `z`, `[`, `]`, `"`, `m`, `'`, `` ` ``, `q`, `@` and `<C-w>`, the
-    object after an operator's `i` or `a`, the register after Insert or
-    command-line `<C-r>` (also `<C-r><C-r>` and `<C-r><C-o>`), and the
-    keys of Insert `<C-v>`, `<C-k>`, `<C-g>` and `<C-x>`.
-  - `:xmap` runs in Visual mode, `:smap` in Select mode and `:vmap` in
-    both; they never ran.
-  - A `0` inside a count is never mapped, in Visual as in Normal.
-  - `<C-r>=` uses the command-line mappings for its expression.
-  - After a mapping timeout only the first waiting key runs unmapped and
-    the rest are looked up again.
-  - The key hints after a prefix list the mappings of the table the
-    prefix was looked up in.
-- A stopping `q` that broke a pending mapping prefix stays out of the
-  register.
-- A text block in a register replays as an edit through the engine, in
-  Normal mode too, as one undo step that `.` repeats. A malformed edit
-  entry replays each byte as a key, as Vim's `put_in_typebuf()`.
-- A shadow replay asks the host's providers nothing about text it
-  changed, stops at the first key the host would type and leaves the rest
-  to the host. When it stops in Insert mode, the undo groups match the
-  engine's undo tree: `nnoremap Q jAx<Esc>`, `Q`, `u` undoes the change.
-- The engine compares the texts after an edit of its own, so a host undo
-  right after it is seen.
-- The copies of the whole text made on each Insert key, the cursor-column
-  correction, the drift check and `HostSession` undo are gone.
-
-### New
-
-- `ExternalEditKind::Typed` and `reconcile_typed_edit` (on `VimEngine`,
-  `VimSession` and `HostSession` as `reconcile_typed_edit_host`): the host
-  reports an edit it typed with the key that caused it. Marks, the change
-  list, curswant, the undo group, `.` and a macro being recorded follow
-  it as for engine typing. `reconcile_selected_edit` does the same for a
-  key typed over a selection.
-- `apply_host_cursor` (on `VimEngine` and `VimSession`, and
-  `apply_host_cursor_host`) with `HostCursorCause` (`Key`, `Mouse`,
-  `Other`): follow a caret the host moved.
-- `InsertStroke` and `InsertRecord`: what each Insert key did, the record
-  `.` replays. `VimState::last_insert_strokes()` and
-  `dot_insert_strokes()` read it.
-- Host typing for replays. With `HostCapability::HostTyping` (it implies
-  `NativeInsert` and is not in `HostCapabilitySet::FULL`), a replayed key
-  whose live route is the host's ends with a `HostTypeRequest`
-  (`Response::host_type_request()`). `VimSession` hands it to the new
-  `VimHost::type_key`; a host that drives the engine directly answers it
-  with `VimEngine::complete_host_typing`. `HostTypeOutcome::Typed(edit)`
-  reconciles the edit, `Unsupported` (the default of `type_key`) lets the
-  engine type the key, and `Rejected` stops the replay with "Replay
-  stopped: the host did not type {key}". Replace mode, several cursors,
-  Visual-block insert and paste stay typed by the engine.
-  `VimEngine::host_typing()` and `set_host_typing()` read and set it.
-- Host rules for keys the engine still types in a replay:
-  `IndentProvider::split_line` (the text Enter inserts) and
-  `indent_for_line_above` (the indent of the line `O` opens), both `None`
-  by default, and `HomeProvider` for a smart Home, set with
-  `Providers::with_home`. `RuleText` carries the text a rule reads.
-- `note_host_prefix`, `resolve_host_prefix`, `commit_host_prefix`,
-  `has_host_prefix`, `engine_held_prefixes()` and
-  `set_engine_held_prefixes()`, on `VimEngine`, for mapping prefixes the
-  host types at once.
-- `VimEngine::handler_for_key(key)`: the `:sethandler` handler `process`
-  applies to a key now, or `None`, for a host that routes keys before it
-  calls `process`.
-- `whole_text_copies()`, on `VimEngine` and `VimSession`: how many copies
-  of the whole text the engine has made.
-- `ProcessResult::replayed`: the keys of the call were replayed from a
-  register or `.`.
-- `VimOptions::smarttab()` and `set_smarttab()`, `OptionId::SmartTab`,
-  `ReplacedChar::BlankAfterLineBreak`, `InsertState::did_ai()` and
-  `set_did_ai()`.
-
-### Bug Fixes
-
-- `RUSTDOCFLAGS="-D warnings" cargo doc` passes: two redundant link
-  targets in the `effects::middleware` docs are gone.
-
-### Tests
-
-- Property tests of host typing against engine typing, host-typed Insert
-  sessions, carets and mapping prefixes, the Insert record's replay with
-  Vim's repeat cases, per-cursor Insert and Replace repeats, replays the
-  host types (`tests/host_typing.rs`), mapping lookups by state
-  (`tests/mapping_lookup_state.rs`), macros of host-typed keys
-  (`tests/macro_host_keys.rs`) and the whole-text copies against a
-  counting allocator (`tests/text_copies.rs`). 6,353 fidelity cases pass.
-  25 known failures now pass: the three auto-pair dot-repeat cases,
-  21 multi-cursor change cases and `norm_change_word`. 53 known failures
-  remain, all as recorded.
-
-## v0.11.0-rc.1
-
-A release candidate. v0.11.0 adds more before it ships; this section
-lists what has landed since v0.10.1.
-
-### Breaking Changes
-
-- `HostRequest::WriteQuit` gains `write: bool`, whether to write before
-  quitting, and `ExCommand::WriteQuit` gains `changed_only: bool`, set for
-  `:x`, `:xit`, `:exit` and `ZZ`. Match both with `..` and read `write`
-  instead of always writing. See Behaviour Changes.
-- `VimSession::cancel_request` (and so `HostSession::cancel_request`)
-  returns `Option<ProcessResult>` instead of `bool`: `None` where it
-  returned `false`, else the requests the fallback and the keys it
-  released made. Handle those requests as after `complete_request`.
-- A host that defers a file request must answer it with
-  `complete_request` or `cancel_request`: until then the engine holds
-  every key (see Behaviour Changes). A host that drops such a request
-  calls `discard_held_keys()`.
-
-### Behaviour Changes
-
-- Keys wait behind a deferred file request, as Vim runs a write, close or
-  buffer switch before the next key. When a host defers a request for
-  which `HostRequestKind::is_file_request()` is true (a write, read, quit
-  or close, a buffer or tab change, or a jump to a global mark), keys typed meanwhile wait in order
-  and the rest of a mapping or macro runs before them, once
-  `complete_request` or `cancel_request` answers it. A failed file request
-  drops the rest of its mapping or macro and keeps the typed keys (Vim's
-  `emsg_core()` with `FLUSH_MINIMAL`). `reset()` and `emergency_reset()`
-  drop the held keys. `process_key_with_callbacks` answers the requests
-  released keys make until none is left, so a mapping of many writes runs
-  them all.
-- `:x`, `:xit`, `:exit` and `ZZ` ask the host to write only when the
-  buffer changed since its last save point, and `:wq` always writes, as
-  Vim's `ex_exit()`. The engine reads this from the new
-  `UndoTree::is_changed()`. The engine marks no save itself: the host
-  marks each write it makes with `UndoTree::mark_save`, through
-  `VimEngine::undo_tree_mut()`. `:exi[t]` is parsed.
-- Insert, Replace and command-line keys match with exact modifiers. A key
-  with an extra modifier no longer runs the command of the key without
-  it: Ctrl+Shift+V, AltGr+Q (Ctrl+Alt+@ on some layouts), Shift+Delete
-  and Ctrl+Alt+Left on the command line now belong to the host. The Ctrl
-  commands need exactly Ctrl (Ctrl and Shift on a symbol such as `@` or
-  `^`); only Shift+Enter, Shift+Backspace and Shift+Tab keep a meaning
-  with Shift.
-- `:sethandler` applies to typed keys only. A key it hands to the host
-  now runs in Vim when a mapping, macro or `:normal` replays it, so
-  `nnoremap Q <C-a>` and `@a` holding `<C-a>` work where they stopped.
-  `:sethandler i:vim` without a key is an invalid argument instead of
-  setting nothing.
-- `would_handle_key()` answers from the key claims: it is true for any
-  claim but `Host` (see New), so it now also counts a key that starts a
-  mapping, any key while the engine holds keys, and a key `:sethandler`
-  gives to Vim.
-- Visual mode takes `<C-w>` as Normal mode does, where `v<C-w>s`
-  substituted the selection. Splitting, closing, rotating and going to
-  another window end Visual first and set `'<` and `'>` (Vim's
-  `do_window()`, `win_goto()`); resizing keeps Visual.
-- Host-owned options. `:set`, `:setlocal`, `:setglobal` and `:let &` skip
-  an argument that would change an option the host declared as its own
-  (see New), apply the rest of the line and show one warning per command
-  naming what was skipped. The warning is not an error, so a mapping or
-  config goes on past it. A query still shows the value. `:silent` now
-  hides warnings and what a typed `:set` shows, as Vim's
-  `give_warning_with_source()`.
-- Closed folds count as one row in the viewport motions. `H`, `M`, `L`
-  and Ctrl-D, Ctrl-U, Ctrl-F, Ctrl-B, Ctrl-E and Ctrl-Y walk the lines the
-  window shows: on a 20-row window over a 30-line fold `M` and `L` land on
-  39 and 49, as Vim's, not 9 and 19 inside the fold. `H`, `M` and `L`
-  keep `'scrolloff'` by moving the cursor inside the margin (Vim's
-  `cursor_correct()`), not by scrolling. `+`, `-`, `_`, `gj` and `gk` land
-  on a closed fold's header, as `j` and `k` do.
-- `o` on a closed fold opens below the fold's last line, and `O` on a
-  hidden line opens above the line that shows the fold (Vim's
-  `n_opencmd()`).
-- `o` and `O` under `noexpandtab` copy the indent with tabs, as Vim's
-  `open_line()`; it was always spaces.
-- Insert and Replace `<Left>` and `<Right>` wrap with the `[` and `]`
-  flags of `'whichwrap'` (Vim's `ins_left()`, `ins_right()`), not `h` and
-  `l`, and `<Left>` wraps to past the end of the line above.
-- Insert `<Up>` and `<Down>` keep the wanted column past the end of a
-  shorter line, and `<PageUp>` and `<PageDown>` keep the column
-  (`ins_up()`, `ins_down()`, `ins_pageup()`, `ins_pagedown()` with
-  `'nostartofline'`).
-- Insert Ctrl-U deletes in Vim's stages (`ins_bs()`): the typed text,
-  then with `'autoindent'` to the first non-blank, then the indent,
-  following `'backspace'`; `nostop` counts as `start`.
-- An Insert arrow key ends the `.` record (Vim's `start_arrow()`), and
-  the next change starts a new one that `.` repeats as `1i`
-  (`stop_arrow()`). Esc right after an arrow skips the count.
-- Esc expands an abbreviation before leaving Insert, so `:iab foo bar`
-  then `ifoo<Esc>` leaves `bar`, and `.` repeats it. Ctrl-C leaves without
-  expanding.
-- Ctrl-C leaves Insert without the count, without copying a block insert
-  to the other lines and without `InsertLeave` (`:help i_CTRL-C`).
-- In Normal mode Ctrl-C cancels a pending command or `@` quietly instead
-  of giving `E354: Invalid register name: '^C'`.
-- `'foldopen'` is stored and shown by `:set` instead of warning as
-  unknown; nothing reads it.
-
-### New
-
-- Key claims, for a host with its own typing and shortcuts that routes
-  each key once. `VimEngine::claim_key()` and `claim_key_at()`, and
-  `VimSession::claim_key()`, answer `KeyClaim::Engine`, `Host` or
-  `Prefix` for a key in the current state, from the tables dispatch reads
-  (the core keymap, the Insert grammar, the command-line keys, mappings
-  and `:sethandler`). When the host types in Insert mode
-  (`native_insert`), the engine claims only Vim's own Insert keys: Esc,
-  Insert and the Ctrl commands. Tab, Backspace, Enter, the arrows and the
-  other typing keys stay with the host, except while Vim multi-cursor,
-  Visual-block insert or a bracketed paste types through the engine. A
-  key that types text and starts an Insert mapping is `Prefix`; with the
-  document (`claim_key_at()`), a key that completes an abbreviation or
-  that `'textwidth'` formatting would break the line at goes to the
-  engine. Replace and Virtual Replace claim every key they act on.
-- `key_hold()` and `holds_keys()`, on `VimEngine` and `VimSession`, say
-  whether and why the engine takes every key now: `KeyHold::ParserArgument`,
-  `OneShot` (`<C-o>`), `CommandLineRegister`, `PendingMapping`,
-  `Typeahead`, `StickyPrefix` or `FileRequest`.
-- `would_format()`, on `VimEngine` and `VimSession`, says whether typing a
-  key at the cursor would make `'textwidth'` formatting break the line,
-  honouring `'formatoptions'`, the comment leader and Replace.
-- `discard_held_keys()`, on `VimEngine` and `VimSession`, drops held keys
-  and the rest of a mapping or macro waiting in typeahead, for a host that
-  detaches or recovers from a panic.
-- `HostRequestKind::is_file_request()` names the requests that hold keys
-  while deferred.
-- `HostOwnedOptions` and `set_host_owned_options()` (on `VimEngine` and
-  `VimSession`; `VimEngine::host_owned_options()` reads them back): a host
-  declares the options it owns, by full or short name, and the
-  `'whichwrap'` flags it owns.
-- `UndoTree::is_changed()`: whether the text differs from the last save
-  point, Vim's `curbufIsChanged()`.
-- `HandlerMap::explicit()` tells an explicit `Vim` handler from an unset
-  key; `HandlerMap::set` keeps an explicit `Vim` entry.
-- `FoldProvider::screen_rows()` says how many screen rows a visible line
-  takes, such as 3 for a line the host wraps twice. The default is 1, so
-  existing providers behave as before.
-- `ViewportInfo` gains `last_line` and a `with_last_line()` builder for a
-  host that knows its last fully visible line; without it the engine
-  counts `height` rows from `first_line` as before.
-- `HostCapability::KeepHiddenTarget`. A host that declares it (with
-  `Folding`) keeps a cursor that a motion such as a search, a mark, `%`
-  or `G` left inside a closed fold until the key and its mapping end, and
-  then gets `Effect::UnfoldLine` for that line. So `/foo<CR>x` acts at the
-  match and `n` reaches every match in one fold. A change reported in
-  Insert mode on a hidden line opens its fold too. It is not in
-  `HostCapabilitySet::FULL`, so no host changes until it asks.
-- `VimOptions::whichwrap_has()`, `VimOptions::backspace_nostop()`,
-  `VimOptions::foldopen()` and `set_foldopen()`.
-
-### Bug Fixes
-
-- Fixed panics and debug assertions in Insert mode:
-  - `<C-o>v` stays in Visual until an operator or Esc ends it (Vim's
-    `normal_end()`); the stale selection could run past the end of the
-    text.
-  - A delete before the insert start (`<C-u>`, `<C-w>`, `<BS>` with
-    nothing typed) moves the start back, as Vim's `ins_bs()` does; a later
-    `<C-u>` could land inside a multibyte character.
-  - A mapping that leaves Insert while it waited for the argument of
-    `<C-r>`, `<C-k>`, `<C-v>`, `<C-g>` or `<C-x>` ends that wait.
-  - After a single `<C-r>`, a key that names no register ends the wait,
-    as Vim's `ins_reg()`.
-
-### Tests
-
-- 44 new Insert fidelity cases, their goldens taken from Vim 9.1's
-  source, and the recorded `@<C-c>` case no longer expects E354; 6,345
-  fidelity cases pass. New suites cover each key claim table and every `KeyHold`
-  variant, the modifier rules, the viewport motions over folds with a
-  host's last line and wrapped rows, the end of a key with and without
-  `KeepHiddenTarget`, the write flag against the save point, window
-  commands from Visual, and held keys behind a deferred write. 78 known
-  failures remain, all as recorded.
+- 27 tests that were pinned as known failures now pass: the three auto-pair
+  dot-repeat cases, 21 multi-cursor change cases, `norm_change_word`,
+  `rs_dev_undo_deleted_line` and `undo_line_delete`. Three recordings of `d}`
+  near the end of a file are new known failures. 54 known failures remain,
+  all as recorded, and 6,486 fidelity cases pass.
+- New suites cover every key claim table and `KeyHold` variant, the modifier
+  rules, the viewport motions over folds, held keys behind a deferred write,
+  mapping lookups by state, undo groups with a model host that follows the
+  documented rule, how a `:normal` ends, the wanted column of every motion
+  that can stay in place or fail, random keys over multibyte text, and
+  linewise commands against a model of lines.
+- Property tests compare host typing with engine typing, and a count, a macro
+  and its `.` with typing the keys live, for a host that closes pairs. A
+  counting allocator checks the copies of the whole text.
 
 ## v0.10.1
 
