@@ -147,6 +147,8 @@ pub enum InputState {
         operator: Operator,
         /// Inner or around scope.
         scope: TextObjectScope,
+        /// `v`, `V` or `CTRL-V` before the object.
+        force_type: Option<MotionType>,
     },
 
     /// Waiting for text object type after targets.vim seek modifier (`n` or `l`).
@@ -498,6 +500,7 @@ impl InputState {
                 register,
                 operator,
                 scope,
+                ..
             } => {
                 write_register(&mut buf, *register);
                 write_count(&mut buf, *count);
@@ -1194,6 +1197,7 @@ mod tests {
             register: None,
             operator: Operator::Change,
             scope: TextObjectScope::Inner,
+            force_type: None,
         };
         assert_eq!(s.pending_display().as_str(), "ci");
     }
@@ -1205,6 +1209,7 @@ mod tests {
             register: None,
             operator: Operator::Delete,
             scope: TextObjectScope::Around,
+            force_type: None,
         };
         assert_eq!(s.pending_display().as_str(), "da");
     }
@@ -1216,6 +1221,7 @@ mod tests {
             register: None,
             operator: Operator::Yank,
             scope: TextObjectScope::Inner,
+            force_type: None,
         };
         assert_eq!(s.pending_display().as_str(), "2yi");
     }
@@ -1518,6 +1524,7 @@ mod tests {
             register: None,
             operator: Operator::Uppercase,
             scope: TextObjectScope::Inner,
+            force_type: None,
         };
         assert_eq!(s.pending_display().as_str(), "gUi");
     }

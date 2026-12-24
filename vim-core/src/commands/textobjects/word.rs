@@ -1,223 +1,482 @@
 //! Word text objects (iw, aw, iW, aW).
 //!
-//! Per Neovim:
-//! - `word` = keyword characters (alphanumeric + underscore)
-//! - `WORD` = non-whitespace characters
-//!
-//! Inner excludes surrounding whitespace.
-//! Around includes trailing whitespace (or leading if at end).
+//! A port of Vim's `current_word()` (textobject.c) with the word steps it
+//! uses. A position is a byte offset. That of a line break, or of the end of
+//! the text, is the NUL that ends the line in Vim, and counts as white space.
 
 use super::helpers::{class_at, next_char_boundary, prev_char_boundary, CharClass};
 use super::types::{TextObjectContext, TextObjectRange};
+use crate::commands::helpers::{line_end_for_offset, line_start_for_offset};
 use crate::grammar::types::TextObjectScope;
 use crate::primitives::{WordCharSet, WordKind};
 
-/// Compute a word text object.
+/// Compute a word text object for an operator.
 ///
-/// # Arguments
-///
-/// * `ctx` - Text object context with text and cursor
-/// * `inner` - If true, compute inner word (iw/iW), else around word (aw/aW)
-/// * `kind` - `WordKind::Word` for iw/aw, `WordKind::WORD` for iW/aW
-///
-/// # Returns
-///
-/// `Some(TextObjectRange)` if a word was found, `None` if the text is empty.
-///
-/// # Edge Cases
-///
-/// - Cursor on whitespace: selects the whitespace region
-/// - Cursor on punctuation: selects punctuation as its own "word"
-/// - End of line: handles EOL properly
+/// `scope` picks `iw` or `aw`, `kind` picks `iw` or `iW`. On an empty line
+/// `iw` is an empty range. `None` for an empty text, and where Vim fails:
+/// `aw` with no word after the white space at the end of the text.
 #[must_use]
 pub fn compute_word_object(
     ctx: &TextObjectContext<'_>,
     scope: TextObjectScope,
     kind: WordKind,
 ) -> Option<TextObjectRange> {
-    let text = ctx.text;
-    if text.is_empty() {
+    if ctx.text.is_empty() {
         return None;
     }
+    word_object_for_operator(ctx, scope, kind, 1, None).ok()
+}
 
-    let cursor = if ctx.cursor.get() >= text.len() && !text.is_empty() {
-        crate::primitives::text_util::prev_char_boundary(text, text.len())
-    } else {
-        ctx.cursor.get()
+/// `v` or `V` between the operator and the object.
+#[derive(Clone, Copy)]
+pub(crate) struct Force {
+    /// `V`.
+    pub(crate) linewise: bool,
+    /// `v` on a single character leaves an empty range.
+    pub(crate) keeps_empty: bool,
+}
+
+/// The range of `count` word objects for an operator, or the cursor where
+/// Vim leaves it when there are not that many.
+pub(crate) fn word_object_for_operator(
+    ctx: &TextObjectContext<'_>,
+    scope: TextObjectScope,
+    kind: WordKind,
+    count: u32,
+    force: Option<Force>,
+) -> Result<TextObjectRange, usize> {
+    let cursor = ctx.cursor.get().min(ctx.text.len());
+    let mut at = Walker::new(ctx, kind, cursor, false);
+    // Outside Visual the cursor is never on the NUL of a line with text.
+    at.leave_nul();
+    let cursor = at.pos;
+    let area = at.current_word(cursor, None, count, scope);
+    if !area.found {
+        at.leave_nul();
+        return Err(at.pos);
+    }
+    let text = at.text;
+    let start = area.start;
+    // ops.c `do_pending_operator()`: `v` toggles `inclusive`.
+    let inclusive = match force {
+        Some(force) if force.linewise => {
+            let end = line_end_for_offset(ctx.text, at.pos) + 1;
+            return Ok(TextObjectRange::line(
+                line_start_for_offset(text, start),
+                end.min(ctx.text.len()),
+            ));
+        }
+        Some(force) => !area.inclusive || (at.pos == start && !force.keeps_empty),
+        None => area.inclusive,
     };
-
-    // Get the class of the character under cursor
-    let cursor_char = text[cursor..].chars().next()?;
-    let cursor_class = class_at(text, cursor, kind, ctx.word_chars)?;
-
-    // Special case: cursor on a newline character (empty line).
-    // In Vim, each newline is its own boundary — iw/aw on an empty line
-    // should not extend across line boundaries into adjacent whitespace.
-    let word_chars = ctx.word_chars;
-    if cursor_char == '\n' {
-        // An empty line is when the newline is at position 0 or follows another newline.
-        let is_empty_line =
-            cursor == 0 || text.as_bytes().get(cursor.wrapping_sub(1)) == Some(&b'\n');
-        if scope.is_inner() {
-            // iw on a newline: in Vim, this is a no-op on empty lines.
-            if is_empty_line {
-                return None;
-            }
-            // Otherwise cursor is at end of a line with content — select just the newline
-            return Some(TextObjectRange::char(cursor, cursor + 1));
+    if !inclusive && at.pos > start && at.at_line_start() {
+        // ops.c `do_pending_operator()`: an exclusive end in column 0 goes
+        // back over the line break, and takes whole lines from an indent.
+        let line_break = at.pos - 1;
+        return Ok(if in_indent(text, start) {
+            TextObjectRange::line(line_start_for_offset(text, start), at.pos)
         } else {
-            // aw on empty line: select the newline plus the next line's content.
-            // In Neovim, aw on an empty line between content selects the empty
-            // line and the adjacent content line as linewise.
-            let newline_end = cursor + 1;
-            if let Some(next_class) = class_at(text, newline_end, kind, word_chars) {
-                if !next_class.is_whitespace() {
-                    let word_end = find_word_end(text, newline_end, next_class, kind, word_chars);
-                    // Check if this results in full-line coverage (linewise)
-                    if is_empty_line {
-                        return Some(TextObjectRange::line(cursor, word_end));
-                    }
-                    return Some(TextObjectRange::char(cursor, word_end));
+            TextObjectRange::char(start, line_break)
+        });
+    }
+    let end = if at.on_nul() || !inclusive {
+        at.pos
+    } else {
+        next_char_boundary(text, at.pos)
+    };
+    Ok(TextObjectRange::char(start, end))
+}
+
+/// The whole lines a delete takes for `object` when it spans lines and
+/// leaves only white space of them (ops.c `op_delete()`).
+pub(crate) fn delete_leaves_blank_line(
+    text: &str,
+    object: &TextObjectRange,
+) -> Option<TextObjectRange> {
+    let (start, end) = (object.start(), object.end());
+    let line_end = line_end_for_offset(text, end);
+    let blank = |s: &str| s.bytes().all(|b| matches!(b, b' ' | b'\t'));
+    (!object.linewise
+        && text[start..end].contains('\n')
+        && in_indent(text, start)
+        && blank(&text[end..line_end]))
+    .then(|| {
+        TextObjectRange::line(
+            line_start_for_offset(text, start),
+            (line_end + 1).min(text.len()),
+        )
+    })
+}
+
+/// Whether only white space is before `pos` in its line (indent.c
+/// `inindent()`).
+fn in_indent(text: &str, pos: usize) -> bool {
+    text[line_start_for_offset(text, pos)..pos]
+        .bytes()
+        .all(|b| matches!(b, b' ' | b'\t'))
+}
+
+/// A Visual selection after a word object: its ends, each on a character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WordSelection {
+    pub(crate) anchor: usize,
+    pub(crate) head: usize,
+}
+
+/// Select or extend by `count` word objects in Visual. When there are not
+/// that many the head stays where Vim leaves the cursor. `exclusive` is
+/// `'selection'` set to that.
+pub(crate) fn word_object_for_visual(
+    ctx: &TextObjectContext<'_>,
+    scope: TextObjectScope,
+    kind: WordKind,
+    count: u32,
+    anchor: usize,
+    exclusive: bool,
+) -> WordSelection {
+    let head = ctx.cursor.get().min(ctx.text.len());
+    let anchor = anchor.min(ctx.text.len());
+    let mut at = Walker::new(ctx, kind, head, true);
+    if exclusive && anchor < head {
+        at.dec();
+    }
+    let from = at.pos;
+    let area = at.current_word(from, Some(anchor), count, scope);
+    if !area.found {
+        at.leave_nul();
+    } else if exclusive && area.inclusive && area.start <= at.pos {
+        at.inc();
+    }
+    WordSelection {
+        anchor: area.start,
+        head: at.pos,
+    }
+}
+
+/// What `current_word()` found. Its end is the position of the walker.
+struct Area {
+    /// `oap->start`, or `VIsual`.
+    start: usize,
+    /// `oap->inclusive`.
+    inclusive: bool,
+    /// False when it returns FAIL.
+    found: bool,
+}
+
+/// Where `inc()` and `dec()` of misc2.c went.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// 0: to a character of the line.
+    Char,
+    /// 2: to the NUL of the line.
+    Nul,
+    /// 1: to another line.
+    Line,
+    /// -1: nowhere, at an end of the text.
+    Stuck,
+}
+
+/// `curwin->w_cursor`, and `cls()` for one kind of word.
+struct Walker<'a> {
+    text: &'a str,
+    pos: usize,
+    kind: WordKind,
+    word_chars: &'a WordCharSet,
+}
+
+impl<'a> Walker<'a> {
+    /// A final line break ends the last line. For an operator the empty line
+    /// after it is one only with the cursor there, and in a text that is
+    /// nothing else. A Visual selection can go there (`visual`), as with `w`.
+    fn new(ctx: &TextObjectContext<'a>, kind: WordKind, pos: usize, visual: bool) -> Self {
+        let text = match ctx.text.strip_suffix('\n') {
+            Some(lines) if !visual && pos < ctx.text.len() && !lines.is_empty() => lines,
+            _ => ctx.text,
+        };
+        Self {
+            text,
+            pos,
+            kind,
+            word_chars: ctx.word_chars,
+        }
+    }
+
+    fn on_nul(&self) -> bool {
+        matches!(self.text.as_bytes().get(self.pos), None | Some(b'\n'))
+    }
+
+    fn at_line_start(&self) -> bool {
+        self.pos == 0 || self.text.as_bytes().get(self.pos - 1) == Some(&b'\n')
+    }
+
+    fn on_empty_line(&self) -> bool {
+        self.at_line_start() && self.on_nul()
+    }
+
+    fn on_last_line(&self) -> bool {
+        !self.text[self.pos..].contains('\n')
+    }
+
+    fn class(&self) -> CharClass {
+        class_at(self.text, self.pos, self.kind, self.word_chars).unwrap_or(CharClass::Whitespace)
+    }
+
+    fn on_white(&self) -> bool {
+        self.class().is_whitespace()
+    }
+
+    fn inc(&mut self) -> Step {
+        if !self.on_nul() {
+            self.pos = next_char_boundary(self.text, self.pos);
+            return if self.on_nul() { Step::Nul } else { Step::Char };
+        }
+        if self.pos == self.text.len() {
+            return Step::Stuck;
+        }
+        self.pos += 1;
+        Step::Line
+    }
+
+    fn dec(&mut self) -> Step {
+        if !self.at_line_start() {
+            self.pos = prev_char_boundary(self.text, self.pos);
+            return Step::Char;
+        }
+        if self.pos == 0 {
+            return Step::Stuck;
+        }
+        self.pos -= 1;
+        Step::Line
+    }
+
+    /// `incl()`: `inc()` that does not stop on the NUL of a line with text.
+    fn incl(&mut self) -> Step {
+        match self.inc() {
+            Step::Nul => self.inc(),
+            step => step,
+        }
+    }
+
+    /// `decl()`: the same for `dec()`.
+    fn decl(&mut self) -> Step {
+        match self.dec() {
+            Step::Line if !self.at_line_start() => self.dec(),
+            step => step,
+        }
+    }
+
+    fn one_left(&mut self) -> bool {
+        !self.at_line_start() && self.dec() == Step::Char
+    }
+
+    /// To the last character of the line from its NUL.
+    fn leave_nul(&mut self) {
+        if self.on_nul() {
+            self.one_left();
+        }
+    }
+
+    /// `skip_chars()`: true at an end of the text.
+    fn skip(&mut self, class: CharClass, step: fn(&mut Self) -> Step) -> bool {
+        while self.class() == class {
+            if step(self) == Step::Stuck {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn back_in_line(&mut self) {
+        let class = self.class();
+        while !self.at_line_start() {
+            self.dec();
+            if self.class() != class {
+                self.inc();
+                break;
+            }
+        }
+    }
+
+    /// `fwd_word()` for one word, with `eol`. False for FAIL.
+    fn fwd_word(&mut self) -> bool {
+        let class = self.class();
+        let last_line = self.on_last_line();
+        match self.inc() {
+            Step::Stuck => return false,
+            Step::Nul | Step::Line => return !last_line,
+            Step::Char => {}
+        }
+        if !class.is_whitespace() {
+            while self.class() == class {
+                if self.inc() != Step::Char {
+                    return true;
                 }
             }
-            // No following word found — select just the newline.
-            // On an empty line (at buffer start or after another newline),
-            // Neovim treats this as linewise.
-            if is_empty_line {
-                return Some(TextObjectRange::line(cursor, newline_end));
-            }
-            return Some(TextObjectRange::char(cursor, newline_end));
         }
-    }
-
-    // Find the start of the current word/whitespace region
-    let word_start = find_word_start(text, cursor, cursor_class, kind, word_chars);
-
-    // Find the end of the current word/whitespace region
-    let word_end = find_word_end(text, cursor, cursor_class, kind, word_chars);
-
-    if scope.is_inner() {
-        // Inner word: just the word/whitespace region itself
-        if word_start < word_end {
-            Some(TextObjectRange::char(word_start, word_end))
-        } else {
-            None
-        }
-    } else {
-        // Around word: include trailing whitespace (or leading if at end)
-        compute_around_word(text, word_start, word_end, cursor_class, kind, word_chars)
-    }
-}
-
-/// Find the start of the word/region containing cursor.
-fn find_word_start(
-    text: &str,
-    cursor: usize,
-    cursor_class: CharClass,
-    kind: WordKind,
-    word_chars: &WordCharSet,
-) -> usize {
-    let mut pos = cursor;
-
-    while pos > 0 {
-        let prev = prev_char_boundary(text, pos);
-        if let Some(prev_class) = class_at(text, prev, kind, word_chars) {
-            if prev_class != cursor_class {
-                break;
-            }
-            pos = prev;
-        } else {
-            break;
-        }
-    }
-
-    pos
-}
-
-/// Find the end of the word/region (exclusive) containing cursor.
-fn find_word_end(
-    text: &str,
-    cursor: usize,
-    cursor_class: CharClass,
-    kind: WordKind,
-    word_chars: &WordCharSet,
-) -> usize {
-    let mut pos = cursor;
-
-    while pos < text.len() {
-        if let Some(current_class) = class_at(text, pos, kind, word_chars) {
-            if current_class != cursor_class {
-                break;
-            }
-            pos = next_char_boundary(text, pos);
-        } else {
-            break;
-        }
-    }
-
-    pos
-}
-
-/// Compute "around" word - includes trailing or leading whitespace.
-fn compute_around_word(
-    text: &str,
-    word_start: usize,
-    word_end: usize,
-    cursor_class: CharClass,
-    kind: WordKind,
-    word_chars: &WordCharSet,
-) -> Option<TextObjectRange> {
-    let mut start = word_start;
-    let mut end = word_end;
-
-    if cursor_class.is_whitespace() {
-        // Cursor is on whitespace: include the following word
-        if let Some(next_class) = class_at(text, end, kind, word_chars) {
-            if !next_class.is_whitespace() {
-                end = find_word_end(text, end, next_class, kind, word_chars);
+        while self.on_white() && !self.on_empty_line() {
+            if self.inc() != Step::Char {
+                return true;
             }
         }
-    } else {
-        // Cursor is on a word: try to include trailing whitespace first
-        let mut trailing_end = end;
-        while trailing_end < text.len() {
-            if let Some(class) = class_at(text, trailing_end, kind, word_chars) {
-                if class.is_whitespace() {
-                    trailing_end = next_char_boundary(text, trailing_end);
-                } else {
-                    break;
+        true
+    }
+
+    /// `end_word()` for one word, with `stop` and `empty`.
+    fn end_word(&mut self) -> bool {
+        let class = self.class();
+        if self.inc() == Step::Stuck {
+            return false;
+        }
+        if class.is_whitespace() {
+            while self.on_white() {
+                if self.on_empty_line() {
+                    return true;
+                }
+                if self.inc() == Step::Stuck {
+                    return false;
+                }
+            }
+            if self.skip(self.class(), Self::inc) {
+                return false;
+            }
+        } else if self.class() == class && self.skip(class, Self::inc) {
+            return false;
+        }
+        self.dec();
+        true
+    }
+
+    /// `bck_word()` for one word, with `stop`.
+    fn bck_word(&mut self) -> bool {
+        let class = self.class();
+        if self.dec() == Step::Stuck {
+            return false;
+        }
+        if class.is_whitespace() || self.class() == class {
+            while self.on_white() {
+                if self.on_empty_line() || self.dec() == Step::Stuck {
+                    return true;
+                }
+            }
+            if self.skip(self.class(), Self::dec) {
+                return true;
+            }
+        }
+        self.inc();
+        true
+    }
+
+    /// `bckend_word()` for one word, with `eol`.
+    fn bckend_word(&mut self) -> bool {
+        let class = self.class();
+        match self.dec() {
+            Step::Stuck => return false,
+            Step::Line => return true,
+            _ => {}
+        }
+        if !class.is_whitespace() {
+            while self.class() == class {
+                if self.dec() != Step::Char {
+                    return true;
+                }
+            }
+        }
+        while self.on_white() && !self.on_empty_line() {
+            if self.dec() != Step::Char {
+                return true;
+            }
+        }
+        true
+    }
+
+    /// `current_word()`. `visual` is `VIsual`, `None` for an operator.
+    fn current_word(
+        &mut self,
+        cursor: usize,
+        visual: Option<usize>,
+        count: u32,
+        scope: TextObjectScope,
+    ) -> Area {
+        let include = !scope.is_inner();
+        let mut count = count.max(1);
+        let mut area = Area {
+            start: visual.unwrap_or(cursor),
+            inclusive: true,
+            found: false,
+        };
+        let mut include_white = false;
+
+        if visual.is_none_or(|anchor| anchor == cursor) {
+            self.back_in_line();
+            let start = self.pos;
+            if self.on_white() == include {
+                if !self.end_word() {
+                    return area;
                 }
             } else {
-                break;
+                self.fwd_word();
+                if !self.at_line_start() {
+                    self.one_left();
+                } else if self.pos != start {
+                    // Vim goes back from an empty last line too, to the line
+                    // above it, and `diw` there joins the two.
+                    self.decl();
+                }
+                include_white = include;
             }
+            area.start = start;
+            count -= 1;
         }
 
-        if trailing_end > end {
-            // Found trailing whitespace
-            end = trailing_end;
-        } else {
-            // No trailing whitespace, try leading whitespace
-            let mut leading_start = start;
-            while leading_start > 0 {
-                let prev = prev_char_boundary(text, leading_start);
-                if let Some(class) = class_at(text, prev, kind, word_chars) {
-                    if class.is_whitespace() {
-                        leading_start = prev;
-                    } else {
-                        break;
+        while count > 0 {
+            area.inclusive = true;
+            if visual.is_some() && self.pos < area.start {
+                if self.decl() == Step::Stuck {
+                    return area;
+                }
+                if include == self.on_white() {
+                    if !self.bck_word() {
+                        return area;
                     }
                 } else {
-                    break;
+                    if !self.bckend_word() {
+                        return area;
+                    }
+                    self.incl();
+                }
+            } else {
+                if self.incl() == Step::Stuck {
+                    return area;
+                }
+                if include == self.on_white() {
+                    if !self.end_word() {
+                        return area;
+                    }
+                } else {
+                    if !self.fwd_word() && count > 1 {
+                        return area;
+                    }
+                    area.inclusive = self.one_left();
                 }
             }
-            start = leading_start;
+            count -= 1;
         }
-    }
 
-    if start < end {
-        Some(TextObjectRange::char(start, end))
-    } else {
-        None
+        if include_white && (!self.on_white() || (self.at_line_start() && !area.inclusive)) {
+            // No white space after the word: take that before it, but not the
+            // indent.
+            let end = self.pos;
+            self.pos = area.start;
+            if self.one_left() {
+                self.back_in_line();
+                if self.on_white() && !self.at_line_start() {
+                    area.start = self.pos;
+                }
+            }
+            self.pos = end;
+        }
+        area.found = true;
+        area
     }
 }
 

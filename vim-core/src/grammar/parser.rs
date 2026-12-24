@@ -585,7 +585,15 @@ impl Parser {
                 register,
                 operator,
                 scope,
-            } => Self::handle_awaiting_textobject(*count, *register, *operator, *scope, key),
+                force_type,
+            } => Self::handle_awaiting_textobject(
+                *count,
+                *register,
+                *operator,
+                *scope,
+                *force_type,
+                key,
+            ),
             InputState::AwaitingTextObjectWithModifier {
                 count,
                 register,

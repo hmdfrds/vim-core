@@ -8,12 +8,12 @@ use crate::commands::actions::effects as action_effects;
 use crate::commands::ex::effects as ex_effects;
 use crate::dispatch::enter_insert_at;
 use crate::dispatch::{
-    dispatch_action, dispatch_char_command, dispatch_insert_entry, dispatch_join_no_space,
-    dispatch_mark, dispatch_motion_with_effects, dispatch_operator_find, dispatch_operator_line,
-    dispatch_operator_mark, dispatch_operator_textobject, dispatch_operator_with_motion,
-    dispatch_visual, dispatch_visual_textobject, ActionContext, CharCommandInput, MarkContext,
-    MotionContext, MotionEffectsContext, OperatorContext, OperatorFindInput, OperatorLineInput,
-    OperatorMarkInput, OperatorMotionInput, OperatorTextObjectInput, VisualContext,
+    dispatch_action, dispatch_char_command, dispatch_forced_textobject, dispatch_insert_entry,
+    dispatch_join_no_space, dispatch_mark, dispatch_motion_with_effects, dispatch_operator_find,
+    dispatch_operator_line, dispatch_operator_mark, dispatch_operator_with_motion, dispatch_visual,
+    dispatch_visual_textobject, ActionContext, CharCommandInput, MarkContext, MotionContext,
+    MotionEffectsContext, OperatorContext, OperatorFindInput, OperatorLineInput, OperatorMarkInput,
+    OperatorMotionInput, OperatorTextObjectInput, VisualContext,
 };
 use crate::document::Document;
 use crate::effects::undo_intent::UndoIntent;
@@ -197,27 +197,30 @@ fn execute_raw<D: Document>(command: Command, ctx: &ExecutionContext<'_, D>) -> 
             operator,
             textobject,
             register,
-            ..
+            force_type,
         } => {
             let count = count.get();
 
             append_change_marks(
-                dispatch_operator_textobject(&OperatorTextObjectInput {
-                    operator,
-                    textobject,
-                    count,
-                    register,
-                    text,
-                    options: ctx.options,
-                    cursor,
-                    shiftwidth: ctx.options.shiftwidth(),
-                    tabstop: ctx.options.tabstop(),
-                    expandtab: ctx.options.expandtab(),
-                    textwidth: ctx.options.textwidth(),
-                    commentstring: ctx.options.commentstring(),
-                    providers: *ctx.providers(),
-                    custom_operators: ctx.providers().custom_operators,
-                })
+                dispatch_forced_textobject(
+                    &OperatorTextObjectInput {
+                        operator,
+                        textobject,
+                        count,
+                        register,
+                        text,
+                        options: ctx.options,
+                        cursor,
+                        shiftwidth: ctx.options.shiftwidth(),
+                        tabstop: ctx.options.tabstop(),
+                        expandtab: ctx.options.expandtab(),
+                        textwidth: ctx.options.textwidth(),
+                        commentstring: ctx.options.commentstring(),
+                        providers: *ctx.providers(),
+                        custom_operators: ctx.providers().custom_operators,
+                    },
+                    force_type,
+                )
                 .effects,
             )
         }
@@ -1430,6 +1433,22 @@ fn execute_visual_textobject<D: Document>(
         .as_ref()
         .map_or_else(|| ctx.cursor_offset(), |s| s.head().get());
 
+    let mode = ctx.state.mode().visual_type().unwrap_or(VisualType::Char);
+    if let Some(kind) = crate::dispatch::word_kind(textobject.kind) {
+        let text_ctx = crate::dispatch::TextObjectContext::new(text, cursor)
+            .with_providers(*ctx.providers())
+            .with_options(ctx.options);
+        return crate::dispatch::dispatch_visual_word(
+            &text_ctx,
+            textobject.scope,
+            kind,
+            count,
+            selection.as_ref(),
+            mode,
+            ctx.options.selection_is_exclusive(),
+        )
+        .effects;
+    }
     let mode_linewise =
         matches!(ctx.state.mode(), crate::primitives::Mode::Visual(vt) if vt.is_line());
     dispatch_visual_textobject(
@@ -1505,6 +1524,19 @@ fn execute_operator_selection<D: Document>(
     } else {
         None
     };
+
+    // `.` onto an empty line: Vim's format operator takes that line too.
+    if ctx.selection().is_none()
+        && !motion_type.is_line_wise()
+        && matches!(operator, Operator::Format | Operator::FormatKeepCursor)
+        && ctx.state.last_visual().is_some_and(|v| v.lines() > 1)
+    {
+        let end = range.end().get();
+        let bytes = text.as_bytes();
+        if end > 0 && bytes.get(end - 1) == Some(&b'\n') && bytes.get(end) == Some(&b'\n') {
+            range = range.with_end(Offset::new(end + 1));
+        }
+    }
 
     // Build visual exit info for live visual mode
     let visual_exit = ctx.selection().map(|sel| {

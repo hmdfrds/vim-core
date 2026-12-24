@@ -183,11 +183,6 @@ const HELD: &[(&str, &str)] = &[
          column of the area (normal.c do_pending_operator()); it matched \
          only while 3{ moved the cursor past the first line",
     ),
-    (
-        "Viwap on an empty first line",
-        "iw leaves linewise Visual in Vim (textobject.c current_word()), so \
-         ap starts anew; here it extends the lines, over the last one too",
-    ),
 ];
 
 fn held(case: &Case) -> bool {
