@@ -69,11 +69,15 @@ fn line_range_of(text: &str, line: usize) -> (usize, usize) {
 ///
 /// Mirrors Neovim's `check_cursor_col()` called after `u_undoredo()`.
 /// When the undo cursor lands on a newline at end of a non-empty line,
-/// backs up to the last character before the newline.
-fn clamp_undo_cursor(text: &str, raw: usize) -> usize {
+/// backs up to the last character before the newline, unless Insert or
+/// Replace restarts after `<C-o>` (`restart_edit`).
+fn clamp_undo_cursor(text: &str, raw: usize, into_insert: bool) -> usize {
     use crate::primitives::text_util::{prev_char_boundary, snap_to_char_boundary};
     if text.is_empty() {
         return 0;
+    }
+    if into_insert {
+        return snap_to_char_boundary(text, raw.min(text.len()));
     }
     // The empty line after a final line break is one to be on.
     if raw >= text.len() && text.ends_with('\n') {
@@ -259,6 +263,9 @@ impl VimHost for SessionHost {
         #[cfg(feature = "testing")]
         self.captured_effects.extend_from_slice(effects);
 
+        let into_insert = effects.iter().any(
+            |e| matches!(e, Effect::SetMode { mode, .. } if mode.is_insert() || mode.is_replace()),
+        );
         for effect in effects {
             // Track clipboard writes for dirty-flag optimization.
             if let Effect::SetRegister { name, .. } = effect {
@@ -382,6 +389,7 @@ impl VimHost for SessionHost {
                         self.cursor_offset = clamp_undo_cursor(
                             self.document.text(),
                             last.cursor().get(),
+                            into_insert,
                         );
                         self.keep_selection_on_characters();
                         self.dirty_tracker.record_full_redraw();
@@ -403,6 +411,7 @@ impl VimHost for SessionHost {
                         self.cursor_offset = clamp_undo_cursor(
                             self.document.text(),
                             last.cursor().get(),
+                            into_insert,
                         );
                         self.keep_selection_on_characters();
                         self.dirty_tracker.record_full_redraw();

@@ -1680,6 +1680,18 @@ impl VimEngine {
         })
     }
 
+    /// The cursor of the last undo or redo step in `effects`, which leaves a
+    /// text only the host has. `U` names no cursor: that gives `cursor`.
+    fn undo_cursor_in_effects(effects: &[Effect], cursor: usize) -> Option<Offset> {
+        effects.iter().rev().find_map(|e| match e {
+            Effect::Undo { steps, .. } | Effect::Redo { steps, .. } => {
+                steps.last().map(crate::primitives::UndoNavStep::cursor)
+            }
+            Effect::UndoLine { .. } => Some(Offset::new(cursor)),
+            _ => None,
+        })
+    }
+
     /// Handle an `<expr>` mapping trigger by emitting a host request.
     ///
     /// The host evaluates the expression and returns the resulting key sequence
