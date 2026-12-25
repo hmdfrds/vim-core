@@ -794,6 +794,17 @@ impl VimEngine {
         );
     }
 
+    /// [`Self::sync_primary_cursor`] with a cursor the host only reports. The
+    /// effects of a command can leave that on another of the cursors: the
+    /// primary one has not moved then.
+    pub(crate) fn follow_host_cursor(&mut self, offset: usize) {
+        let head = crate::primitives::Offset::new(offset);
+        let cursors = self.state.multi_cursor().selections();
+        if cursors.len() == 1 || cursors.iter().all(|range| range.head() != head) {
+            self.sync_primary_cursor(offset);
+        }
+    }
+
     // ─── Option Override API ──────────────────────────────────────────
 
     /// Replace the current buffer's local option overrides.
@@ -1503,6 +1514,9 @@ impl VimEngine {
                 self.abort_replay();
                 return None;
             }
+            // As at a typed key: `mapdepth` is local to getchar.c
+            // `vgetorpeek()`, and the limits of `@` end the loops.
+            self.typeahead.buffer.set_recursion_depth(0);
             // Macro entries are REMAPPABLE but not TYPED — never recorded.
             self.typeahead.last_drained_flags = super::typeahead::TypeaheadFlags::macro_key();
             return Some(output);
@@ -2149,6 +2163,7 @@ impl VimEngine {
     /// Space: O(1)
     pub fn reset(&mut self) {
         self.selection_before_edit = None;
+        self.area_before_undo = None;
         self.parser.reset();
         self.state.reset();
         self.typeahead.macro_stack.clear();
@@ -2778,6 +2793,7 @@ impl From<VimState> for VimEngine {
             typed: false,
             external_edit_undo: None,
             selection_before_edit: None,
+            area_before_undo: None,
             native_insert: false,
             host_typing: false,
             pending_host_type: None,

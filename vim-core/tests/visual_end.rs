@@ -286,17 +286,16 @@ fn virtualedit_keeps_every_cursor_past_the_end() {
     assert_eq!(cursors(&s), each_at(&[3, 9]));
 }
 
-/// The area of a cursor that is not the primary one is not known, only its
-/// cursor: `:` takes it off the line break, or to the line start for `V`.
+/// `:` puts every cursor at the start of its area.
 #[test]
 fn a_command_line_from_visual_ends_it_for_every_cursor() {
     const TWO: &str = "a|1bc\nde|2fgh\nij\n";
     const THREE: &str = "a|1bc\nde|2fgh\ni|3j\nz\n";
     for (text, select, heads) in [
-        (TWO, "v$", &[1, 8][..]),
-        (THREE, "v$", &[1, 8, 11]),
-        (TWO, "vj", &[1, 11]),
-        (TWO, "vl", &[1, 7]),
+        (TWO, "v$", &[1, 6][..]),
+        (THREE, "v$", &[1, 6, 11]),
+        (TWO, "vj", &[1, 6]),
+        (TWO, "vl", &[1, 6]),
         (TWO, "V", &[0, 4]),
         (THREE, "V", &[0, 4, 10]),
     ] {

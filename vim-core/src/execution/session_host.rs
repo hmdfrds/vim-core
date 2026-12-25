@@ -8,6 +8,7 @@
 
 use std::borrow::Cow;
 
+use super::visual_start::VisualStart;
 use crate::VimString;
 
 use crate::dispatch::ViewportInfo;
@@ -70,13 +71,13 @@ fn line_range_of(text: &str, line: usize) -> (usize, usize) {
 /// Mirrors Neovim's `check_cursor_col()` called after `u_undoredo()`.
 /// When the undo cursor lands on a newline at end of a non-empty line,
 /// backs up to the last character before the newline, unless Insert or
-/// Replace restarts after `<C-o>` (`restart_edit`).
-fn clamp_undo_cursor(text: &str, raw: usize, into_insert: bool) -> usize {
+/// Replace restarts after `<C-o>` (`restart_edit`) or Visual is on.
+fn clamp_undo_cursor(text: &str, raw: usize, line_end: bool) -> usize {
     use crate::primitives::text_util::{prev_char_boundary, snap_to_char_boundary};
     if text.is_empty() {
         return 0;
     }
-    if into_insert {
+    if line_end {
         return snap_to_char_boundary(text, raw.min(text.len()));
     }
     // The empty line after a final line break is one to be on.
@@ -189,18 +190,16 @@ impl SessionHost {
         }
     }
 
-    /// Undo in Visual mode can leave the selection past the text.
-    fn keep_selection_on_characters(&mut self) {
-        let text = self.document.text();
-        let keep = |at: Offset| {
-            Offset::new(crate::primitives::text_util::snap_to_char_boundary(
-                text,
-                at.get(),
-            ))
-        };
-        self.selection = self
-            .selection
-            .map(|sel| SelectionRange::new(keep(sel.anchor()), keep(sel.head())));
+    fn visual_start(&self) -> Option<VisualStart> {
+        let area = self.selection?;
+        Some(VisualStart::new(self.document.text(), area))
+    }
+
+    /// `start` is where Visual started before an undo.
+    fn restore_visual_start(&mut self, start: Option<VisualStart>) {
+        if let Some(start) = start {
+            self.selection = Some(start.area_to(self.document.text(), self.cursor_offset));
+        }
     }
 }
 
@@ -374,6 +373,7 @@ impl VimHost for SessionHost {
                         .end_group(*node_id, self.document.text(), Offset::new(self.cursor_offset));
                 }
                 Effect::Undo { steps, .. } => {
+                    let start = self.visual_start();
                     for step in steps {
                         if let Some(result) =
                             self.undo_store.undo_step(step.node_id, self.document.text())
@@ -389,13 +389,14 @@ impl VimHost for SessionHost {
                         self.cursor_offset = clamp_undo_cursor(
                             self.document.text(),
                             last.cursor().get(),
-                            into_insert,
+                            into_insert || start.is_some(),
                         );
-                        self.keep_selection_on_characters();
+                        self.restore_visual_start(start);
                         self.dirty_tracker.record_full_redraw();
                     }
                 }
                 Effect::Redo { steps, .. } => {
+                    let start = self.visual_start();
                     for step in steps {
                         if let Some(result) =
                             self.undo_store.redo_step(step.node_id, self.document.text())
@@ -411,9 +412,9 @@ impl VimHost for SessionHost {
                         self.cursor_offset = clamp_undo_cursor(
                             self.document.text(),
                             last.cursor().get(),
-                            into_insert,
+                            into_insert || start.is_some(),
                         );
-                        self.keep_selection_on_characters();
+                        self.restore_visual_start(start);
                         self.dirty_tracker.record_full_redraw();
                     }
                 }
@@ -2401,7 +2402,7 @@ impl VimSession<SessionHost> {
         // Without this, the primary selection can be stale after single-cursor
         // motions (the engine doesn't update selections when mc is inactive).
         let current = self.host().cursor_offset;
-        self.engine_mut().sync_primary_cursor(current);
+        self.engine_mut().follow_host_cursor(current);
 
         let (engine, host) = self.engine_and_host_mut();
         let ctx = crate::execution::MultiCursorContext {
@@ -2481,7 +2482,7 @@ impl VimSession<SessionHost> {
     /// so the search itself does not fail.
     pub fn select_all_occurrences(&mut self) -> Result<(), crate::errors::VimError> {
         let current = self.host().cursor_offset;
-        self.engine_mut().sync_primary_cursor(current);
+        self.engine_mut().follow_host_cursor(current);
 
         let (engine, host) = self.engine_and_host_mut();
         let ctx = crate::execution::MultiCursorContext {
@@ -2515,7 +2516,7 @@ impl VimSession<SessionHost> {
     /// cursor. Reaching this means every match is already selected.
     pub fn add_next_match(&mut self) -> Result<(), crate::errors::VimError> {
         let current = self.host().cursor_offset;
-        self.engine_mut().sync_primary_cursor(current);
+        self.engine_mut().follow_host_cursor(current);
 
         let search_pattern = self.engine().state().search().pattern().map(str::to_owned);
 

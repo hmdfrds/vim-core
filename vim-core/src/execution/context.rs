@@ -536,6 +536,9 @@ pub struct ExecutionContext<'ctx, D: Document> {
     pub state: &'ctx VimState,
     /// User-configurable options (tabstop, shiftwidth, etc.).
     pub options: &'ctx VimOptions,
+    /// Which of several cursors runs the command, from the top: its own part
+    /// of a register is read.
+    pub(crate) cursor_index: Option<usize>,
 }
 
 impl<'ctx, D: Document> ExecutionContext<'ctx, D> {
@@ -550,7 +553,13 @@ impl<'ctx, D: Document> ExecutionContext<'ctx, D> {
             input,
             state,
             options,
+            cursor_index: None,
         }
+    }
+
+    pub(crate) const fn with_cursor_index(mut self, index: usize) -> Self {
+        self.cursor_index = Some(index);
+        self
     }
 
     /// Convenience: get document reference.

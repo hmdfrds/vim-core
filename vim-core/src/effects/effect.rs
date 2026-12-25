@@ -946,6 +946,10 @@ pub enum Effect {
     /// Undo the last `count` changes. A change can take several nodes, and
     /// `steps` has one entry for each node: a host applies all of `steps` and
     /// does not count them.
+    ///
+    /// `g-` and `g+` leave Visual on. The host keeps the line and column its
+    /// selection starts at, or the last ones there are, and moves the other
+    /// end to the cursor. Both can be on the end of a line then.
     Undo {
         /// Number of changes to undo.
         count: u32,

@@ -99,6 +99,7 @@ mod multi_cursor_executor;
 #[cfg(test)]
 mod reach_tests;
 pub mod session_host;
+pub(crate) mod visual_start;
 pub use host_callbacks::HostCallbacks;
 pub use host_response::{
     CommandLineInfo, CursorShape, EditOp, HostResponse, MarkChangeInfo, ScrollInfo,

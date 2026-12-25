@@ -26,7 +26,7 @@ use crate::primitives::{Offset, RegisterName};
 use crate::state::InsertState;
 use smallvec::SmallVec;
 
-use super::per_cursor::PerCursorRegisterOverride;
+use super::per_cursor::{CursorEnd, PerCursorRegisterOverride};
 
 /// Whether `key`, which ended a mode, is the second one of `<C-\><C-n>` or
 /// `<C-\><C-g>`: neither ends a mode alone.
@@ -1246,7 +1246,7 @@ impl VimEngine {
         };
 
         // Track per-cursor deltas for CD path selection update.
-        let mut insert_cd_deltas: Option<Vec<(usize, crate::primitives::Offset, i64)>> = None;
+        let mut insert_cd_deltas: Option<Vec<CursorEnd>> = None;
 
         let effects = if self.state.multi_cursor().is_active() && is_insert_cd {
             // ── Per-cursor re-execution for CD insert commands ─────────
@@ -1527,7 +1527,17 @@ impl VimEngine {
             if let Some(is) = self.state.insert_state_mut() {
                 is.set_cursors(cursors, primary_head);
             }
-            insert_cd_deltas = Some(cursor_deltas);
+            insert_cd_deltas = Some(
+                cursor_deltas
+                    .into_iter()
+                    .map(|(index, head, delta)| CursorEnd {
+                        index,
+                        head,
+                        anchor: None,
+                        delta,
+                    })
+                    .collect(),
+            );
             all_effects.into_iter().collect()
         } else if self.state.multi_cursor().is_active() {
             // ── Algebraic rebase for PI insert commands (existing path) ─
@@ -1724,7 +1734,7 @@ impl VimEngine {
         // A line break can move a cursor past where the next one started,
         // so the cursors go by their order before the command.
         if let Some(ref deltas) = insert_cd_deltas {
-            super::per_cursor::update_selections_from_deltas(
+            super::per_cursor::update_selections_from_ends(
                 self.state.multi_cursor_mut().selections_mut(),
                 deltas,
                 false,
@@ -2832,26 +2842,6 @@ impl VimEngine {
             && !is_macro_replaying
             && !self.state.mode().is_visual();
 
-        // Multi-cursor: detect paste commands before execution consumes the command.
-        // If this is a paste with a multi-entry register, we'll fix up the
-        // replicated Insert effects after replication.
-        let paste_zip_content = {
-            let mc = self.state.multi_cursor();
-            if mc.is_active() {
-                detect_paste_zip_content(&command, &self.state, &self.resolved_options)
-            } else {
-                None
-            }
-        };
-
-        // Multi-cursor: capture range source for per-cursor range recomputation.
-        let range_source = self
-            .state
-            .multi_cursor()
-            .is_active()
-            .then(|| extract_range_source(&command))
-            .flatten();
-
         // ── Hybrid multi-cursor dispatch ────────────────────────────────
         //
         // Three paths:
@@ -2888,28 +2878,36 @@ impl VimEngine {
         };
         let use_per_cursor = mc_active && command.is_content_dependent() && !is_global_only;
 
-        // Track cursor deltas and register override from per-cursor execution.
-        let mut per_cursor_deltas: Option<Vec<(usize, Offset, i64)>> = None;
+        // Track cursor ends and register override from per-cursor execution.
+        let mut per_cursor_ends: Option<Vec<CursorEnd>> = None;
         let mut per_cursor_register: Option<PerCursorRegisterOverride> = None;
+        let mut appended_before = None;
         // Primary cursor's net byte delta, used to update selections on the
         // algebraic rebase path.
         let mut rebase_primary_net_delta: Option<i64> = None;
 
-        let (effects, primary_register_info) = if use_per_cursor {
+        let effects = if use_per_cursor {
             // ── Per-cursor re-execution path ────────────────────────
             let result =
                 self.execute_per_cursor(&command, &ctx, self.state.multi_cursor().selections());
-            per_cursor_deltas = Some(result.cursor_deltas);
+            per_cursor_ends = Some(result.cursor_ends);
+            self.whole_text_copies += result.text_copies;
+            // The effects append the text of the first cursor alone.
+            appended_before = result
+                .register_override
+                .iter()
+                .flat_map(|o| &o.pairs)
+                .find_map(|&(name, _)| {
+                    let own = name.to_lowercase();
+                    (own != name).then(|| (own, self.state.registers().get(own).cloned()))
+                });
             per_cursor_register = result.register_override;
-            let reg_info = extract_primary_register_info(result.effects.as_slice());
 
             // Materialise undo markers from the per-cursor intent.
             // This is the SINGLE WRAPPING POINT for per-cursor effects.
             let mut effect_vec: Vec<Effect> = result.effects.into_vec();
             UndoIntent::materialize_undo_markers(&mut effect_vec, &result.undo_intent);
-            let effects: Effects = effect_vec.into_iter().collect();
-
-            (effects, reg_info)
+            effect_vec.into_iter().collect()
         } else {
             // ── Single execution (primary cursor) ───────────────────
             let exec_ctx = ExecutionContext::new(ctx, &self.state, &self.resolved_options);
@@ -2917,13 +2915,6 @@ impl VimEngine {
 
             // Extract multi-cursor command before effects are moved.
             let mc_cmd_from_executor = executor_output.multi_cursor_command;
-
-            // Multi-cursor: capture primary register info before replication.
-            let primary_register_info = if mc_active {
-                extract_primary_register_info(executor_output.effects.as_slice())
-            } else {
-                None
-            };
 
             // Handle multi-cursor commands from gb/gB/gs actions.
             // These bypass normal replication — they modify cursor state directly.
@@ -3003,11 +2994,11 @@ impl VimEngine {
                     }
                 }
                 // Return mc_effects directly — no replication needed.
-                (mc_effects, primary_register_info)
+                mc_effects
             } else {
                 // Multi-cursor replication: algebraic rebase for PI commands,
                 // or single-cursor / global-only passthrough.
-                let effects = if mc_active && !is_global_only {
+                if mc_active && !is_global_only {
                     // Capture the primary net delta BEFORE replication. For PI
                     // commands, all cursor groups produce the same net delta.
                     rebase_primary_net_delta =
@@ -3016,23 +3007,14 @@ impl VimEngine {
                         ));
 
                     let mc = self.state.multi_cursor();
-                    let replicated = super::super::multi_cursor::replicate_effects_precise(
+                    super::super::multi_cursor::replicate_effects_precise(
                         &executor_output.effects,
                         mc.selections(),
                         &executor_output.undo_intent,
-                    );
-                    // Paste-zipping: replace Insert text in each cursor's group
-                    // with the corresponding register entry for per-cursor paste.
-                    if let Some(ref zip) = paste_zip_content {
-                        apply_paste_zip(&replicated, mc.selections(), zip)
-                    } else {
-                        replicated
-                    }
+                    )
                 } else {
                     executor_output.effects
-                };
-
-                (effects, primary_register_info)
+                }
             }
         };
 
@@ -3091,15 +3073,20 @@ impl VimEngine {
         // Multi-cursor selection update (algebraic rebase and per-cursor paths).
         // After process_effects_with_text and sticky column correction,
         // update selections so subsequent commands see correct positions.
-        if let Some(ref deltas) = per_cursor_deltas {
-            // Per-cursor re-execution path: use pre-computed deltas. A
-            // command that enters Insert mode leaves insert cursors.
-            let keep_anchors = !self.state.mode().is_insert() && !self.state.mode().is_replace();
-            super::per_cursor::update_selections_from_deltas(
+        if let Some(ref ends) = per_cursor_ends {
+            let areas = self.state.mode().is_visual_or_select();
+            super::per_cursor::update_selections_from_ends(
                 self.state.multi_cursor_mut().selections_mut(),
-                deltas,
-                keep_anchors,
+                ends,
+                areas,
             );
+            // The effects leave the host cursor on the first cursor.
+            let primary = self.state.multi_cursor().selections().primary().head();
+            if self.state.mode().is_normal()
+                && Self::last_cursor_in_effects(&response.effects).is_some_and(|at| at != primary)
+            {
+                response.effects.push(Effect::SetCursor { offset: primary });
+            }
         }
         if let (true, Some(text)) = (ends_visual, doc_text) {
             let cursor = result.last_cursor_offset.unwrap_or(input_cursor_offset);
@@ -3400,24 +3387,23 @@ impl VimEngine {
             // directly. This replaces the algebraic path's heuristic-based
             // register enrichment with exact per-cursor register text.
             for (name, content) in reg_override.pairs {
+                if let Some((own, before)) =
+                    appended_before.take_if(|(own, _)| *own == name.to_lowercase())
+                {
+                    let Some(before) = before else {
+                        self.state.registers_mut().set(own, content.clone());
+                        self.state
+                            .registers_mut()
+                            .set(crate::primitives::RegisterName::UNNAMED, content);
+                        continue;
+                    };
+                    self.state.registers_mut().set(own, before);
+                }
                 self.state.registers_mut().set(name, content);
             }
-        } else if let (Some(info), Some(text)) = (primary_register_info, doc_text) {
-            // Algebraic rebase path: enrich single-entry register with
-            // per-cursor text via range recomputation heuristic.
-            override_registers_with_multi_cursor_entries(
-                &mut self.state,
-                text,
-                &info,
-                range_source,
-                &self.resolved_options,
-            );
         }
 
         // Algebraic rebase selection update.
-        // Placed AFTER register override because that logic reads pre-edit
-        // selections to compute per-cursor register text from the T0 document.
-        //
         // This runs for ALL modes, including when the command transitions to
         // insert/replace mode (o/O/s/S). The insert-mode path
         // (execute_insert_command) manages selection updates for subsequent
@@ -3989,12 +3975,6 @@ fn correct_sticky_column_byte_to_vcol(
         state.set_sticky_column(Some(vcol));
     }
 }
-
-// Multi-cursor yank/paste helpers are in the `multi_cursor_yank` sibling module.
-use super::multi_cursor_yank::{
-    apply_paste_zip, detect_paste_zip_content, extract_primary_register_info, extract_range_source,
-    override_registers_with_multi_cursor_entries,
-};
 
 #[cfg(test)]
 mod tests {

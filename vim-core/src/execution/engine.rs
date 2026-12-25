@@ -40,7 +40,6 @@ mod macro_replay;
 mod mapping;
 mod mapping_reach;
 mod mode_dispatch;
-mod multi_cursor_yank;
 mod per_cursor;
 mod providers;
 mod public_api;
@@ -273,6 +272,12 @@ pub struct VimEngine {
     external_edit_undo: Option<(usize, String, usize)>,
     /// See [`set_selection_before_edit`](Self::set_selection_before_edit).
     selection_before_edit: Option<crate::primitives::SelectionRange>,
+    /// After an undo in Visual: the area the host gave before it, and its
+    /// start. A host that keeps offsets gives the same area again.
+    area_before_undo: Option<(
+        crate::primitives::SelectionRange,
+        super::visual_start::VisualStart,
+    )>,
 
     // ── Native Insert ────────────────────────────────────────────────
     /// Whether the host handles printable chars and Enter natively in insert
@@ -592,7 +597,33 @@ impl VimEngine {
     pub fn process<D: Document>(
         &mut self,
         key: KeyEvent,
-        ctx: InputContext<'_, D, Validated>,
+        mut ctx: InputContext<'_, D, Validated>,
+    ) -> Response {
+        let given = ctx.selection();
+        let text = ctx.doc().text();
+        self.area_before_undo = self
+            .area_before_undo
+            .filter(|&(old, _)| self.state.mode().is_visual_or_select() && given == Some(old));
+        if let Some((_, start)) = self.area_before_undo {
+            let area = start.area_to(text, ctx.cursor_offset_raw());
+            ctx = ctx.with_selection(area);
+        }
+        let area = ctx.selection();
+        let response = self.process_key(key, ctx);
+        let undone = |e: &Effect| matches!(e, Effect::Undo { .. } | Effect::Redo { .. });
+        if let (Some(given), Some(area)) = (given, area) {
+            if self.state.mode().is_visual_or_select() && response.effects.iter().any(undone) {
+                let start = super::visual_start::VisualStart::new(text, area);
+                self.area_before_undo = Some((given, start));
+            }
+        }
+        response
+    }
+
+    fn process_key<D: Document>(
+        &mut self,
+        key: KeyEvent,
+        mut ctx: InputContext<'_, D, Validated>,
     ) -> Response {
         self.selection_before_edit = None;
         if !self.fork_active {
@@ -620,7 +651,17 @@ impl VimEngine {
         // While typing, the host cursor follows the last cursor that moved,
         // which need not be the primary one.
         if !self.state.mode().is_insert() && !self.state.mode().is_replace() {
-            self.sync_primary_cursor(ctx.cursor_offset_raw());
+            self.follow_host_cursor(ctx.cursor_offset_raw());
+            let text = ctx.doc().text();
+            if let Some(primary) = self
+                .primary_of_several()
+                .filter(|primary| text.is_char_boundary(primary.head().get()))
+            {
+                ctx = ctx.with_cursor(primary.head());
+                if self.state.mode().is_visual_or_select() {
+                    ctx = ctx.with_selection(primary);
+                }
+            }
         }
 
         // Rebuild resolved-options cache if the host mutated options via `options_mut()`.

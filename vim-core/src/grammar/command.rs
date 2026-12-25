@@ -993,41 +993,17 @@ impl Command {
             // produces wrong results for all non-trivial motions.
             Self::Motion { .. } => true,
 
-            // Operator + motion: CD if the operator mutates text (Delete/Change
-            // produce range-width-dependent effects — different lines/words have
-            // different byte widths), reads content (case/format transforms), or
-            // the motion depends on content. Yank is PI because it only reads
-            // text for register content (handled by RangeSource override).
+            // An operator reads the lines of its own cursor for the range it
+            // changes and for the text a register gets. The operators the
+            // host runs keep the range of the primary cursor.
             Self::OperatorMotion {
                 operator, motion, ..
-            } => {
-                operator.is_mutating_text()
-                    || operator.is_content_reading()
-                    || motion.is_content_dependent()
-            }
-
-            // Operator + text object: always CD — text objects scan content
-            // to find boundaries.
+            } => operator.runs_at_each_cursor() || motion.is_content_dependent(),
             Self::OperatorTextObject { .. } => true,
-
-            // Linewise operator (dd/cc): CD if the operator mutates text
-            // (line byte widths differ per cursor) or reads content.
-            // yy is PI — range width is irrelevant for yank.
-            Self::OperatorLine { operator, .. } => {
-                operator.is_mutating_text() || operator.is_content_reading()
-            }
-
-            // Operator + mark: CD if the operator mutates text (distance
-            // from cursor to mark varies) or reads content.
-            Self::OperatorMark { operator, .. } => {
-                operator.is_mutating_text() || operator.is_content_reading()
-            }
-
-            // Operator on visual selection: CD if the operator mutates text
-            // (selection extents differ per cursor) or reads content.
-            Self::OperatorSelection { operator, .. } => {
-                operator.is_mutating_text() || operator.is_content_reading()
-            }
+            Self::OperatorLine { operator, .. }
+            | Self::OperatorMark { operator, .. }
+            | Self::OperatorSelection { operator, .. } => operator.runs_at_each_cursor(),
+            Self::YankTrimmed { .. } | Self::VisualTextObject { .. } => true,
 
             // Char command: CD if operator present (find distance varies by
             // content), Replace (reads grapheme width), or find/till (target
@@ -1081,16 +1057,14 @@ impl Command {
             ),
 
             // Mode switch, marks, visual, insert sub-commands, macros,
-            // select enter, visual text object: all position-independent.
+            // select enter: all position-independent.
             Self::ModeSwitch { .. }
             | Self::Mark { .. }
             | Self::Visual(_)
-            | Self::YankTrimmed { .. }
             | Self::Insert(_)
             | Self::InsertExit
             | Self::Macro(_)
-            | Self::SelectEnter { .. }
-            | Self::VisualTextObject { .. } => false,
+            | Self::SelectEnter { .. } => false,
         }
     }
 
@@ -2561,7 +2535,7 @@ mod tests {
     }
 
     #[test]
-    fn cd_visual_text_object_is_not_content_dependent() {
+    fn cd_visual_text_object_is_content_dependent() {
         let cmd = Command::VisualTextObject {
             count: NonZeroU32::MIN,
             textobject: TextObject {
@@ -2571,7 +2545,7 @@ mod tests {
             },
             register: None,
         };
-        assert!(!cmd.is_content_dependent());
+        assert!(cmd.is_content_dependent());
     }
 
     // ── OperatorMotion composition ──────────────────────────────────────
@@ -2616,8 +2590,8 @@ mod tests {
     }
 
     #[test]
-    fn cd_operator_motion_yank_pi() {
-        // Yank (non-reading) + PI motion → false
+    fn cd_operator_motion_yank() {
+        // Yank + PI motion → true
         let cmd = Command::OperatorMotion {
             count: NonZeroU32::MIN,
             register: None,
@@ -2625,7 +2599,7 @@ mod tests {
             motion: Motion::Down,
             force_type: None,
         };
-        assert!(!cmd.is_content_dependent());
+        assert!(cmd.is_content_dependent());
     }
 
     #[test]
@@ -2697,7 +2671,7 @@ mod tests {
     }
 
     #[test]
-    fn cd_operator_mark_non_reading() {
+    fn cd_operator_mark_yank() {
         let cmd = Command::OperatorMark {
             count: NonZeroU32::MIN,
             register: None,
@@ -2705,7 +2679,7 @@ mod tests {
             mark: crate::primitives::MarkName::new('a').unwrap(),
             mark_type: super::super::types::MarkType::JumpLine,
         };
-        assert!(!cmd.is_content_dependent());
+        assert!(cmd.is_content_dependent());
     }
 
     // ── OperatorSelection: depends on operator ──────────────────────────
@@ -3292,18 +3266,18 @@ mod tests {
             );
         }
 
-        // ── 4. yy — OperatorLine { Yank } → PI ─────────────────────────
+        // ── 4. yy: OperatorLine { Yank } → CD ─────────────────────────
         #[test]
-        fn yy_is_position_independent() {
+        fn yy_is_content_dependent() {
             let cmd = Command::OperatorLine {
                 count: NonZeroU32::MIN,
                 register: None,
                 operator: Operator::Yank,
             };
-            // Yank is not content-reading.
+            // The register gets each cursor's own line.
             assert!(
-                !cmd.is_content_dependent(),
-                "yy should be PI: Yank is not content-reading"
+                cmd.is_content_dependent(),
+                "yy should be CD: it yanks its own line"
             );
         }
 
@@ -3338,18 +3312,18 @@ mod tests {
             );
         }
 
-        // ── 7. p — Action { Put } → PI ─────────────────────────────────
+        // ── 7. p: Action { Put } → CD ─────────────────────────────────
         #[test]
-        fn put_is_position_independent() {
+        fn put_is_content_dependent() {
             let cmd = Command::Action {
                 count: NonZeroU32::MIN,
                 register: None,
                 action: Action::Put,
             };
-            // Put pastes from a register — doesn't read document text.
+            // A linewise put goes below the line, however long it is.
             assert!(
-                !cmd.is_content_dependent(),
-                "p should be PI: pastes from register"
+                cmd.is_content_dependent(),
+                "p should be CD: it goes below its own line"
             );
         }
 
@@ -3831,7 +3805,7 @@ mod tests {
                     motion: Motion::Down,
                     force_type: None,
                 },
-                false,
+                true,
             ),
             (
                 "dd (delete line)",
@@ -3849,7 +3823,7 @@ mod tests {
                     register: None,
                     operator: Operator::Yank,
                 },
-                false,
+                true,
             ),
             (
                 "p (put)",
@@ -3858,7 +3832,7 @@ mod tests {
                     register: None,
                     action: Action::Put,
                 },
-                false,
+                true,
             ),
             (
                 "u (undo)",

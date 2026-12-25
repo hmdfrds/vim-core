@@ -863,6 +863,7 @@ fn emergency_reset_field_inventory() {
         ref typed,
         ref external_edit_undo,
         ref selection_before_edit,
+        ref area_before_undo,
 
         // === PRESERVED fields (intentionally not cleared) ===
         ref keymap,
@@ -1085,7 +1086,7 @@ fn emergency_reset_field_inventory() {
     assert!(macro_anchor.is_none(), "macro_anchor must be cleared");
     assert!(!macro_jump_due && shift_edge.is_none());
     assert!(!replayed && !typed && external_edit_undo.is_none());
-    assert!(selection_before_edit.is_none());
+    assert!(selection_before_edit.is_none() && area_before_undo.is_none());
     let _ = whole_text_copies; // A running count (preserved).
     let _ = shadow_enabled; // User toggle for shadow execution.
     let _ = shadow; // Self-healing shadow document (preserved across reset).

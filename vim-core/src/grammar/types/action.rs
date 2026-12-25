@@ -128,6 +128,19 @@ impl Action {
         }
     }
 
+    /// Whether this action puts a register.
+    pub(crate) const fn is_put(&self) -> bool {
+        matches!(
+            self,
+            Self::Put
+                | Self::PutBefore
+                | Self::PutAfterCursorAfter
+                | Self::PutBeforeCursorAfter
+                | Self::PutIndentAfter
+                | Self::PutIndentBefore
+        )
+    }
+
     /// Whether this action reads document text to compute its effect.
     ///
     /// Content-dependent actions inspect characters, lines, or indentation
@@ -153,16 +166,17 @@ impl Action {
             | Self::BlockAppend
             | Self::RepeatSubstitute
             | Self::RepeatSubstituteGlobal
+            // A linewise put goes below the line, however long it is
+            | Self::Put
+            | Self::PutBefore
+            | Self::PutAfterCursorAfter
+            | Self::PutBeforeCursorAfter
             | Self::PutIndentAfter
             | Self::PutIndentBefore
             | Self::ShowFileInfo => true,
 
             // Position-independent: state or host operations
-            Self::Put
-            | Self::PutBefore
-            | Self::PutAfterCursorAfter
-            | Self::PutBeforeCursorAfter
-            | Self::Undo
+            Self::Undo
             | Self::Redo
             | Self::UndoLine
             | Self::JumpOlder
@@ -289,23 +303,23 @@ mod tests {
     // === Position-independent actions (false) ===
 
     #[test]
-    fn put_is_not_content_dependent() {
-        assert!(!Action::Put.is_content_dependent());
+    fn put_is_content_dependent() {
+        assert!(Action::Put.is_content_dependent());
     }
 
     #[test]
-    fn put_before_is_not_content_dependent() {
-        assert!(!Action::PutBefore.is_content_dependent());
+    fn put_before_is_content_dependent() {
+        assert!(Action::PutBefore.is_content_dependent());
     }
 
     #[test]
-    fn put_after_cursor_after_is_not_content_dependent() {
-        assert!(!Action::PutAfterCursorAfter.is_content_dependent());
+    fn put_after_cursor_after_is_content_dependent() {
+        assert!(Action::PutAfterCursorAfter.is_content_dependent());
     }
 
     #[test]
-    fn put_before_cursor_after_is_not_content_dependent() {
-        assert!(!Action::PutBeforeCursorAfter.is_content_dependent());
+    fn put_before_cursor_after_is_content_dependent() {
+        assert!(Action::PutBeforeCursorAfter.is_content_dependent());
     }
 
     #[test]
