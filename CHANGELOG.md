@@ -105,6 +105,13 @@
   nothing, so `p` gave E353.
 - `"Ayy` with several cursors adds each line to the part of its own cursor. Only
   the first cursor's part grew.
+- With several cursors, the keys of a mapping, a macro or `:normal` run at every
+  cursor when the host writes its own only after the call. `:nnoremap Q lx`
+  deleted the wrong character at the primary one.
+- A mapping that goes from several cursors back to one, as with `<Esc>`, goes on
+  at the primary one.
+- With several cursors, a mapping goes on where the answer to a host request, as
+  for `:.!sort`, put the primary cursor.
 
 - A command that changes the mappings leaves the keys behind it alone, as
   Vim's `do_map()` does. In `:nnoremap Q :nmap q j<CR>x` the `x` was lost. This

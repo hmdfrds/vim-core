@@ -82,6 +82,12 @@ pub trait VimHost: Document {
     fn capabilities(&self) -> HostCapabilitySet;
 
     /// Current cursor byte offset.
+    ///
+    /// With several cursors it is the head of the primary one, in Visual too:
+    /// never the end of an area as the host draws it. Before a typed key any
+    /// place without a cursor moves the primary one there. The replayed keys
+    /// of a mapping, a macro or `:normal` run at the engine's own cursors, so
+    /// the host can write its own when the call returns.
     fn cursor_offset(&self) -> usize;
 
     /// Apply a batch of effects to the host.
@@ -560,6 +566,7 @@ impl<H: VimHost> VimSession<H> {
         consumed: bool,
         host_requests: Vec<HostRequest>,
     ) -> ProcessResult {
+        self.engine.end_replay_pass();
         ProcessResult {
             consumed,
             host_requests,
@@ -1320,6 +1327,7 @@ impl<H: VimHost> VimSession<H> {
         {
             self.engine.count_text_copy();
             let host_text = self.host.text().to_owned();
+            self.engine.clamp_last_cursor(&host_text);
             self.engine.set_shadow_text(host_text);
         }
         if effects.iter().any(|e| matches!(e, Effect::UndoLine { .. })) {

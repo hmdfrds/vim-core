@@ -183,9 +183,11 @@ impl VimEngine {
     }
 
     /// Vim multi-cursor, Visual-block insert and bracketed paste type
-    /// through the engine.
+    /// through the engine. So does the last cursor of several, until the host
+    /// has it.
     pub(super) fn engine_types(&self) -> bool {
         self.state.multi_cursor().is_active()
+            || self.typeahead.own_cursor.last
             || self
                 .state
                 .insert_state()

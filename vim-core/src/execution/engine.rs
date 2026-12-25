@@ -609,7 +609,9 @@ impl VimEngine {
             ctx = ctx.with_selection(area);
         }
         let area = ctx.selection();
+        let several = self.state.multi_cursor().is_active();
         let response = self.process_key(key, ctx);
+        self.keep_last_cursor(several, &response.effects);
         let undone = |e: &Effect| matches!(e, Effect::Undo { .. } | Effect::Redo { .. });
         if let (Some(given), Some(area)) = (given, area) {
             if self.state.mode().is_visual_or_select() && response.effects.iter().any(undone) {
@@ -645,24 +647,8 @@ impl VimEngine {
             return Response::consumed_empty();
         }
 
-        // For an edit the drift gate finds, before the cursor below replaces it.
+        // For an edit the drift gate finds.
         self.selection_before_edit = self.primary_of_several();
-
-        // While typing, the host cursor follows the last cursor that moved,
-        // which need not be the primary one.
-        if !self.state.mode().is_insert() && !self.state.mode().is_replace() {
-            self.follow_host_cursor(ctx.cursor_offset_raw());
-            let text = ctx.doc().text();
-            if let Some(primary) = self
-                .primary_of_several()
-                .filter(|primary| text.is_char_boundary(primary.head().get()))
-            {
-                ctx = ctx.with_cursor(primary.head());
-                if self.state.mode().is_visual_or_select() {
-                    ctx = ctx.with_selection(primary);
-                }
-            }
-        }
 
         // Rebuild resolved-options cache if the host mutated options via `options_mut()`.
         if self.options_dirty {
@@ -687,14 +673,19 @@ impl VimEngine {
             };
 
             let drift = needs_check && self.shadow.as_ref().is_some_and(|s| s.text() != host_text);
+            let answered = self.typeahead.own_cursor.answered.take();
             if drift {
                 self.reconcile_drift(host_text, ctx.cursor_offset());
+                if let Some(cursor) = answered {
+                    self.sync_primary_cursor(cursor.get());
+                }
             }
 
             // Update stored generation for next call.
             self.shadow_generation = host_gen;
         }
         self.selection_before_edit = None;
+        ctx = self.at_primary_cursor(ctx);
         self.state.marks_mut().keep_on_characters(ctx.doc().text());
 
         // Increment monotonic keystroke counter for provenance tracking.

@@ -1186,22 +1186,12 @@ impl VimEngine {
             .filter(|_| formats_typed)
             .map(|_| result.effects.clone());
         if formats_typed && abbreviation.is_none() {
-            // The host cursor need not be the primary cursor yet: the
-            // per-cursor path below makes the cursor sitting at the host
-            // cursor the primary one, and only when no cursor sits there does
-            // the primary stand for the host cursor.
             let mc = self.state.multi_cursor();
-            let selections = mc.selections();
-            let host_is_a_cursor = selections.iter().any(|sr| sr.head().get() == cursor);
             let shares_line = mc.is_active()
                 && cursor_shares_line(
                     text,
                     cursor,
-                    selections
-                        .iter()
-                        .enumerate()
-                        .filter(|&(i, _)| host_is_a_cursor || i != selections.primary_index())
-                        .map(|(_, sr)| sr.head().get()),
+                    mc.selections().iter().map(|range| range.head().get()),
                 );
             if !shares_line {
                 let mut start = self
@@ -1260,25 +1250,6 @@ impl VimEngine {
             // with each cursor's offset against the T0 text. Effects are collected
             // in descending offset order so higher-offset edits don't
             // invalidate lower-offset positions when the host applies them.
-
-            // Sync the primary selection with the actual cursor. The host
-            // cursor can be another cursor than the primary one (it follows
-            // the last SetCursor applied), so when a cursor sits there it
-            // becomes the primary, as in the algebraic path below.
-            // Overwriting the primary head instead would put two cursors on
-            // the same offset.
-            let cursor_off = crate::primitives::Offset::new(cursor);
-            let selections = self.state.multi_cursor_mut().selections_mut();
-            if let Some(idx) = selections
-                .ranges()
-                .iter()
-                .position(|s| s.head() == cursor_off)
-            {
-                selections.set_primary_index(idx);
-            } else {
-                *selections.primary_mut() =
-                    crate::primitives::SelectionRange::insert_cursor(cursor_off);
-            }
 
             let selections = self.state.multi_cursor().selections().clone();
             let primary_offset = selections.primary().head().get();
@@ -1541,22 +1512,8 @@ impl VimEngine {
             all_effects.into_iter().collect()
         } else if self.state.multi_cursor().is_active() {
             // ── Algebraic rebase for PI insert commands (existing path) ─
-            // Sync the primary selection head with the actual cursor so that
-            // delta computation in replicate_effects_precise is correct.
             // After replication, update all selection heads from the replicated
             // SetCursor effects so subsequent keystrokes use correct deltas.
-            let cursor_off = crate::primitives::Offset::new(cursor);
-            let selections = self.state.multi_cursor_mut().selections_mut();
-            if let Some(idx) = selections
-                .ranges()
-                .iter()
-                .position(|s| s.head() == cursor_off)
-            {
-                selections.set_primary_index(idx);
-            } else {
-                *selections.primary_mut() =
-                    crate::primitives::SelectionRange::insert_cursor(cursor_off);
-            }
             let replicated = super::super::multi_cursor::replicate_effects_precise(
                 &result.effects,
                 self.state.multi_cursor().selections(),

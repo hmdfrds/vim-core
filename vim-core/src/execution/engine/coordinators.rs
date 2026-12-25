@@ -44,6 +44,17 @@ impl HostCoordinator {
     }
 }
 
+/// The primary cursor in a replay, before the host writes its own.
+#[derive(Clone, Copy, Default)]
+pub(super) struct OwnCursor {
+    /// Several cursors became one and the host has not written its own since:
+    /// the primary one is kept current and stands for the host cursor.
+    pub(in crate::execution::engine) last: bool,
+    /// Where the answer to a host request put the primary cursor, until the
+    /// next key finds the text the answer changed.
+    pub(in crate::execution::engine) answered: Option<crate::primitives::Offset>,
+}
+
 /// Unified key replay: typeahead buffer with per-key remap flags and
 /// macro replay frame stack for nested `@{reg}` invocations.
 #[derive(Clone)]
@@ -65,6 +76,8 @@ pub(super) struct TypeaheadCoordinator {
     /// The tags of the key the last `drain_next_key()` gave, taken with
     /// its flags.
     pub(in crate::execution::engine) last_drained_tags: crate::primitives::Tags,
+    /// What the primary cursor is while the host cursor is old.
+    pub(in crate::execution::engine) own_cursor: OwnCursor,
     /// What the last drained key stands for, when that is not the key.
     pub(in crate::execution::engine) last_drained_stroke:
         Option<Box<super::insert_redo::ReplayStroke>>,
@@ -96,6 +109,7 @@ impl TypeaheadCoordinator {
             macro_stack: Vec::new(),
             last_drained_flags: TypeaheadFlags::empty(),
             last_drained_tags: crate::primitives::Tags::new(),
+            own_cursor: OwnCursor::default(),
             last_drained_stroke: None,
             key_flags: TypeaheadFlags::empty(),
             stroke_note: None,

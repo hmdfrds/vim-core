@@ -72,7 +72,7 @@ fn line_range_of(text: &str, line: usize) -> (usize, usize) {
 /// When the undo cursor lands on a newline at end of a non-empty line,
 /// backs up to the last character before the newline, unless Insert or
 /// Replace restarts after `<C-o>` (`restart_edit`) or Visual is on.
-fn clamp_undo_cursor(text: &str, raw: usize, line_end: bool) -> usize {
+pub(crate) fn clamp_undo_cursor(text: &str, raw: usize, line_end: bool) -> usize {
     use crate::primitives::text_util::{prev_char_boundary, snap_to_char_boundary};
     if text.is_empty() {
         return 0;

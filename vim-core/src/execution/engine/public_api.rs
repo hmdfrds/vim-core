@@ -787,6 +787,10 @@ impl VimEngine {
     /// the host's actual cursor. Called by hosts that move their own carets
     /// directly (e.g. a host-level Ctrl+D keybinding) where the engine's
     /// primary cursor is stale because that path bypasses `process_key`.
+    ///
+    /// `offset` is the cursor itself, in Visual too: never the end of an area
+    /// as the host draws it. The primary cursor moves there and loses its
+    /// area, the other cursors stay.
     pub fn sync_primary_cursor(&mut self, offset: usize) {
         let primary = self.state.multi_cursor_mut().selections_mut().primary_mut();
         *primary = crate::primitives::SelectionRange::insert_cursor(
@@ -803,6 +807,94 @@ impl VimEngine {
         if cursors.len() == 1 || cursors.iter().all(|range| range.head() != head) {
             self.sync_primary_cursor(offset);
         }
+    }
+
+    /// `ctx` with its cursor, and in Visual its area, at the primary cursor
+    /// when there are several. The one place that decides where that is: the
+    /// host can move it before a typed key. A replayed key runs at the
+    /// engine's own cursors, as the host may write its own after the replay.
+    pub(super) fn at_primary_cursor<'a, D: crate::document::Document>(
+        &mut self,
+        ctx: super::InputContext<'a, D, super::Validated>,
+    ) -> super::InputContext<'a, D, super::Validated> {
+        let replayed = !self.typeahead.last_drained_flags.is_empty();
+        self.typeahead.own_cursor.last &= replayed;
+        let several = self.state.multi_cursor().is_active();
+        let text = ctx.doc().text();
+        let head = self.state.multi_cursor().selections().primary().head();
+        let own = replayed && (several || self.typeahead.own_cursor.last);
+        if !own {
+            self.follow_host_cursor(ctx.cursor_offset_raw());
+        } else if !text.is_char_boundary(head.get()) {
+            // The host changed the text itself, in answer to a request.
+            let at = crate::primitives::text_util::snap_to_char_boundary(text, head.get());
+            self.sync_primary_cursor(at);
+        }
+        if !several && !own {
+            return ctx;
+        }
+        let primary = *self.state.multi_cursor().selections().primary();
+        let ctx = ctx.with_cursor(primary.head());
+        if self.state.mode().is_visual_or_select() {
+            ctx.with_selection(primary)
+        } else {
+            ctx
+        }
+    }
+
+    /// Follow the last cursor of `several` through `effects`, until the host
+    /// writes its own.
+    pub(super) fn keep_last_cursor(&mut self, several: bool, effects: &[crate::effects::Effect]) {
+        use crate::effects::Effect;
+        use crate::primitives::SelectionRange;
+        if self.state.multi_cursor().is_active() {
+            self.typeahead.own_cursor.last = false;
+            return;
+        }
+        if several {
+            self.typeahead.own_cursor.last = true;
+            return;
+        }
+        if !self.typeahead.own_cursor.last {
+            return;
+        }
+        let visual = self.state.mode().is_visual_or_select();
+        let mut cursor = *self.state.multi_cursor().selections().primary();
+        for effect in effects {
+            cursor = match effect {
+                Effect::SetCursor { offset } if visual => {
+                    SelectionRange::new(cursor.anchor(), *offset)
+                }
+                Effect::SetCursor { offset } => SelectionRange::insert_cursor(*offset),
+                Effect::SetSelection { anchor, head, .. } => SelectionRange::new(*anchor, *head),
+                Effect::ClearSelection => SelectionRange::insert_cursor(cursor.head()),
+                Effect::Undo { steps, .. } | Effect::Redo { steps, .. } => match steps.last() {
+                    Some(step) => SelectionRange::insert_cursor(step.cursor()),
+                    None => cursor,
+                },
+                _ => cursor,
+            };
+        }
+        *self.state.multi_cursor_mut().selections_mut().primary_mut() = cursor;
+    }
+
+    /// Put the last cursor of several where an undo to `text` leaves a cursor.
+    pub(crate) fn clamp_last_cursor(&mut self, text: &str) {
+        if !self.typeahead.own_cursor.last {
+            return;
+        }
+        let head = self.state.multi_cursor().selections().primary().head();
+        let line_end = self.state.mode() != crate::primitives::Mode::Normal
+            || self.state.return_to() != crate::primitives::ReturnTo::None;
+        let at = crate::execution::session_host::clamp_undo_cursor(text, head.get(), line_end);
+        if at != head.get() {
+            self.sync_primary_cursor(at);
+        }
+    }
+
+    /// The host writes its cursors now, or has.
+    pub(crate) const fn end_replay_pass(&mut self) {
+        self.typeahead.own_cursor.last = false;
     }
 
     // ─── Option Override API ──────────────────────────────────────────
@@ -2174,6 +2266,7 @@ impl VimEngine {
         self.host.source_depths.clear();
         self.end_file_holds();
         self.typeahead.last_drained_flags = super::typeahead::TypeaheadFlags::empty();
+        self.typeahead.own_cursor = super::coordinators::OwnCursor::default();
         // Apply configurable default mode (state.reset() sets Normal; override if needed)
         let default_mode = self.resolved_options.default_mode();
         if !default_mode.is_normal() {
