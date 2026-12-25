@@ -15,7 +15,7 @@ use crate::execution::executor_ex;
 use crate::execution::{InputContext, Validated};
 use crate::grammar::Command;
 use crate::keymap::MappingEntry;
-use crate::primitives::Direction;
+use crate::primitives::{Direction, Offset};
 use crate::primitives::{Mode, SearchDirection};
 use crate::primitives::{Tags, TrustTag};
 use crate::state::VimState;
@@ -123,6 +123,30 @@ impl VimEngine {
         effects
     }
 
+    /// End the Visual mode `session` came from as `:` does. The effects are
+    /// already in the state. Also returns the cursor.
+    pub(super) fn end_visual_for_command_line<D: Document>(
+        &mut self,
+        session: CommandLineSession,
+        ctx: &InputContext<'_, D, Validated>,
+    ) -> Option<(Effects, Offset)> {
+        let visual_type = session.entered_from_mode.visual_type()?;
+        let text = ctx.doc().text();
+        let (mut effects, cursor) = crate::commands::visual::mode::exit_for_command_line(
+            text,
+            visual_type,
+            &ctx.selection()?,
+            self.options.tabstop(),
+        );
+        crate::execution::effect_processor::sync_effects_with_text(
+            &mut self.state,
+            &mut self.parser,
+            effects.as_mut_slice(),
+            Some(text),
+        );
+        Some((effects, cursor))
+    }
+
     pub(super) fn execute_ex_command_line<D: Document>(
         &mut self,
         input: &str,
@@ -141,16 +165,18 @@ impl VimEngine {
             ctx.cursor_pos().line().get(),
         );
 
-        let mut prefix_effects = visual_exit_effects(ctx.selection());
+        let (mut prefix_effects, ctx) = match self.end_visual_for_command_line(session, &ctx) {
+            Some((effects, cursor)) => (effects, ctx.with_cursor(cursor)),
+            None => (Effects::new(), ctx),
+        };
         // Clear any inccommand preview before executing the real command
         if self.options.inccommand_enabled() {
             prefix_effects.extend(Effects::new().clear_substitute_preview());
         }
-        crate::execution::effect_processor::sync_effects_with_text(
+        crate::execution::effect_processor::sync_effects(
             &mut self.state,
             &mut self.parser,
             prefix_effects.as_mut_slice(),
-            Some(ctx.doc().text()),
         );
         let mut effects = prefix_effects;
         effects.extend(self.begin_last_line(&register_command, tags));
@@ -797,11 +823,4 @@ fn selection_line_range(
     let start = line_of(text, selection.start().get()) + 1;
     let end = line_of(text, selection.end().get()) + 1;
     (start.min(end), start.max(end))
-}
-
-fn visual_exit_effects(selection: Option<crate::primitives::SelectionRange>) -> Effects {
-    match selection {
-        Some(sel) => ex_effects::visual_exit_marks(&sel),
-        None => Effects::new(),
-    }
 }

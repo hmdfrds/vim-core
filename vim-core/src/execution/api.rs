@@ -112,11 +112,11 @@ impl<'a> VimApi<'a> {
         RegisterView::new(self.engine.state().registers())
     }
 
-    /// Read-only view over mark storage.
+    /// Read-only view over the marks, as commands read them.
     #[inline]
     #[must_use]
-    pub const fn marks(&self) -> MarkView<'a> {
-        MarkView::new(self.engine.state().marks())
+    pub fn marks(&self) -> MarkView<'a> {
+        MarkView::read_in(self.engine.state(), self.host.text())
     }
 
     /// Read-only view over effective Vim options.

@@ -307,8 +307,6 @@ fn a_host_edit_in_visual_is_undone_as_an_operator() {
         for older in ["", "ggviw<Esc>2G06l"] {
             let start = || {
                 let mut s = TestSession::new(AREAS);
-                // `$` and `<Esc>` leave the cursor on the line break.
-                s.disable_invariants();
                 s.feed(older).feed(select);
                 s
             };
@@ -370,14 +368,11 @@ fn undo_of_a_host_edit_in_visual_restores_the_area_before_it() {
         ("no text", &[(3, 3, "")]),
     ];
     for select in ["viw", "vb", "vj", "vk", "V", "Vk", "<C-v>jl", "<C-v>j$"] {
-        // `$` and `<Esc>` leave the cursor on the line break.
         let mut s = TestSession::new(AREAS);
-        s.disable_invariants();
         s.feed(select).feed("~u");
         let typed = (visual_marks(&s), gv_area(&mut s));
         for (name, edits) in edits {
             let mut s = TestSession::new(AREAS);
-            s.disable_invariants();
             s.feed("Gviw<Esc>2G06l").feed(select);
             let selection = selected(&s);
             host_makes(&mut s, edits, |engine| {

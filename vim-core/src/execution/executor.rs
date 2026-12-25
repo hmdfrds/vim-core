@@ -275,10 +275,15 @@ fn execute_raw<D: Document>(command: Command, ctx: &ExecutionContext<'_, D>) -> 
                 }
             }
 
-            let Some(mark_val) = ctx.state.marks().get(mark) else {
+            let Some(mark_val) = ctx.state.mark_in(mark, text) else {
                 return mark_not_set(mark, text, cursor, ctx.options);
             };
-            let mark_offset = mark_val.offset().get();
+            // normal.c `nv_cursormark()`: `check_cursor()`.
+            let mark_offset = if keeps_past_end(ctx.options) {
+                mark_val.offset().get()
+            } else {
+                crate::commands::helpers::normal_cursor(text, mark_val.offset().get())
+            };
             // In Neovim, operator+mark (y'a, d`b) pushes to jumplist when the
             // mark target is on a different line (mark motions are jump motions).
             // Push the pre-operator cursor position.
@@ -640,7 +645,7 @@ fn execute_raw<D: Document>(command: Command, ctx: &ExecutionContext<'_, D>) -> 
                 }
             }
 
-            let target_mark = ctx.state.marks().get(mark);
+            let target_mark = ctx.state.mark_in(mark, text);
             if target_mark.is_none() && mark_type != MarkType::Set {
                 return mark_not_set(mark, text, cursor, ctx.options);
             }
@@ -1382,9 +1387,21 @@ fn execute_visual_command<D: Document>(cmd: &Command, ctx: &ExecutionContext<'_,
         end_mark.map_or(0, Mark::past_end),
     );
     visual_ctx.tabstop = ctx.options.tabstop();
+    visual_ctx.curswant = ctx.state.sticky_column();
+    // An Insert to restart keeps the cursor past the end too.
+    let restarts = ctx.state.return_to().target_mode();
+    visual_ctx.past_end_after = keeps_past_end(ctx.options)
+        || restarts.is_some_and(|mode| mode.is_insert() || mode.is_replace());
     visual_ctx.fold_provider = ctx.providers().fold;
 
     dispatch_visual(cmd, &visual_ctx).effects
+}
+
+/// Whether 'virtualedit' lets the cursor stay past the last character. The
+/// virtual column `all` gives it there is the line break here.
+fn keeps_past_end(options: &crate::primitives::VimOptions) -> bool {
+    let virtualedit = options.virtualedit();
+    virtualedit.contains("onemore") || virtualedit.contains("all")
 }
 
 /// A window command from Visual mode ends Visual first, as `do_window()`
@@ -1396,7 +1413,7 @@ fn leave_visual_first<D: Document>(ctx: &ExecutionContext<'_, D>, window: Effect
     if !ctx.state.mode().is_visual() {
         return window;
     }
-    let mut effects = execute_visual_command(&Command::Visual(VisualKind::Exit), ctx);
+    let mut effects = execute_visual_command(&Command::Visual(VisualKind::ExitKeepCurswant), ctx);
     effects.extend(window);
     effects
 }

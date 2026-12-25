@@ -36,7 +36,7 @@ impl Parser {
         // v/V/Ctrl-V — visual mode switching (single source of truth: visual_type_from_key)
         if let Some(requested_type) = super::helpers::visual_type_from_key(key) {
             return if requested_type == current_type {
-                GrammarResult::Execute(Command::Visual(VisualKind::Exit))
+                GrammarResult::Execute(Command::Visual(VisualKind::ExitKeepCurswant))
             } else {
                 GrammarResult::Execute(Command::Visual(VisualKind::Switch {
                     visual_type: requested_type,
@@ -320,7 +320,7 @@ mod tests {
         let result = p.handle_visual(key('v'), KeyClass::ModeSwitch, VisualType::Char);
         assert!(matches!(
             result,
-            GrammarResult::Execute(Command::Visual(VisualKind::Exit))
+            GrammarResult::Execute(Command::Visual(VisualKind::ExitKeepCurswant))
         ));
 
         // v in line mode -> switch to char
@@ -341,7 +341,7 @@ mod tests {
         let result = p.handle_visual(key('V'), KeyClass::ModeSwitch, VisualType::Line);
         assert!(matches!(
             result,
-            GrammarResult::Execute(Command::Visual(VisualKind::Exit))
+            GrammarResult::Execute(Command::Visual(VisualKind::ExitKeepCurswant))
         ));
 
         // V in char mode -> switch to line
@@ -362,7 +362,7 @@ mod tests {
         let result = p.handle_visual(ctrl_key('v'), KeyClass::ModeSwitch, VisualType::Block);
         assert!(matches!(
             result,
-            GrammarResult::Execute(Command::Visual(VisualKind::Exit))
+            GrammarResult::Execute(Command::Visual(VisualKind::ExitKeepCurswant))
         ));
 
         // Ctrl-V in char mode -> switch to block

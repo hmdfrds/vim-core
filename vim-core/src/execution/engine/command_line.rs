@@ -486,19 +486,31 @@ impl VimEngine {
         response
     }
 
-    pub(super) fn cancel_command_line(&mut self) -> Response {
+    pub(super) fn command_line_from_visual(&self) -> bool {
+        self.command_line_session
+            .is_some_and(|session| session.entered_from_mode.is_visual())
+    }
+
+    pub(super) fn cancel_command_line<D: Document>(
+        &mut self,
+        ctx: &InputContext<'_, D, Validated>,
+    ) -> Response {
         let session = self.command_line_session;
         let sync_req = self.sync_command_line_request();
         self.command_line_session = None;
         self.parser.reset();
         self.state.command_line_mut().clear();
-        // Return to visual mode if command-line was entered from visual ':'
+        // `:` has ended Visual, a search has not.
+        let is_ex = |prompt| matches!(prompt, CommandLinePrompt::Ex | CommandLinePrompt::ExVisual);
+        let visual_exit = session
+            .filter(|session| is_ex(session.prompt))
+            .and_then(|session| self.end_visual_for_command_line(session, ctx));
         let return_mode = match session {
-            Some(s) if s.entered_from_mode.is_visual() => s.entered_from_mode,
+            Some(s) if s.entered_from_mode.is_visual() && !is_ex(s.prompt) => s.entered_from_mode,
             _ => Mode::Normal,
         };
         self.state.set_mode(return_mode);
-        let effects = match session {
+        let mut effects = match session {
             Some(session)
                 if matches!(
                     session.prompt,
@@ -521,6 +533,9 @@ impl VimEngine {
             }
             _ => ex_effects::cancel_command_line(return_mode),
         };
+        if let Some((exit, _)) = visual_exit {
+            effects.extend(exit);
+        }
         let mut response = Response::with_effects(effects);
         response.host_requests.push(sync_req);
         response

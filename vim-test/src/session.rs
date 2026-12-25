@@ -350,7 +350,7 @@ impl TestSession {
             visual_type: None,
             selection_anchor: selection_anchor(&self.inner),
             registers: capture_registers(self.inner.engine()),
-            marks: capture_marks(self.inner.engine()),
+            marks: capture_marks(self.inner.engine(), self.text()),
             search_pattern: self.search_pattern().map(|s| s.to_string()),
             search_direction: match self.search_direction() {
                 SearchDirection::Forward => Some("Forward".to_string()),
@@ -468,7 +468,7 @@ fn capture_registers(engine: &vim_core::execution::VimEngine) -> HashMap<String,
     registers
 }
 
-fn capture_marks(engine: &vim_core::execution::VimEngine) -> HashMap<String, usize> {
+fn capture_marks(engine: &vim_core::execution::VimEngine, text: &str) -> HashMap<String, usize> {
     use vim_core::primitives::MarkName;
 
     let mut marks_map = HashMap::new();
@@ -476,7 +476,7 @@ fn capture_marks(engine: &vim_core::execution::VimEngine) -> HashMap<String, usi
 
     for c in 'a'..='z' {
         if let Some(mn) = MarkName::new(c) {
-            if let Some(mark) = state.marks().get(mn) {
+            if let Some(mark) = state.mark_in(mn, text) {
                 marks_map.insert(c.to_string(), mark.offset().get() + mark.past_end());
             }
         }
@@ -484,7 +484,7 @@ fn capture_marks(engine: &vim_core::execution::VimEngine) -> HashMap<String, usi
 
     for c in ['[', ']', '<', '>', '.', '^'] {
         if let Some(mn) = MarkName::new(c) {
-            if let Some(mark) = state.marks().get(mn) {
+            if let Some(mark) = state.mark_in(mn, text) {
                 marks_map.insert(c.to_string(), mark.offset().get() + mark.past_end());
             }
         }
@@ -569,8 +569,12 @@ pub fn run_per_test_invariants(session: &HostSession) {
     let cursor = session.cursor_offset();
     let mode = session.mode();
 
-    // 6. Cursor not on '\n' in Normal mode (unless line is empty)
+    // 6. Cursor not on '\n' in Normal mode (unless line is empty or
+    //    'virtualedit' lets it)
+    let virtualedit = session.engine().options().virtualedit();
     if mode == Mode::Normal
+        && !virtualedit.contains("onemore")
+        && !virtualedit.contains("all")
         && !text.is_empty()
         && cursor < text.len()
         && text.as_bytes()[cursor] == b'\n'

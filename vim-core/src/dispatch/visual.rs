@@ -45,6 +45,7 @@ pub fn dispatch_visual(cmd: &Command, ctx: &VisualContext<'_>) -> CommandResult 
             mode::enter(ctx, *visual_type, *count)
         }
         Command::Visual(VisualKind::Exit) => mode::exit(ctx),
+        Command::Visual(VisualKind::ExitKeepCurswant) => mode::exit_keep_curswant(ctx),
         Command::Visual(VisualKind::Switch { visual_type }) => mode::switch(ctx, *visual_type),
         Command::Visual(VisualKind::SwapEnds) => mode::swap_ends(ctx),
         Command::Visual(VisualKind::SwapCorner) => mode::swap_corner(ctx),

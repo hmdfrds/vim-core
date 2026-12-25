@@ -255,8 +255,10 @@ pub enum VisualKind {
         /// Optional count for scaling previous visual selection (`3v`).
         count: Option<u32>,
     },
-    /// Exit visual mode (`Esc`, same-mode key).
+    /// Exit visual mode (`Esc`).
     Exit,
+    /// Exit visual mode and keep curswant (same-mode key).
+    ExitKeepCurswant,
     /// Switch visual mode type (`V` in char visual, etc.).
     Switch {
         /// The visual type to switch to.

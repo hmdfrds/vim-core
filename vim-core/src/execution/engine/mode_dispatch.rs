@@ -16,7 +16,9 @@ use crate::execution::trace::TraceEvent;
 use crate::execution::{
     ExecutionContext, HostRequest, InputContext, PipelineError, PlannedAction, Validated,
 };
-use crate::grammar::{Command, CommandLineIntent, GrammarResult, InsertKind, PrefixCommand};
+use crate::grammar::{
+    Command, CommandLineIntent, GrammarResult, InsertKind, PrefixCommand, VisualKind,
+};
 use crate::mode::{CommandLineResult, InsertMode, ModeAction};
 use crate::primitives::byte_delta;
 use crate::primitives::{Mode, StickyTarget};
@@ -272,6 +274,17 @@ impl VimEngine {
                     self.state.set_dot_reads_old_record(false);
                     self.parser.restore_previous_command();
                 }
+                if new_mode == Mode::Normal && mode.is_visual_or_select() {
+                    let exit = Command::Visual(VisualKind::ExitKeepCurswant);
+                    let text = ctx.doc().text();
+                    return self
+                        .execute_effect_plan(exit, false, ctx)
+                        .unwrap_or_else(|err| self.fail_command(&err, Some((text, 0))));
+                }
+                // The command line of a Visual mode: getcmdline() returns NULL.
+                if new_mode == Mode::Normal && self.command_line_from_visual() {
+                    return self.cancel_command_line_at(&ctx);
+                }
                 let intent = if new_mode == Mode::CommandLine {
                     self.parser.take_command_line_intent()
                 } else {
@@ -427,7 +440,7 @@ impl VimEngine {
         &mut self,
         ctx: &InputContext<'_, D, Validated>,
     ) -> Response {
-        let mut response = self.cancel_command_line();
+        let mut response = self.cancel_command_line(ctx);
         self.return_after_command_line(&mut response, ctx.doc().text(), ctx.cursor_offset().get());
         response
     }
@@ -2590,7 +2603,7 @@ impl VimEngine {
                 self.run_tags.window.get_or_insert_default().extend(&tags);
 
                 // Cancel the active command-line session (returns to normal mode)
-                let mut response = self.cancel_command_line();
+                let mut response = self.cancel_command_line(&ctx);
 
                 // Append the OpenCommandWindow effect
                 response

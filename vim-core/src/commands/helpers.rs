@@ -950,6 +950,18 @@ pub fn curswant_of(text: &str, offset: usize, tabstop: usize) -> usize {
     }
 }
 
+/// Where a Normal-mode cursor at `offset` stays: on the last character of a
+/// line it is past the end of (Vim's `check_cursor_col()`).
+pub(crate) fn normal_cursor(text: &str, offset: usize) -> usize {
+    let start = line_start_for_offset(text, offset);
+    let end = line_end_for_offset(text, offset);
+    if offset >= end && end > start {
+        prev_char_boundary(text, end)
+    } else {
+        offset
+    }
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // Block Selection Geometry
 // ═══════════════════════════════════════════════════════════════════════════════

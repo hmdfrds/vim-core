@@ -1997,15 +1997,14 @@ impl VimSession<SessionHost> {
     // 9. Mark access
     // ─────────────────────────────────────────────────────────────────────
 
-    /// Get the position of a mark by name.
+    /// Get the position of a mark by name, as a command reads it.
     #[must_use]
     pub fn get_mark(&self, name: char) -> Option<usize> {
         use crate::primitives::MarkName;
         let mark_name = MarkName::new(name)?;
         self.engine()
             .state()
-            .marks()
-            .get(mark_name)
+            .mark_in(mark_name, self.text())
             .map(|m| m.offset().get())
     }
 

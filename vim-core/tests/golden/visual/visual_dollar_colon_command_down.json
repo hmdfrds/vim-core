@@ -1,0 +1,32 @@
+{
+  "nvim_version": "vim-9.1-source",
+  "generated_at": "0",
+  "input": {
+    "text": "abc\ndefgh",
+    "cursor": [
+      0,
+      1
+    ],
+    "mode": "Normal",
+    "keys": "v$:nohlsearch<CR>j"
+  },
+  "expected": {
+    "text": "abc\ndefgh",
+    "cursor_offset": 5,
+    "cursor_line": 1,
+    "cursor_col": 1,
+    "mode": "Normal",
+    "registers": {},
+    "marks": {
+      "<": 1,
+      ">": 3
+    },
+    "window": {
+      "topline": 1,
+      "botline": 2,
+      "height": 22,
+      "width": 80
+    },
+    "curswant": 1
+  }
+}

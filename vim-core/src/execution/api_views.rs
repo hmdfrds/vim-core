@@ -16,7 +16,7 @@ use crate::primitives::{
     MarkName, Mode, MotionType, Offset, RegisterContent, RegisterName, SearchDirection,
     SelectionShape, VarScope, VimOptions, VimValue,
 };
-use crate::state::{Marks, Registers, VariableStore};
+use crate::state::{Marks, Registers, VariableStore, VimState};
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Search result types
@@ -699,14 +699,31 @@ impl<'a> RegisterView<'a> {
 pub struct MarkView<'a> {
     /// The mark storage.
     marks: &'a Marks,
+    /// The state and text to read a mark in as a command does.
+    read_in: Option<(&'a VimState, &'a str)>,
 }
 
 impl<'a> MarkView<'a> {
-    /// Create a new mark view.
+    /// Create a view of the marks as they are stored: `'<` and `'>` with the
+    /// columns `gv` needs after linewise Visual.
     #[inline]
     #[must_use]
     pub const fn new(marks: &'a Marks) -> Self {
-        Self { marks }
+        Self {
+            marks,
+            read_in: None,
+        }
+    }
+
+    /// Create a view of the marks as commands read them in `text`
+    /// ([`VimState::mark_in`]).
+    #[inline]
+    #[must_use]
+    pub const fn read_in(state: &'a VimState, text: &'a str) -> Self {
+        Self {
+            marks: state.marks(),
+            read_in: Some((state, text)),
+        }
     }
 
     /// Get the byte offset of a mark by name character (e.g., `'a'`, `'<'`).
@@ -716,7 +733,12 @@ impl<'a> MarkView<'a> {
     #[must_use]
     pub fn get(&self, name: char) -> Option<usize> {
         let mn = MarkName::new(name)?;
-        self.marks.get(mn).map(|m| m.offset().get())
+        self.read_in
+            .map_or_else(
+                || self.marks.get(mn),
+                |(state, text)| state.mark_in(mn, text),
+            )
+            .map(|m| m.offset().get())
     }
 
     /// Whether a mark with the given name is currently set.
@@ -890,7 +912,8 @@ impl<'a> StateView<'a> {
         RegisterView::new(self.engine.state().registers())
     }
 
-    /// View over mark storage.
+    /// View over mark storage. `VimApi::marks()` reads `'<` and `'>` as
+    /// commands do.
     #[inline]
     #[must_use]
     pub const fn marks(&self) -> MarkView<'a> {
