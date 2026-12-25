@@ -29,10 +29,9 @@
   It used to go back to Visual.
 - With several cursors, the end of Visual moves every cursor on its own line.
   Each steps back from its line break, or not at all, and keeps no selection
-  for the next Visual. After `:` a cursor that is not the primary one stays
-  where it is, or goes to the first column after `V`: the engine does not know
-  where its area starts. The effects set the primary cursor only, so read the
-  others from `VimState::multi_cursor()`.
+  for the next Visual. `:` puts each at the start of its own area. The effects
+  set the primary cursor only, so read the others from
+  `VimState::multi_cursor()`.
 - `:` in Visual works on the area it was typed on when the host reports no
   selection later. It used to run on the line of the cursor, and Visual ended
   without `'<`, `'>` and `gv`.
@@ -52,6 +51,24 @@
   Visual area of the buffer. The undo wiped the area. It now stays, on its
   line, as in Vim's `u_undoredo()`. This is so for a host that moves the tree
   too, and for changes of several nodes.
+
+- With several cursors, yanks and puts work at each cursor as they do with one.
+  `yyp`, `ddp`, `yygp`, `yy]p` and `Vyp` put the text into the middle of
+  another line when the lines had different lengths, and with a cursor on the
+  last line a host could get an edit past the end of the text. Each cursor
+  now puts its own part of the register: the lines it yanked or deleted
+  itself, or all of the text when it came from elsewhere.
+- Deletions that meet no longer lose text. `dd` with cursors on the last two
+  lines deleted one of them. `ddp` with cursors on lines next to each other put
+  back only the first. Both cursors are on one line then and are one cursor,
+  which puts all the lines.
+- `y`, `d`, `c` and `p` in Visual take the area of each cursor. `vld` and
+  `viwd` deleted one character at the first cursor, since a host that reports
+  no selection reset its area at each key. Text objects such as `iw` are
+  looked up at each cursor. `Vy` with a host that reports no selection yanked
+  nothing, so `p` gave E353.
+- `"Ayy` with several cursors adds each line to the part of its own cursor. Only
+  the first cursor's part grew.
 
 - A command that changes the mappings leaves the keys behind it alone, as
   Vim's `do_map()` does. In `:nnoremap Q :nmap q j<CR>x` the `x` was lost. This

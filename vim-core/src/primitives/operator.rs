@@ -459,6 +459,11 @@ impl Operator {
         matches!(self, Self::Delete | Self::Change)
     }
 
+    /// Whether several cursors run this operator each on its own text.
+    pub(crate) const fn runs_at_each_cursor(self) -> bool {
+        self.is_mutating_text() || self.is_content_reading() || matches!(self, Self::Yank)
+    }
+
     /// Check if this operator is destructive (deletes or changes text content).
     ///
     /// Used by `compose()` to reject invalid combinations.

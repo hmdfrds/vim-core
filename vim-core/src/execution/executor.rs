@@ -559,6 +559,19 @@ fn execute_raw<D: Document>(command: Command, ctx: &ExecutionContext<'_, D>) -> 
             }
 
             let cursor_offset = Offset::new(cursor);
+            let content = ctx
+                .state
+                .registers()
+                .get_aliased(register.unwrap_or(RegisterName::UNNAMED), ctx.options)
+                .map(|content| content.for_cursor(ctx.cursor_index));
+            // Another cursor yanked, and this one had nothing to.
+            if action.is_put()
+                && ctx.cursor_index.is_some()
+                && ctx.selection().is_none()
+                && content.as_ref().is_some_and(|c| c.text().is_empty())
+            {
+                return Effects::new();
+            }
             let mut action_ctx = ActionContext::from_text_and_cursor(text, cursor_offset, count)
                 .with_shift_width(ctx.options.shiftwidth())
                 .with_tab_options(ctx.options.tabstop(), ctx.options.expandtab());
@@ -598,8 +611,7 @@ fn execute_raw<D: Document>(command: Command, ctx: &ExecutionContext<'_, D>) -> 
             if let Some(reg) = register {
                 action_ctx = action_ctx.with_register_name(reg);
             }
-            let content_reg = register.unwrap_or(RegisterName::UNNAMED);
-            if let Some(content) = ctx.state.registers().get_aliased(content_reg, ctx.options) {
+            if let Some(content) = content.as_deref() {
                 action_ctx = action_ctx.with_register(content);
             }
 

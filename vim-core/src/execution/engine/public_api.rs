@@ -794,6 +794,17 @@ impl VimEngine {
         );
     }
 
+    /// [`Self::sync_primary_cursor`] with a cursor the host only reports. The
+    /// effects of a command can leave that on another of the cursors: the
+    /// primary one has not moved then.
+    pub(crate) fn follow_host_cursor(&mut self, offset: usize) {
+        let head = crate::primitives::Offset::new(offset);
+        let cursors = self.state.multi_cursor().selections();
+        if cursors.len() == 1 || cursors.iter().all(|range| range.head() != head) {
+            self.sync_primary_cursor(offset);
+        }
+    }
+
     // ─── Option Override API ──────────────────────────────────────────
 
     /// Replace the current buffer's local option overrides.

@@ -2401,7 +2401,7 @@ impl VimSession<SessionHost> {
         // Without this, the primary selection can be stale after single-cursor
         // motions (the engine doesn't update selections when mc is inactive).
         let current = self.host().cursor_offset;
-        self.engine_mut().sync_primary_cursor(current);
+        self.engine_mut().follow_host_cursor(current);
 
         let (engine, host) = self.engine_and_host_mut();
         let ctx = crate::execution::MultiCursorContext {
@@ -2481,7 +2481,7 @@ impl VimSession<SessionHost> {
     /// so the search itself does not fail.
     pub fn select_all_occurrences(&mut self) -> Result<(), crate::errors::VimError> {
         let current = self.host().cursor_offset;
-        self.engine_mut().sync_primary_cursor(current);
+        self.engine_mut().follow_host_cursor(current);
 
         let (engine, host) = self.engine_and_host_mut();
         let ctx = crate::execution::MultiCursorContext {
@@ -2515,7 +2515,7 @@ impl VimSession<SessionHost> {
     /// cursor. Reaching this means every match is already selected.
     pub fn add_next_match(&mut self) -> Result<(), crate::errors::VimError> {
         let current = self.host().cursor_offset;
-        self.engine_mut().sync_primary_cursor(current);
+        self.engine_mut().follow_host_cursor(current);
 
         let search_pattern = self.engine().state().search().pattern().map(str::to_owned);
 

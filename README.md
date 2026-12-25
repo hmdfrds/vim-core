@@ -98,22 +98,21 @@ again. Where config loading still differs from Vim is listed in
 
 ## A note on failing tests
 
-**54 tests across 9 targets fail, and that is the expected state.** 51 of
+**34 tests across 7 targets fail, and that is the expected state.** 31 of
 them also fail on the bare upstream `v0.7.1` tag, before any change made
-here. 31 more that failed there now pass. The other three are recordings of
+here. 51 more that failed there now pass. The other three are recordings of
 `d}` near the end of a file: `}` goes on to the empty line after the final
 line break, and Vim's stops in the last line.
 
 They are red on purpose:
 
-- **`mc_ideal_*` (29 failures)**: written-first specifications for
+- **`mc_ideal_*` (10 failures)**: written-first specifications for
   multi-cursor behaviour that is not implemented yet. The tests describe the
   intended semantics; the engine has not caught up.
 - **`fidelity_tests` (21)**: 6,486 pass. The 21 are known points where the
   engine diverges from real Vim.
 - **`block_visual_undo_bug` (1)**: says so in the target name.
-- **Three singles** in `edge_case_tests`, `engine_property_tests`, and
-  `multi_cursor_reexec_tests`.
+- **Two singles** in `edge_case_tests` and `engine_property_tests`.
 
 They have deliberately not been silenced with `#[ignore]` or had their
 expectations relaxed. A failing test that documents a real defect is more

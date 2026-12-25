@@ -277,6 +277,10 @@ pub struct RegisterContent {
     /// the yanked lines have different lengths. `None` for non-block content.
     #[cfg_attr(feature = "serde", serde(default))]
     block_width: Option<u32>,
+    /// What each cursor puts, when that is not its entry: a cursor can yank
+    /// nothing, and a deletion can leave fewer cursors than it had.
+    #[cfg_attr(feature = "serde", serde(default))]
+    puts: Vec<VimString>,
 }
 
 impl Default for RegisterContent {
@@ -287,6 +291,7 @@ impl Default for RegisterContent {
             metadata: None,
             timestamp: 0,
             block_width: None,
+            puts: Vec::new(),
         }
     }
 }
@@ -312,6 +317,7 @@ impl RegisterContent {
             metadata: None,
             timestamp: 0,
             block_width: None,
+            puts: Vec::new(),
         }
     }
 
@@ -335,6 +341,7 @@ impl RegisterContent {
             metadata: None,
             timestamp: 0,
             block_width: None,
+            puts: Vec::new(),
         }
     }
 
@@ -398,6 +405,37 @@ impl RegisterContent {
         &self.entries[cursor_index.min(self.entries.len() - 1)]
     }
 
+    /// Sets what each cursor puts.
+    pub(crate) fn with_puts(mut self, puts: Vec<VimString>) -> Self {
+        if puts != self.entries.as_slice() {
+            self.puts = puts;
+        }
+        self
+    }
+
+    /// The content that cursor `cursor` of several puts, the last text for
+    /// the cursors past the end, or that a lone cursor does.
+    pub(crate) fn for_cursor(&self, cursor: Option<usize>) -> std::borrow::Cow<'_, Self> {
+        let texts = if self.puts.is_empty() {
+            self.entries.as_slice()
+        } else {
+            self.puts.as_slice()
+        };
+        let text = texts
+            .get(cursor.unwrap_or(0))
+            .or_else(|| texts.last())
+            .filter(|text| cursor.is_some() || !text.is_empty())
+            .map_or_else(|| self.text(), VimString::as_str);
+        if text == self.text() {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        std::borrow::Cow::Owned(Self {
+            entries: SmallVec::from_elem(text.into(), 1),
+            puts: Vec::new(),
+            ..self.clone()
+        })
+    }
+
     /// Get the motion type.
     #[inline]
     #[must_use]
@@ -407,8 +445,9 @@ impl RegisterContent {
 
     /// Append another register's content to this one.
     ///
-    /// Used by uppercase (append) registers (A-Z). For multi-entry content,
-    /// appends to the primary entry only.
+    /// Used by uppercase (append) registers (A-Z). Each entry goes to the one
+    /// of the same cursor, or the first to the first when the contents have
+    /// different numbers of them.
     ///
     /// # Type promotion
     ///
@@ -421,7 +460,15 @@ impl RegisterContent {
     /// After promotion, the linewise invariant is enforced: if the result
     /// is `LineWise`, the text must end with `\n`.
     pub fn append(&mut self, other: &Self) {
-        self.entries[0].push_str(&other.entries[0]);
+        if self.entries.len() == other.entries.len() && self.puts.len() == other.puts.len() {
+            let own = self.entries.iter_mut().chain(&mut self.puts);
+            for (own, new) in own.zip(other.entries.iter().chain(&other.puts)) {
+                own.push_str(new);
+            }
+        } else {
+            self.puts.clear();
+            self.entries[0].push_str(&other.entries[0]);
+        }
 
         // Type promotion: stronger type wins
         match (self.motion_type, other.motion_type) {
@@ -437,8 +484,13 @@ impl RegisterContent {
         }
 
         // Enforce linewise invariant: text must end with \n
-        if self.motion_type == MotionType::LineWise && !self.entries[0].ends_with('\n') {
-            self.entries[0].push('\n');
+        if self.motion_type == MotionType::LineWise {
+            let puts = self.puts.iter_mut().filter(|put| !put.is_empty());
+            for entry in self.entries.iter_mut().chain(puts) {
+                if !entry.ends_with('\n') {
+                    entry.push('\n');
+                }
+            }
         }
     }
 

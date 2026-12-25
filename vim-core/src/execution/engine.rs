@@ -40,7 +40,6 @@ mod macro_replay;
 mod mapping;
 mod mapping_reach;
 mod mode_dispatch;
-mod multi_cursor_yank;
 mod per_cursor;
 mod providers;
 mod public_api;
@@ -592,7 +591,7 @@ impl VimEngine {
     pub fn process<D: Document>(
         &mut self,
         key: KeyEvent,
-        ctx: InputContext<'_, D, Validated>,
+        mut ctx: InputContext<'_, D, Validated>,
     ) -> Response {
         self.selection_before_edit = None;
         if !self.fork_active {
@@ -620,7 +619,17 @@ impl VimEngine {
         // While typing, the host cursor follows the last cursor that moved,
         // which need not be the primary one.
         if !self.state.mode().is_insert() && !self.state.mode().is_replace() {
-            self.sync_primary_cursor(ctx.cursor_offset_raw());
+            self.follow_host_cursor(ctx.cursor_offset_raw());
+            let text = ctx.doc().text();
+            if let Some(primary) = self
+                .primary_of_several()
+                .filter(|primary| text.is_char_boundary(primary.head().get()))
+            {
+                ctx = ctx.with_cursor(primary.head());
+                if self.state.mode().is_visual_or_select() {
+                    ctx = ctx.with_selection(primary);
+                }
+            }
         }
 
         // Rebuild resolved-options cache if the host mutated options via `options_mut()`.
