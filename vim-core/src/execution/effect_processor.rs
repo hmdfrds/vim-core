@@ -14,7 +14,7 @@ use crate::primitives::{
     Offset, RegisterName, ReturnTo, SelectionRange, Selections, UndoNavStep, VimEvent,
 };
 use crate::state::mark_snapshot::MarkSnapshot;
-use crate::state::VimState;
+use crate::state::{UndoStep, VimState};
 use smallvec::SmallVec;
 
 /// Result of single-pass effect processing.
@@ -1043,29 +1043,7 @@ fn process_one_effect(
                             state.remap_all_positions(&changeset);
                         }
                     }
-                    // Restore multi-cursor positions from the undo step's stored
-                    // cursors (captured at begin_undo_group time). These are the
-                    // correct pre-edit positions in the post-undo text. Using
-                    // map_through on current positions would produce wrong results
-                    // because the remap models a single contiguous edit region,
-                    // not per-cursor edits.
-                    if step.cursors().len() > 1 {
-                        let restored: smallvec::SmallVec<[SelectionRange; 1]> = step
-                            .cursors()
-                            .iter()
-                            .map(|&off| SelectionRange::new(off, off))
-                            .collect();
-                        let sels = Selections::from_vec(
-                            restored.to_vec(),
-                            state
-                                .multi_cursor()
-                                .selections()
-                                .primary_index()
-                                .min(step.cursors().len() - 1),
-                        )
-                        .normalize();
-                        state.multi_cursor_mut().set_selections(sels);
-                    }
+                    put_cursors_of(state, &step);
                 } else {
                     break;
                 }
@@ -1118,24 +1096,7 @@ fn process_one_effect(
                             state.remap_all_positions(&changeset);
                         }
                     }
-                    // Restore multi-cursor positions from stored redo cursors.
-                    if step.cursors().len() > 1 {
-                        let restored: smallvec::SmallVec<[SelectionRange; 1]> = step
-                            .cursors()
-                            .iter()
-                            .map(|&off| SelectionRange::new(off, off))
-                            .collect();
-                        let sels = Selections::from_vec(
-                            restored.to_vec(),
-                            state
-                                .multi_cursor()
-                                .selections()
-                                .primary_index()
-                                .min(step.cursors().len() - 1),
-                        )
-                        .normalize();
-                        state.multi_cursor_mut().set_selections(sels);
-                    }
+                    put_cursors_of(state, &step);
                 } else {
                     break;
                 }
@@ -1787,6 +1748,20 @@ pub(crate) fn sync_effects_with_text(
     }
 }
 
+/// The cursors after an undo or redo are those of its step, whatever they
+/// were before.
+fn put_cursors_of(state: &mut VimState, step: &UndoStep) {
+    let cursors = state.multi_cursor_mut();
+    let primary = cursors.selections().primary_index();
+    let places: Vec<SelectionRange> = step
+        .cursors()
+        .iter()
+        .map(|&at| SelectionRange::insert_cursor(at))
+        .collect();
+    let primary = primary.min(places.len().saturating_sub(1));
+    cursors.set_selections(Selections::from_vec(places, primary).normalize());
+}
+
 /// Shared logic for Insert/Delete/Replace text mutations.
 ///
 /// Adjusts changelist offsets, mark offsets, and named mark offsets,
@@ -1811,6 +1786,11 @@ fn handle_text_mutation(
 ) {
     // Invalidate search count cache — text changed, match positions are stale.
     state.invalidate_search_count_cache();
+
+    let typed = state.mode().is_insert();
+    state
+        .undo_tree_mut()
+        .move_places(offset.get(), old_len, new_len, typed);
 
     // Track that text was mutated during insert mode so the exit handler
     // can distinguish arrow-only sessions from deletion-only sessions.
@@ -2586,12 +2566,12 @@ pub(crate) fn inject_repeat_global_effects(
                 default_tabstop,
             )
         } else if let Some(text) = doc_text {
-            let ls =
-                crate::commands::helpers::line_start_for_offset(text, insert_pos.min(text.len()));
-            let le =
-                crate::commands::helpers::line_end_for_offset(text, insert_pos.min(text.len()));
-            let prefix = &text[ls..insert_pos.min(text.len())];
-            let suffix = &text[insert_pos.min(text.len())..le];
+            // `insert_pos` can be one of the text after a change the repeat
+            // starts with.
+            let at = text.floor_char_boundary(insert_pos);
+            let ls = crate::commands::helpers::line_start_for_offset(text, at);
+            let le = crate::commands::helpers::line_end_for_offset(text, at);
+            let (prefix, suffix) = (&text[ls..at], &text[at..le]);
             let post_line = format!("{}{}{}", prefix, &*text_clone, suffix);
             let cursor_byte_in_line =
                 prefix.len() + text_clone.len().saturating_sub(last_grapheme_len);

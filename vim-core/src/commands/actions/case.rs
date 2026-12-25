@@ -126,13 +126,9 @@ fn transform_range(
 /// Wraps `execute_toggle_case_char` in a count loop and clamps cursor to line end.
 /// Moved from `dispatch/action.rs` to keep dispatch as a pure bridge.
 pub fn execute_swap_case(ctx: &ActionContext<'_>) -> CommandResult {
-    // On an empty line, ~ is a no-op -- Vim does not advance the cursor.
+    // normal.c `n_swapchar()` refuses an empty line before `u_save_cursor()`.
     if ctx.line_start == ctx.line_end {
-        let effects = Effects::new()
-            .begin_undo()
-            .set_cursor(ctx.cursor)
-            .end_undo();
-        return CommandResult::new(effects, ctx.cursor);
+        return CommandResult::empty(ctx.cursor);
     }
 
     let start_cursor = ctx.cursor;

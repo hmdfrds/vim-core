@@ -66,8 +66,28 @@ pub(crate) fn parse_ex_piece_at(
     input: &str,
     depth: u8,
 ) -> (ModifierFlags, Result<ExCommand, VimError>) {
+    if let Some(after) = area_before_modifiers(input) {
+        let (modifiers, rest) = parse_modifier_prefixes(after);
+        let command = if rest.is_empty() {
+            parse_ex_command_inner(rest, depth)
+        } else {
+            parse_ex_command_inner(&format!("{VISUAL_RANGE}{rest}"), depth)
+        };
+        return (modifiers, command);
+    }
     let (modifiers, rest) = parse_modifier_prefixes(input);
     (modifiers, parse_ex_command_inner(rest, depth))
+}
+
+/// The range `:` types into a command line opened in Visual mode.
+pub(crate) const VISUAL_RANGE: &str = "'<,'>";
+
+/// What follows the `'<,'>` at the start of `input` when modifiers do: the
+/// range is that of the command after them (ex_docmd.c
+/// `parse_command_modifiers()`).
+pub(super) fn area_before_modifiers(input: &str) -> Option<&str> {
+    let after = input.strip_prefix(VISUAL_RANGE)?;
+    (!parse_modifier_prefixes(after).0.is_empty()).then_some(after)
 }
 
 /// The blanks Vim skips around a command name and a range: space and tab
@@ -200,6 +220,16 @@ fn parse_ex_command_inner(input: &str, depth: u8) -> Result<ExCommand, VimError>
         return Err(VimError::NotEditorCommand(VimString::new("")));
     }
 
+    // Only the host knows whether a command of its own takes a range.
+    let refused = range.is_some() && command_meta::refuses_range(rest);
+    let command = parse_after_range(rest, range, depth);
+    if refused && !matches!(command, Ok(ExCommand::Custom { .. })) {
+        return Err(VimError::NoRangeAllowed);
+    }
+    command
+}
+
+fn parse_after_range(rest: &str, range: Option<ExRange>, depth: u8) -> Result<ExCommand, VimError> {
     if let Some(cmd) = rest.strip_prefix('!') {
         let command = cmd.trim();
         if command.is_empty() {
@@ -327,8 +357,9 @@ fn parse_named_command(
     let raw_tail = rest.trim_start_matches(BLANKS)[head.len()..].trim_start_matches(BLANKS);
 
     let has_range = range.is_some();
-    // Pre-compute read's after_line before consuming range (borrows only).
-    let read_after_line = read_after_line(range.as_ref());
+    let read_after_line = range
+        .as_ref()
+        .map(|range| range.end.as_ref().unwrap_or(&range.start).clone());
     let retab_range = range.clone().unwrap_or_else(ExRange::entire_file);
     let line_range = range.unwrap_or_else(ExRange::current_line);
 
@@ -877,19 +908,6 @@ fn parse_first_command(text: &str, depth: u8) -> Result<ExCommand, VimError> {
     parse_ex_piece_at(&first, nest(depth)?).1
 }
 
-fn read_after_line(range: Option<&ExRange>) -> Option<u32> {
-    // Keep parser grammar-only: preserve explicit absolute addresses and defer
-    // non-absolute specs (., $, marks, search, relative) to host defaults.
-    let spec = match range {
-        Some(r) => r.end.as_ref().unwrap_or(&r.start),
-        None => return None,
-    };
-    match spec {
-        LineSpec::Absolute(line) => Some(*line),
-        _ => None,
-    }
-}
-
 /// `:so[urce] [file]`, refused in the order of Vim's `cmd_source()`.
 /// `:source! {file}` (Normal-mode commands) and `:[range]source` (lines of
 /// the current buffer) are not implemented.
@@ -1289,8 +1307,16 @@ fn parse_line_spec_prefix(input: &str) -> Result<Option<(LineSpec, usize)>, VimE
         _ => return Ok(None),
     };
 
-    // Check for +N/-N offset suffix (e.g. `.+1`, `$-2`, `'a+3`)
     let rest = &input[base_len..];
+    // ex_docmd.c `get_address()`: "number" is same as "+number".
+    let digits_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits_len > 0 {
+        let offset = rest[..digits_len]
+            .parse::<i32>()
+            .map_err(|_| VimError::InvalidAddress(input.into()))?;
+        return Ok(Some((base_spec.with_offset(offset), base_len + digits_len)));
+    }
+    // Check for +N/-N offset suffix (e.g. `.+1`, `$-2`, `'a+3`)
     if let Some(sign_ch) = rest.chars().next() {
         if sign_ch == '+' || sign_ch == '-' {
             let sign: i32 = if sign_ch == '-' { -1 } else { 1 };

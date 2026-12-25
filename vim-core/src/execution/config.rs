@@ -412,7 +412,9 @@ impl MappingReach {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReachedCommand {
     /// The command as split from its line, its range and modifiers
-    /// included. A line opened in Visual mode starts with `'<,'>`.
+    /// included. A line opened with `:` is given twice: with nothing in it,
+    /// and with the `'<,'>` it gets in Visual mode, which also stands for
+    /// the range of a count before the `:`.
     pub text: Box<str>,
     /// The line is still open when the keys end, or may be: the user
     /// types into it and runs it with Enter. Such a line is also given

@@ -274,26 +274,18 @@ impl SelectionRange {
 
     /// Merge two selections into one that covers both.
     ///
-    /// If both selections are backward, the result is backward. Otherwise the
-    /// result is forward, spanning `[min(start), max(end))`.
+    /// The result spans `[min(start), max(end))`. It is backward when both
+    /// selections are, or one is and the other is empty, else forward.
     #[inline]
     #[must_use]
     pub const fn merge(self, other: Self) -> Self {
-        if !self.is_forward() && !other.is_forward() {
-            Self::new(
-                if self.anchor.get() > other.anchor.get() {
-                    self.anchor
-                } else {
-                    other.anchor
-                },
-                if self.head.get() < other.head.get() {
-                    self.head
-                } else {
-                    other.head
-                },
-            )
+        let (start, end) = (self.start().min(other.start()), self.end().max(other.end()));
+        let both_backward =
+            self.head.get() <= self.anchor.get() && other.head.get() <= other.anchor.get();
+        if both_backward && !(self.is_forward() && other.is_forward()) {
+            Self::new(end, start)
         } else {
-            Self::new(self.start().min(other.start()), self.end().max(other.end()))
+            Self::new(start, end)
         }
     }
 
@@ -737,6 +729,14 @@ mod tests {
         let merged = a.merge(b);
         assert_eq!(merged.anchor(), Offset::new(3));
         assert_eq!(merged.head(), Offset::new(8));
+    }
+
+    #[test]
+    fn merge_zero_width_with_backward() {
+        let empty = SelectionRange::insert_cursor(Offset::new(0));
+        let back = SelectionRange::new(Offset::new(8), Offset::new(0));
+        assert_eq!(empty.merge(back), back);
+        assert_eq!(back.merge(empty), back);
     }
 
     #[test]

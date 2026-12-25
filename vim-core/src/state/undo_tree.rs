@@ -17,11 +17,14 @@
 mod changed_lines;
 mod landing;
 mod navigate;
+mod places;
 
 pub(crate) use changed_lines::TextAround;
 use changed_lines::{ChangedLines, LineMarks};
 use landing::Landing;
 pub(crate) use navigate::{NoTarget, Position, Route, UndoTarget};
+pub(crate) use places::CursorPlace;
+use places::CursorPlaces;
 
 use std::ops::Range;
 
@@ -393,11 +396,14 @@ struct UndoNode {
     /// One change with the parent, as Vim appends to the last undo header
     /// while `b_u_synced` is not set. The parent then has no other child.
     joined: bool,
-    /// Cursor position(s) before this change group.
+    /// Cursor position(s) before this change group. Of several, where the undo
+    /// puts each.
     ///
     /// `SmallVec<[Offset; 1]>` stores one cursor inline (zero heap) for the
     /// common single-cursor case. Multiple entries when `multi-cursor` is enabled.
     cursors_before: SmallVec<[Offset; 1]>,
+    /// Where a redo puts each of several cursors, in the text after the group.
+    cursors_redone: SmallVec<[Offset; 1]>,
     cursor_after: Offset,
     /// Minimum edit offset within the group (for undo cursor placement).
     first_edit_offset: Option<Offset>,
@@ -496,15 +502,16 @@ impl UndoNode {
     fn undo_cursor(&self) -> Offset {
         use crate::primitives::UndoCursorStrategy;
         match self.cursor_strategy {
+            _ if self.cursors_before.len() > 1 => self.cursors_before[0],
             UndoCursorStrategy::EntryPosition => self.cursors_before[0],
-            UndoCursorStrategy::At(offset) if self.cursors_before.len() == 1 => offset,
-            UndoCursorStrategy::At(_) | UndoCursorStrategy::FirstEdit => {
+            UndoCursorStrategy::At(offset) => offset,
+            UndoCursorStrategy::FirstEdit => {
                 self.first_edit_offset.unwrap_or(self.cursors_before[0])
             }
         }
     }
 
-    /// Where redoing the group puts the first cursor. The line of the edit is
+    /// Where redoing the group puts its only cursor. The line of the edit is
     /// gone after a delete of the last lines, which leaves the cursor above.
     #[allow(
         clippy::indexing_slicing,
@@ -513,12 +520,28 @@ impl UndoNode {
     fn redo_cursor(&self) -> Offset {
         use crate::primitives::UndoCursorStrategy;
         let edit = self.first_edit_offset.unwrap_or(self.cursors_before[0]);
-        let above = matches!(self.cursor_strategy, UndoCursorStrategy::At(_))
-            && self.cursors_before.len() == 1;
-        if above {
-            edit.min(self.cursor_after)
+        match self.cursor_strategy {
+            UndoCursorStrategy::EntryPosition => self.cursors_before[0],
+            UndoCursorStrategy::At(_) => edit.min(self.cursor_after),
+            UndoCursorStrategy::FirstEdit => edit,
+        }
+    }
+
+    /// Where undoing the group puts the cursors.
+    fn undo_cursors(&self) -> SmallVec<[Offset; 1]> {
+        if self.cursors_before.len() > 1 {
+            self.cursors_before.clone()
         } else {
-            edit
+            smallvec::smallvec![self.undo_cursor()]
+        }
+    }
+
+    /// Where redoing the group puts the cursors.
+    fn redo_cursors(&self) -> SmallVec<[Offset; 1]> {
+        if self.cursors_redone.len() > 1 {
+            self.cursors_redone.clone()
+        } else {
+            smallvec::smallvec![self.redo_cursor()]
         }
     }
 }
@@ -553,6 +576,8 @@ impl UndoRule {
 #[derive(Debug, Clone)]
 struct PendingGroup {
     cursors_before: SmallVec<[Offset; 1]>,
+    /// The places of `cursors_before`, when there are several.
+    places: CursorPlaces,
     has_edits: bool,
     first_edit_offset: Option<Offset>,
     /// Maximum end-of-edit offset within the group (for undo `']` mark).
@@ -728,6 +753,8 @@ pub struct UndoTree {
     replay: ReplayScope,
     /// The node the last merge committed, until `take_merged_node`.
     merged_node: Option<NodeId>,
+    /// See [`Self::set_next_places`].
+    next_places: CursorPlaces,
     /// The node an undo or redo inside a merge committed first, until
     /// `take_split_node`.
     split_node: Option<NodeId>,
@@ -768,6 +795,7 @@ impl UndoTree {
             change: 0,
             joined: false,
             cursors_before: smallvec::smallvec![Offset::ZERO],
+            cursors_redone: SmallVec::new(),
             cursor_after: Offset::ZERO,
             first_edit_offset: None,
             last_edit_end: None,
@@ -804,6 +832,7 @@ impl UndoTree {
             merge_depth: 0,
             replay: ReplayScope::default(),
             merged_node: None,
+            next_places: CursorPlaces::new(),
             split_node: None,
             last_was_undo: false,
             last_was_undo_before_pending: false,
@@ -1015,10 +1044,6 @@ impl UndoTree {
     /// the change of `node`: its undo leaves the cursors where that of `node`
     /// does. `None` with a group open, and when `node` is not a whole change
     /// made on the current text.
-    #[allow(
-        clippy::indexing_slicing,
-        reason = "cursors_before is always non-empty"
-    )]
     pub(crate) fn undo_rule_of(&self, node: NodeId, edit_start: Offset) -> Option<UndoRule> {
         use crate::primitives::UndoCursorStrategy;
         let change = self.nodes.get(node.index()).filter(|n| !n.pruned)?;
@@ -1031,21 +1056,14 @@ impl UndoTree {
             cursor_strategy: change.cursor_strategy,
             mode: change.mode,
         };
-        let one = rule.cursors_before.len() == 1;
-        let by_edit = match rule.cursor_strategy {
-            UndoCursorStrategy::EntryPosition => false,
-            UndoCursorStrategy::At(_) => !one,
-            UndoCursorStrategy::FirstEdit => true,
-        };
+        if rule.cursors_before.len() > 1 {
+            rule.cursor_strategy = UndoCursorStrategy::EntryPosition;
+            return Some(rule);
+        }
         // Another part of the change can have its first edit.
         let cursor = change.undo_cursor();
-        if by_edit && cursor != edit_start {
-            rule.cursor_strategy = if one {
-                UndoCursorStrategy::At(cursor)
-            } else {
-                rule.cursors_before[0] = cursor;
-                UndoCursorStrategy::EntryPosition
-            };
+        if rule.cursor_strategy == UndoCursorStrategy::FirstEdit && cursor != edit_start {
+            rule.cursor_strategy = UndoCursorStrategy::At(cursor);
         }
         Some(rule)
     }
@@ -1183,14 +1201,31 @@ impl UndoTree {
         self.last_was_undo_before_pending = self.last_was_undo;
         self.last_was_undo = false;
 
+        let next = &self.next_places;
         if self.merging {
             self.merge_depth += 1;
             if self.merge_depth > 1 || self.pending.is_some() {
+                if let Some(p) = self.pending.as_mut() {
+                    if p.places.len() == next.len() {
+                        for (place, later) in p.places.iter_mut().zip(next) {
+                            place.go_on(later);
+                        }
+                    }
+                }
                 return;
             }
         }
+        let places = if next.len() == cursors_before.len() {
+            next.clone()
+        } else if cursors_before.len() > 1 {
+            let place = |&at: &Offset| CursorPlace::guess(cursor_strategy, at);
+            cursors_before.iter().map(place).collect()
+        } else {
+            CursorPlaces::new()
+        };
         self.pending = Some(PendingGroup {
             cursors_before: SmallVec::from_slice(cursors_before),
+            places,
             has_edits: false,
             first_edit_offset: None,
             last_edit_end: None,
@@ -1217,6 +1252,36 @@ impl UndoTree {
                 PartOf::NewChange
             },
         });
+    }
+
+    /// The places of the several cursors a command is about to edit at, for the
+    /// group it opens. Empty when the command is done.
+    pub(crate) fn set_next_places(&mut self, places: impl IntoIterator<Item = CursorPlace>) {
+        self.next_places = places.into_iter().collect();
+    }
+
+    /// The several cursors start to type at `heads`, before any edit of the
+    /// pending group.
+    pub(crate) fn type_from(&mut self, heads: &[Offset]) {
+        use crate::primitives::UndoCursorStrategy::FirstEdit;
+        if let Some(p) = self.pending.as_mut() {
+            let unchanged = !p.has_edits && p.cursor_strategy == FirstEdit;
+            if unchanged && p.places.len() == heads.len() {
+                p.places = heads
+                    .iter()
+                    .map(|&head| CursorPlace::new(FirstEdit, head, None, None))
+                    .collect();
+            }
+        }
+    }
+
+    /// Take the places of the cursors through an edit, before the next one.
+    pub(crate) fn move_places(&mut self, at: usize, old_len: usize, new_len: usize, typed: bool) {
+        if let Some(p) = self.pending.as_mut() {
+            for place in &mut p.places {
+                place.follow(at, old_len, new_len, typed);
+            }
+        }
     }
 
     /// Record that a text edit occurred at `offset` within the current group.
@@ -1710,6 +1775,21 @@ impl UndoTree {
             pending.marks.drop_visual();
         }
 
+        let mut cursors_redone = SmallVec::new();
+        if pending.places.len() > 1 {
+            pending.cursors_before = pending.places.iter().map(CursorPlace::undo).collect();
+            cursors_redone = pending.places.iter().map(CursorPlace::redo).collect();
+            let by_edit =
+                pending.cursor_strategy != crate::primitives::UndoCursorStrategy::EntryPosition;
+            if let (true, Some(edit)) = (
+                by_edit && pending.places[0].guessed,
+                pending.first_edit_offset,
+            ) {
+                pending.cursors_before[0] = edit;
+                cursors_redone[0] = edit;
+            }
+        }
+
         let node = UndoNode {
             parent: Some(self.current),
             children: SmallVec::new(),
@@ -1717,6 +1797,7 @@ impl UndoTree {
             change,
             joined,
             cursors_before: pending.cursors_before,
+            cursors_redone,
             cursor_after,
             first_edit_offset: pending.first_edit_offset,
             last_edit_end: pending.last_edit_end,
@@ -1814,23 +1895,8 @@ impl UndoTree {
         node.marks.swap_with(marks, node.undo_replaces.as_ref());
         swap_last_visual(&mut node.last_visual, live_last_visual);
 
-        // Compute undo cursors: EntryPosition overrides first_edit_offset.
-        // For multi-cursor, each stored cursor_before is returned as-is when
-        // EntryPosition is active; otherwise the primary cursor uses
-        // first_edit_offset and secondary cursors use their stored positions.
         let node = &self.nodes[cur_idx];
-        let cursors =
-            if node.cursor_strategy == crate::primitives::UndoCursorStrategy::EntryPosition {
-                node.cursors_before.clone()
-            } else {
-                let primary = node.undo_cursor();
-                let mut result = SmallVec::with_capacity(node.cursors_before.len());
-                result.push(primary);
-                if node.cursors_before.len() > 1 {
-                    result.extend_from_slice(&node.cursors_before[1..]);
-                }
-                result
-            };
+        let cursors = node.undo_cursors();
 
         // Undo change marks: use the node's precomputed line-start offsets.
         // These were computed at end_group() time from the original (T0) text.
@@ -1917,22 +1983,7 @@ impl UndoTree {
         swap_last_visual(&mut node.last_visual, live_last_visual);
 
         let node = &self.nodes[child_id.index()];
-        // Neovim uses the same uh_cursor for both undo and redo — the cursor
-        // saved when the undo header was created (at the start of the change).
-        // Match this by using cursors_before (with first_edit_offset override)
-        // for redo, just like undo does.
-        let cursors =
-            if node.cursor_strategy == crate::primitives::UndoCursorStrategy::EntryPosition {
-                node.cursors_before.clone()
-            } else {
-                let primary = node.redo_cursor();
-                let mut result = SmallVec::with_capacity(node.cursors_before.len());
-                result.push(primary);
-                if node.cursors_before.len() > 1 {
-                    result.extend_from_slice(&node.cursors_before[1..]);
-                }
-                result
-            };
+        let cursors = node.redo_cursors();
         // Redo change marks: use redo-specific overrides when available
         // (block insert groups have different T1 line-start offsets than T0).
         // Fall back to the undo values for non-block-insert groups where

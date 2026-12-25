@@ -438,7 +438,7 @@ impl Selections {
             if let Some((last, last_is_primary)) = merged.last_mut() {
                 if last.end() == range.start() {
                     // Touching — extend
-                    *last = SelectionRange::new(last.start(), range.end());
+                    *last = last.merge(range);
                     if is_primary {
                         *last_is_primary = true;
                     }
@@ -470,7 +470,7 @@ impl Selections {
     /// - No two ranges overlap (they are merged)
     /// - `primary_index` tracks the primary through sorts and merges
     ///
-    /// Merged ranges use forward direction (anchor=start, head=end).
+    /// Merged ranges have the direction [`SelectionRange::merge`] gives.
     #[must_use]
     #[allow(
         clippy::indexing_slicing,
@@ -507,8 +507,7 @@ impl Selections {
             if let Some((last, last_is_primary)) = merged.last_mut() {
                 if range.start().get() <= last.end().get() {
                     // Overlapping — extend
-                    let new_end = last.end().max(range.end());
-                    *last = SelectionRange::new(last.start(), new_end);
+                    *last = last.merge(*range);
                     if is_primary {
                         *last_is_primary = true;
                     }
@@ -1021,6 +1020,15 @@ mod tests {
         assert_eq!(normalized.len(), 1);
         assert_eq!(normalized.primary().start(), Offset::new(0));
         assert_eq!(normalized.primary().end(), Offset::new(10));
+    }
+
+    #[test]
+    fn backward_ranges_merge_into_a_backward_one() {
+        let back = |anchor, head| SelectionRange::new(Offset::new(anchor), Offset::new(head));
+        let overlapping = Selections::from_vec(vec![back(5, 0), back(8, 3)], 1);
+        assert_eq!(overlapping.normalize().ranges(), &[back(8, 0)]);
+        let touching = Selections::from_vec(vec![back(5, 0), back(8, 5)], 1);
+        assert_eq!(touching.merge_consecutive().ranges(), &[back(8, 0)]);
     }
 
     #[test]

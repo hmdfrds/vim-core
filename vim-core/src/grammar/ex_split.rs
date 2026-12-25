@@ -10,7 +10,7 @@
 use std::borrow::Cow;
 
 use super::command_meta::{find_command, is_pattern_delimiter, FoundCommand, OwnKind};
-use super::ex_parser::parse_modifier_prefixes;
+use super::ex_parser::{area_before_modifiers, parse_modifier_prefixes};
 use super::script::heredoc_start;
 use super::vim_commands::{ex, VimCommand, MODIFIERS};
 use crate::grammar::types::ModifierFlags;
@@ -191,7 +191,8 @@ pub(super) struct Head {
 /// before it.
 pub(super) fn command_head(piece: &str) -> Option<Head> {
     let bytes = piece.as_bytes();
-    let mut at = skip_blanks(bytes, 0);
+    let area = area_before_modifiers(piece);
+    let mut at = area.map_or_else(|| skip_blanks(bytes, 0), |after| piece.len() - after.len());
     let mut modifiers = ModifierFlags::empty();
     loop {
         let (flags, rest) = parse_modifier_prefixes(piece.get(at..)?);
@@ -207,9 +208,10 @@ pub(super) fn command_head(piece: &str) -> Option<Head> {
                 return Some(Head {
                     row,
                     modifiers,
-                    range: bytes
-                        .get(cmd..name)
-                        .is_some_and(|range| range.iter().any(|b| !b" \t:".contains(b))),
+                    range: area.is_some()
+                        || bytes
+                            .get(cmd..name)
+                            .is_some_and(|range| range.iter().any(|b| !b" \t:".contains(b))),
                     name,
                     name_end: name + len,
                 })
@@ -232,7 +234,8 @@ fn piece_at(line: &str, at: usize) -> Piece {
 /// command name and its argument.
 fn command_piece(line: &str, start: usize) -> Piece {
     let bytes = line.as_bytes();
-    let mut at = start;
+    let area = line.get(start..).and_then(area_before_modifiers);
+    let mut at = area.map_or(start, |after| line.len() - after.len());
     loop {
         let (_, rest) = parse_modifier_prefixes(line.get(at..).unwrap_or_default());
         let cmd = line.len() - rest.len();
@@ -337,7 +340,7 @@ const fn ends_excmd2(byte: Option<&u8>) -> bool {
 
 /// Vim's `skip_range()`: the range at `at` and the colons, blanks and
 /// Visual `*` after it.
-pub(super) fn skip_range(bytes: &[u8], at: usize) -> usize {
+pub(crate) fn skip_range(bytes: &[u8], at: usize) -> usize {
     let mut p = at;
     while let Some(&byte) = bytes.get(p) {
         if !b" \t0123456789.$%'/?-+,;\\".contains(&byte) {

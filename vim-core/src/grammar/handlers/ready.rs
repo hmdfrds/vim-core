@@ -255,7 +255,7 @@ impl Parser {
                 prompt: CommandLinePrompt::Ex,
                 operator_search: None,
             });
-            return GrammarResult::ModeChange(Mode::CommandLine, None);
+            return GrammarResult::ModeChange(Mode::CommandLine, count);
         }
         // Other mode switches (R) return ModeChange with count for repeat-on-exit
         let Some(mode) = super::helpers::mode_from_key(key) else {

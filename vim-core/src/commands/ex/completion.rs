@@ -895,8 +895,9 @@ fn enum_value_candidates(values: &[&str], current: &str, prefix: &str) -> Vec<Co
 #[must_use]
 pub fn resolve_completion_context(input: &str, cursor: usize) -> CompletionContext {
     let text = &input[..cursor.min(input.len())];
-    let trimmed_start = text.len() - text.trim_start().len();
-    let trimmed = text.trim_start();
+    let blanks = text.len() - text.trim_start().len();
+    let trimmed_start = crate::grammar::skip_ex_range(text.as_bytes(), blanks);
+    let trimmed = text.get(trimmed_start..).unwrap_or_default();
 
     if trimmed.is_empty() {
         return CompletionContext::None;

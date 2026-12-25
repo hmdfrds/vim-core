@@ -1,13 +1,17 @@
 //! Command-line lifecycle and search/ex execution for [`VimEngine`].
 
+use super::command_line_exec::visual_area;
 use super::{CommandLineSession, Response, VimEngine};
 use crate::commands::ex::effects as ex_effects;
+use crate::commands::ex::range::resolve_line_spec;
+use crate::commands::ex::types::{ExContext, MarkResolver};
 use crate::commands::helpers;
+use crate::commands::visual::mode::area_start;
 use crate::document::Document;
 use crate::effects::{Effect, Effects};
 use crate::execution::host::CmdlineCompletionKind;
 use crate::execution::HostRequest;
-use crate::grammar::ex_parser::{parse_ex_command, split_ex_pipeline};
+use crate::grammar::ex_parser::{parse_ex_command, split_ex_pipeline, VISUAL_RANGE};
 use crate::grammar::types::{ExCommand, LineSpec};
 use crate::primitives::byte_delta;
 use crate::primitives::{Direction, Range, RegisterName};
@@ -25,6 +29,9 @@ impl VimEngine {
     ///
     /// While a `:windo`, `:bufdo` or `:tabdo` request of a tagged command
     /// line has not completed, the command keeps that line's tags.
+    ///
+    /// From Visual it ends Visual, as `:` does, and `input` runs as it
+    /// stands: write `'<,'>` in it to run on the area.
     pub fn execute_ex<D: Document>(
         &mut self,
         input: &str,
@@ -476,12 +483,14 @@ impl VimEngine {
         self.state.command_line_mut().begin(session.prompt);
         let tags = self.run_tags.command.clone();
         self.state.command_line_mut().add_tags(&tags);
-        // Pre-fill visual range when entering from visual ':'
-        if session.prompt == CommandLinePrompt::ExVisual {
-            for c in "'<,'>".chars() {
-                self.state.command_line_mut().insert_char(c);
-            }
-        }
+        // ops.c `op_colon()`, normal.c `nv_colon()`
+        let range = match (session.prompt, count) {
+            (CommandLinePrompt::ExVisual, _) => VISUAL_RANGE.to_owned(),
+            (CommandLinePrompt::Ex, Some(1)) => ".".to_owned(),
+            (CommandLinePrompt::Ex, Some(count)) => format!(".,.+{}", count.saturating_sub(1)),
+            _ => String::new(),
+        };
+        self.state.command_line_mut().insert_str(&range);
         self.state.set_mode(Mode::CommandLine);
         let mut response = Response::with_effects(ex_effects::enter_command_line());
         response
@@ -596,13 +605,31 @@ impl VimEngine {
         input: &str,
         ctx: &InputContext<'_, D, Validated>,
     ) -> Effects {
-        use crate::primitives::IncCommandMode;
+        use crate::primitives::{IncCommandMode, MarkName};
         let include_original_lines =
             matches!(self.options.inccommand_mode(), IncCommandMode::Split);
+        // The command runs after Visual ended: from the start of the area.
+        let text = ctx.doc().text();
+        let visual = self.command_line_session.and_then(|session| {
+            let visual_type = session.entered_from_mode.visual_type()?;
+            Some((visual_type, visual_area(session, ctx)))
+        });
+        let cursor = visual.map_or_else(
+            || ctx.cursor_offset_raw(),
+            |(visual_type, area)| {
+                area_start(text, visual_type, &area, self.options.tabstop()).get()
+            },
+        );
+        let marks = |name: MarkName| match (name.char(), visual) {
+            ('<', Some((_, area))) => Some(area.start().get()),
+            ('>', Some((_, area))) => Some(area.end().get()),
+            _ => self.state.marks().get(name).map(|mark| mark.offset().get()),
+        };
         live_substitute_preview_effects_impl(
             input,
-            ctx.doc().text(),
-            ctx.cursor_offset_raw(),
+            text,
+            cursor,
+            &marks,
             self.options.gdefault(),
             include_original_lines,
         )
@@ -668,6 +695,7 @@ fn live_substitute_preview_effects_impl(
     input: &str,
     doc_text: &str,
     cursor_offset: usize,
+    marks: &MarkResolver<'_>,
     gdefault: bool,
     include_original_lines: bool,
 ) -> Effects {
@@ -676,8 +704,8 @@ fn live_substitute_preview_effects_impl(
     };
 
     let cursor_line = helpers::line_of(doc_text, cursor_offset);
-    let total_lines = helpers::line_count(doc_text).max(1);
-    let (start_line, end_line) = resolve_preview_range(&range, cursor_line, total_lines);
+    let ctx = ExContext::new(doc_text, cursor_line).with_mark_resolver(marks);
+    let (start_line, end_line) = resolve_preview_range(&range, &ctx);
 
     // XOR with gdefault — same logic as substitute() for consistency
     let effective_global = flags.global() ^ gdefault;
@@ -759,13 +787,15 @@ fn build_preview_effects(pattern: &str, preview: Effects) -> Effects {
 /// - Absolute numbers → converted from 1-indexed
 /// - Relative offsets → relative to cursor
 ///
-/// For complex specs (marks, search patterns) that would require a full
-/// `ExContext`, falls back to the cursor's line to avoid errors during typing.
+/// - Marks and search patterns → as the command resolves them
+///
+/// A spec that does not resolve is the cursor's line, to avoid errors during
+/// typing.
 fn resolve_preview_range(
     range: &crate::grammar::types::ExRange,
-    cursor_line: usize,
-    total_lines: usize,
+    ctx: &ExContext<'_>,
 ) -> (usize, usize) {
+    let (cursor_line, total_lines) = (ctx.cursor_line, ctx.total_lines);
     let resolve_spec = |spec: &LineSpec| -> Option<usize> {
         match spec {
             LineSpec::Current => Some(cursor_line),
@@ -779,8 +809,7 @@ fn resolve_preview_range(
                 let line = byte_delta::to_i64(cursor_line).saturating_add(i64::from(*offset));
                 usize::try_from(line).ok().filter(|l| *l < total_lines)
             }
-            // Marks, search patterns — fall back to None (use cursor line)
-            _ => None,
+            _ => resolve_line_spec(spec, ctx).ok(),
         }
     };
 
@@ -826,7 +855,7 @@ fn collect_search_match_ranges<D: Document>(
         .collect()
 }
 
-const fn command_line_session(
+pub(super) const fn command_line_session(
     intent: Option<CommandLineIntent>,
     entered_from_mode: Mode,
     count: u32,
@@ -895,7 +924,8 @@ mod tests {
     #[test]
     fn preview_basic_substitute_produces_preview_effect() {
         let text = "foo bar foo";
-        let effects = live_substitute_preview_effects_impl("s/foo/baz", text, 0, false, false);
+        let effects =
+            live_substitute_preview_effects_impl("s/foo/baz", text, 0, &|_| None, false, false);
         let has_preview = effects
             .iter()
             .any(|e| matches!(e, Effect::SubstitutePreview { .. }));
@@ -905,7 +935,8 @@ mod tests {
     #[test]
     fn preview_basic_substitute_has_correct_matches() {
         let text = "foo bar foo";
-        let effects = live_substitute_preview_effects_impl("s/foo/baz", text, 0, false, false);
+        let effects =
+            live_substitute_preview_effects_impl("s/foo/baz", text, 0, &|_| None, false, false);
         for effect in effects.iter() {
             if let Effect::SubstitutePreview { matches } = effect {
                 assert_eq!(matches.len(), 1, "non-global should match once");
@@ -921,7 +952,7 @@ mod tests {
     #[test]
     fn preview_empty_pattern_emits_clear() {
         let text = "foo bar";
-        let effects = live_substitute_preview_effects_impl("s/", text, 0, false, false);
+        let effects = live_substitute_preview_effects_impl("s/", text, 0, &|_| None, false, false);
         let has_clear = effects
             .iter()
             .any(|e| matches!(e, Effect::ClearSubstitutePreview));
@@ -938,7 +969,7 @@ mod tests {
     #[test]
     fn preview_not_substitute_emits_clear() {
         let text = "foo bar";
-        let effects = live_substitute_preview_effects_impl("w", text, 0, false, false);
+        let effects = live_substitute_preview_effects_impl("w", text, 0, &|_| None, false, false);
         let has_clear = effects
             .iter()
             .any(|e| matches!(e, Effect::ClearSubstitutePreview));
@@ -948,7 +979,7 @@ mod tests {
     #[test]
     fn preview_empty_input_emits_clear() {
         let text = "foo bar";
-        let effects = live_substitute_preview_effects_impl("", text, 0, false, false);
+        let effects = live_substitute_preview_effects_impl("", text, 0, &|_| None, false, false);
         let has_clear = effects
             .iter()
             .any(|e| matches!(e, Effect::ClearSubstitutePreview));
@@ -965,8 +996,14 @@ mod tests {
         assert_eq!(replacement, "c");
         assert!(flags.global());
         assert!(!flags.confirm());
-        let effects =
-            live_substitute_preview_effects_impl("s/foo/baz/ | set ic", "foo bar", 0, false, false);
+        let effects = live_substitute_preview_effects_impl(
+            "s/foo/baz/ | set ic",
+            "foo bar",
+            0,
+            &|_| None,
+            false,
+            false,
+        );
         assert!(effects
             .iter()
             .any(|e| matches!(e, Effect::SubstitutePreview { matches } if matches.len() == 1)));
@@ -975,7 +1012,8 @@ mod tests {
     #[test]
     fn preview_global_flag_finds_multiple() {
         let text = "foo bar foo";
-        let effects = live_substitute_preview_effects_impl("s/foo/baz/g", text, 0, false, false);
+        let effects =
+            live_substitute_preview_effects_impl("s/foo/baz/g", text, 0, &|_| None, false, false);
         for effect in effects.iter() {
             if let Effect::SubstitutePreview { matches } = effect {
                 assert_eq!(matches.len(), 2, "global flag should match all occurrences");
@@ -990,8 +1028,14 @@ mod tests {
     #[test]
     fn preview_with_replacement_text() {
         let text = "hello world";
-        let effects =
-            live_substitute_preview_effects_impl("s/hello/GOODBYE", text, 0, false, false);
+        let effects = live_substitute_preview_effects_impl(
+            "s/hello/GOODBYE",
+            text,
+            0,
+            &|_| None,
+            false,
+            false,
+        );
         for effect in effects.iter() {
             if let Effect::SubstitutePreview { matches } = effect {
                 assert_eq!(matches.len(), 1);
@@ -1005,7 +1049,8 @@ mod tests {
     #[test]
     fn preview_emits_set_search_pattern() {
         let text = "foo bar";
-        let effects = live_substitute_preview_effects_impl("s/foo/bar", text, 0, false, false);
+        let effects =
+            live_substitute_preview_effects_impl("s/foo/bar", text, 0, &|_| None, false, false);
         let has_search = effects.iter().any(
             |e| matches!(e, Effect::SetSearchPattern { pattern, .. } if pattern.as_str() == "foo"),
         );
@@ -1018,7 +1063,8 @@ mod tests {
     #[test]
     fn preview_emits_highlight_matches() {
         let text = "foo bar";
-        let effects = live_substitute_preview_effects_impl("s/foo/bar", text, 0, false, false);
+        let effects =
+            live_substitute_preview_effects_impl("s/foo/bar", text, 0, &|_| None, false, false);
         let has_highlight = effects
             .iter()
             .any(|e| matches!(e, Effect::HighlightMatches { .. }));
@@ -1031,7 +1077,8 @@ mod tests {
     #[test]
     fn preview_no_match_emits_clear_preview() {
         let text = "foo bar";
-        let effects = live_substitute_preview_effects_impl("s/xyz/bar", text, 0, false, false);
+        let effects =
+            live_substitute_preview_effects_impl("s/xyz/bar", text, 0, &|_| None, false, false);
         let has_clear = effects
             .iter()
             .any(|e| matches!(e, Effect::ClearSubstitutePreview));
@@ -1048,7 +1095,8 @@ mod tests {
     #[test]
     fn preview_no_match_still_emits_search_pattern() {
         let text = "foo bar";
-        let effects = live_substitute_preview_effects_impl("s/xyz/bar", text, 0, false, false);
+        let effects =
+            live_substitute_preview_effects_impl("s/xyz/bar", text, 0, &|_| None, false, false);
         let has_search = effects.iter().any(
             |e| matches!(e, Effect::SetSearchPattern { pattern, .. } if pattern.as_str() == "xyz"),
         );
@@ -1061,7 +1109,8 @@ mod tests {
     #[test]
     fn preview_percent_range_searches_all_lines() {
         let text = "foo\nbar\nfoo";
-        let effects = live_substitute_preview_effects_impl("%s/foo/X/g", text, 0, false, false);
+        let effects =
+            live_substitute_preview_effects_impl("%s/foo/X/g", text, 0, &|_| None, false, false);
         for effect in effects.iter() {
             if let Effect::SubstitutePreview { matches } = effect {
                 assert_eq!(matches.len(), 2, "% range should find matches on all lines");
@@ -1075,7 +1124,8 @@ mod tests {
     fn preview_current_line_only_by_default() {
         // Cursor on line 0 ("foo"), line 1 also has "foo"
         let text = "foo\nfoo";
-        let effects = live_substitute_preview_effects_impl("s/foo/X", text, 0, false, false);
+        let effects =
+            live_substitute_preview_effects_impl("s/foo/X", text, 0, &|_| None, false, false);
         for effect in effects.iter() {
             if let Effect::SubstitutePreview { matches } = effect {
                 assert_eq!(matches.len(), 1, "no range should only search cursor line");
@@ -1090,7 +1140,8 @@ mod tests {
     fn preview_current_line_respects_cursor_position() {
         // Cursor at offset 4 → line 1 ("foo")
         let text = "bar\nfoo";
-        let effects = live_substitute_preview_effects_impl("s/foo/X", text, 4, false, false);
+        let effects =
+            live_substitute_preview_effects_impl("s/foo/X", text, 4, &|_| None, false, false);
         for effect in effects.iter() {
             if let Effect::SubstitutePreview { matches } = effect {
                 assert_eq!(matches.len(), 1);
@@ -1105,7 +1156,14 @@ mod tests {
     fn preview_absolute_line_range() {
         let text = "aaa\nbbb\nccc";
         // :1,2s/a\|b/X/g → lines 0-1
-        let effects = live_substitute_preview_effects_impl("1,2s/a\\|b/X/g", text, 0, false, false);
+        let effects = live_substitute_preview_effects_impl(
+            "1,2s/a\\|b/X/g",
+            text,
+            0,
+            &|_| None,
+            false,
+            false,
+        );
         for effect in effects.iter() {
             if let Effect::SubstitutePreview { matches } = effect {
                 // Line 0 has 3 'a's, line 1 has 3 'b's → 6 matches
@@ -1120,7 +1178,8 @@ mod tests {
     fn preview_invalid_regex_emits_clear() {
         let text = "foo bar";
         // Unclosed bracket is invalid regex
-        let effects = live_substitute_preview_effects_impl("s/[/bar", text, 0, false, false);
+        let effects =
+            live_substitute_preview_effects_impl("s/[/bar", text, 0, &|_| None, false, false);
         let has_clear = effects
             .iter()
             .any(|e| matches!(e, Effect::ClearSubstitutePreview));
@@ -1132,7 +1191,10 @@ mod tests {
     #[test]
     fn range_current_line() {
         use crate::grammar::types::ExRange;
-        let (start, end) = resolve_preview_range(&ExRange::current_line(), 3, 10);
+        let (start, end) = resolve_preview_range(
+            &ExRange::current_line(),
+            &ExContext::new(&"\n".repeat(9), 3),
+        );
         assert_eq!(start, 3);
         assert_eq!(end, 3);
     }
@@ -1140,7 +1202,8 @@ mod tests {
     #[test]
     fn range_entire_file() {
         use crate::grammar::types::ExRange;
-        let (start, end) = resolve_preview_range(&ExRange::entire_file(), 3, 10);
+        let (start, end) =
+            resolve_preview_range(&ExRange::entire_file(), &ExContext::new(&"\n".repeat(9), 3));
         assert_eq!(start, 0);
         assert_eq!(end, 9);
     }
@@ -1148,7 +1211,8 @@ mod tests {
     #[test]
     fn range_absolute_lines() {
         use crate::grammar::types::ExRange;
-        let (start, end) = resolve_preview_range(&ExRange::lines(2, 5), 0, 10);
+        let (start, end) =
+            resolve_preview_range(&ExRange::lines(2, 5), &ExContext::new(&"\n".repeat(9), 0));
         assert_eq!(start, 1); // 1-indexed → 0-indexed
         assert_eq!(end, 4);
     }
@@ -1157,7 +1221,8 @@ mod tests {
     fn range_reversed_is_swapped() {
         use crate::grammar::types::ExRange;
         // Lines 5,2 is backwards — should be swapped for preview
-        let (start, end) = resolve_preview_range(&ExRange::lines(5, 2), 0, 10);
+        let (start, end) =
+            resolve_preview_range(&ExRange::lines(5, 2), &ExContext::new(&"\n".repeat(9), 0));
         assert_eq!(start, 1);
         assert_eq!(end, 4);
     }
@@ -1166,7 +1231,8 @@ mod tests {
     fn range_clamped_to_total_lines() {
         use crate::grammar::types::ExRange;
         // Line 100 in a 5-line doc
-        let (start, end) = resolve_preview_range(&ExRange::lines(1, 100), 0, 5);
+        let (start, end) =
+            resolve_preview_range(&ExRange::lines(1, 100), &ExContext::new(&"\n".repeat(4), 0));
         assert_eq!(start, 0);
         assert_eq!(end, 4);
     }
@@ -1175,7 +1241,8 @@ mod tests {
     fn progressive_typing_updates_preview() {
         let text = "foo fob bar";
         // Type "s/f" → matches "f" in "foo", "fob"
-        let effects1 = live_substitute_preview_effects_impl("s/f/X", text, 0, false, false);
+        let effects1 =
+            live_substitute_preview_effects_impl("s/f/X", text, 0, &|_| None, false, false);
         let count1 = effects1
             .iter()
             .find_map(|e| {
@@ -1188,7 +1255,8 @@ mod tests {
             .unwrap_or(0);
 
         // Type "s/fo" → matches "fo" in "foo", "fob"
-        let effects2 = live_substitute_preview_effects_impl("s/fo/X", text, 0, false, false);
+        let effects2 =
+            live_substitute_preview_effects_impl("s/fo/X", text, 0, &|_| None, false, false);
         let count2 = effects2
             .iter()
             .find_map(|e| {
@@ -1205,7 +1273,8 @@ mod tests {
         assert_eq!(count2, 1);
 
         // With global flag both patterns should find different counts
-        let effects_g1 = live_substitute_preview_effects_impl("s/f/X/g", text, 0, false, false);
+        let effects_g1 =
+            live_substitute_preview_effects_impl("s/f/X/g", text, 0, &|_| None, false, false);
         let count_g1 = effects_g1
             .iter()
             .find_map(|e| {
@@ -1217,7 +1286,8 @@ mod tests {
             })
             .unwrap_or(0);
 
-        let effects_g2 = live_substitute_preview_effects_impl("s/fo/X/g", text, 0, false, false);
+        let effects_g2 =
+            live_substitute_preview_effects_impl("s/fo/X/g", text, 0, &|_| None, false, false);
         let count_g2 = effects_g2
             .iter()
             .find_map(|e| {
@@ -1238,7 +1308,7 @@ mod tests {
     fn preview_just_delimiter_no_pattern_clears() {
         let text = "foo";
         // "s/" — delimiter present but pattern is empty
-        let effects = live_substitute_preview_effects_impl("s/", text, 0, false, false);
+        let effects = live_substitute_preview_effects_impl("s/", text, 0, &|_| None, false, false);
         let has_clear = effects
             .iter()
             .any(|e| matches!(e, Effect::ClearSubstitutePreview));
@@ -1248,7 +1318,8 @@ mod tests {
     #[test]
     fn preview_write_command_clears() {
         let text = "foo";
-        let effects = live_substitute_preview_effects_impl("w myfile.txt", text, 0, false, false);
+        let effects =
+            live_substitute_preview_effects_impl("w myfile.txt", text, 0, &|_| None, false, false);
         let has_clear = effects
             .iter()
             .any(|e| matches!(e, Effect::ClearSubstitutePreview));
@@ -1261,7 +1332,8 @@ mod tests {
     fn preview_gdefault_bare_substitute_matches_all() {
         // With gdefault=true, bare `:s/foo/bar` should match all "foo" on the line
         let text = "foo bar foo";
-        let effects = live_substitute_preview_effects_impl("s/foo/baz", text, 0, true, false);
+        let effects =
+            live_substitute_preview_effects_impl("s/foo/baz", text, 0, &|_| None, true, false);
         for effect in effects.iter() {
             if let Effect::SubstitutePreview { matches } = effect {
                 assert_eq!(
@@ -1279,7 +1351,8 @@ mod tests {
     fn preview_gdefault_g_flag_matches_first_only() {
         // With gdefault=true, `g` flag inverts: matches first occurrence only
         let text = "foo bar foo";
-        let effects = live_substitute_preview_effects_impl("s/foo/baz/g", text, 0, true, false);
+        let effects =
+            live_substitute_preview_effects_impl("s/foo/baz/g", text, 0, &|_| None, true, false);
         for effect in effects.iter() {
             if let Effect::SubstitutePreview { matches } = effect {
                 assert_eq!(

@@ -8,7 +8,6 @@ use super::ex_line::OnError;
 use super::{CommandLineSession, Response, VimEngine};
 use crate::commands::actions::effects as action_effects;
 use crate::commands::ex::effects as ex_effects;
-use crate::commands::helpers::line_of;
 use crate::commands::visual::mode::area_start;
 use crate::document::Document;
 use crate::effects::{Effect, Effects};
@@ -178,16 +177,8 @@ impl VimEngine {
         ctx: InputContext<'_, D, Validated>,
         tags: &Tags,
     ) -> Response {
-        let register_command = ex_register_command(input, session);
         #[cfg(test)]
-        super::mapping_reach::seen::ran(&register_command);
-        let execute_command = ex_command_for_execution(
-            &register_command,
-            session,
-            ctx.doc().text(),
-            visual_area(session, &ctx),
-        );
-
+        super::mapping_reach::seen::ran(input);
         let (mut prefix_effects, ctx) = match self.end_visual_for_command_line(session, &ctx) {
             Some((effects, cursor)) => (effects, ctx.with_cursor(cursor)),
             None => (Effects::new(), ctx),
@@ -202,15 +193,8 @@ impl VimEngine {
             prefix_effects.as_mut_slice(),
         );
         let mut effects = prefix_effects;
-        effects.extend(self.begin_last_line(&register_command, tags));
-        let output = self.run_ex_line(
-            execute_command.as_str(),
-            ctx,
-            OnError::Stop,
-            false,
-            Some(Mode::Normal),
-            tags,
-        );
+        effects.extend(self.begin_last_line(input, tags));
+        let output = self.run_ex_line(input, ctx, OnError::Stop, false, Some(Mode::Normal), tags);
         // The line becomes the last command line after it ran.
         effects.extend(self.end_last_line(&output.effects));
         self.state.set_mode(Mode::Normal);
@@ -803,44 +787,9 @@ fn missing_pattern_response(state: &mut VimState, session: CommandLineSession) -
     Response::with_effects(ex_effects::missing_pattern(mode))
 }
 
-fn ex_register_command(input: &str, session: CommandLineSession) -> String {
-    if session.entered_from_mode.is_visual() {
-        let command = input.trim_start();
-        if command.starts_with("'<,'>") {
-            command.to_owned()
-        } else {
-            format!("'<,'>{command}")
-        }
-    } else {
-        // Store the raw input (including leading whitespace) in the `:` register.
-        // Vim preserves leading whitespace in the command history/register.
-        input.to_owned()
-    }
-}
-
-fn ex_command_for_execution(
-    command: &str,
-    session: CommandLineSession,
-    text: &str,
-    area: SelectionRange,
-) -> String {
-    if !session.entered_from_mode.is_visual() || !command.starts_with("'<,'>") {
-        return command.to_owned();
-    }
-    let (start, end) = selection_line_range(text, area);
-    let rest = &command["'<,'>".len()..];
-    format!("{start},{end}{rest}")
-}
-
-fn selection_line_range(text: &str, area: SelectionRange) -> (usize, usize) {
-    let start = line_of(text, area.start().get()) + 1;
-    let end = line_of(text, area.end().get()) + 1;
-    (start, end)
-}
-
 /// The Visual area `session` was opened on: as the host has it now, else as
 /// it was then, else the cursor.
-fn visual_area<D: Document>(
+pub(super) fn visual_area<D: Document>(
     session: CommandLineSession,
     ctx: &InputContext<'_, D, Validated>,
 ) -> SelectionRange {

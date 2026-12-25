@@ -27,7 +27,10 @@ use crate::effects::{Effect, Effects};
 use crate::execution::{ExecutionContext, InputContext, Validated};
 use crate::grammar::Command;
 use crate::primitives::byte_delta;
-use crate::primitives::{MotionType, Offset, RegisterName, SelectionRange, Selections};
+use crate::primitives::{
+    MotionType, Offset, RegisterName, SelectionRange, Selections, UndoCursorStrategy,
+};
+use crate::state::CursorPlace;
 use crate::VimString;
 
 /// Result of per-cursor re-execution.
@@ -43,6 +46,8 @@ pub(super) struct PerCursorResult {
     /// Undo lifecycle intent of the command, from the primary cursor unless
     /// it failed there.
     pub undo_intent: UndoIntent,
+    /// Where an undo and a redo put each cursor.
+    pub places: Vec<CursorPlace>,
     /// How often the whole text was copied.
     pub text_copies: u64,
 }
@@ -118,6 +123,8 @@ impl VimEngine {
         let mut first_error_emitted = false;
 
         let mut outputs: Vec<Effects> = Vec::with_capacity(cursors_desc.len());
+        let mut strategies = vec![UndoCursorStrategy::FirstEdit; cursors_desc.len()];
+        let mut first_edits: Vec<Option<Offset>> = vec![None; cursors_desc.len()];
         for (i, &(sel_idx, sel_range)) in cursors_desc.iter().enumerate() {
             let output_i =
                 self.execute_at_cursor(command, ctx, ctx.doc(), sel_range, last_cursor_idx - i);
@@ -125,6 +132,11 @@ impl VimEngine {
                 undo_intent = output_i.undo_intent;
             } else if output_i.undo_intent.has_undo_group() {
                 other_undo_intent = output_i.undo_intent;
+            }
+            if let (Some(strategy), Some(own)) =
+                (strategies.get_mut(sel_idx), output_i.undo_intent.strategy())
+            {
+                *strategy = own;
             }
             outputs.push(output_i.effects);
         }
@@ -158,6 +170,10 @@ impl VimEngine {
                     .effects;
             }
             let text_len = working.as_ref().map_or(text.len(), |doc| doc.text().len());
+
+            if let Some(first) = first_edits.get_mut(sel_idx) {
+                *first = first_edit(effects_i.as_slice());
+            }
 
             let first_effect = all_effects.len();
             let mut head = sel_range.head();
@@ -251,13 +267,25 @@ impl VimEngine {
             for part in register_parts.iter_mut().skip(first_part) {
                 part.own = own;
             }
+            // The cursor above it deleted its text, on a text it did not run on.
+            if let (true, 0, Some(taken)) = (working.is_some() && !rerun, own, cursor_ends.last()) {
+                head = taken.head;
+            }
+            let edits = all_effects.get(first_effect..).unwrap_or_default();
             if let Some(doc) = working.as_mut() {
-                let edits = all_effects.get(first_effect..).unwrap_or_default();
                 apply_edits(doc, edits);
                 for end in &mut cursor_ends {
                     end.head = offset_after(end.head, edits, text_len, head);
                 }
                 delta = 0;
+            } else {
+                // A cursor above can end on text that goes here, as `D` does.
+                let here = Offset::new(byte_delta::shift(head.get(), -delta));
+                for end in &mut cursor_ends {
+                    if deletes(edits, end.head) {
+                        end.head = here;
+                    }
+                }
             }
             cursor_ends.push(CursorEnd {
                 index: sel_idx,
@@ -273,6 +301,17 @@ impl VimEngine {
 
         let register_override =
             consolidate_registers(&mut all_effects, register_parts, &heads_after(&cursor_ends));
+        let after = heads_after(&cursor_ends);
+        let places = selections
+            .iter()
+            .zip(strategies)
+            .zip(first_edits)
+            .enumerate()
+            .map(|(index, ((cursor, strategy), edit))| {
+                let after = after.iter().find(|&&(at, _)| at == index);
+                CursorPlace::new(strategy, cursor.head(), edit, after.map(|&(_, head)| head))
+            })
+            .collect();
 
         // The command can fail at the primary cursor and edit at another. Only
         // an Insert entry closes a group left open.
@@ -291,6 +330,7 @@ impl VimEngine {
             cursor_ends,
             register_override,
             undo_intent,
+            places,
             text_copies,
         }
     }
@@ -322,6 +362,42 @@ impl VimEngine {
             .with_cursor_index(index);
         super::super::executor::execute(command.clone(), &exec_ctx)
     }
+}
+
+/// The places of the cursors when the command that gives `effects` at the
+/// primary one does the same at each.
+pub(super) fn places_of_same_edits(
+    selections: &Selections,
+    effects: &[Effect],
+    strategy: UndoCursorStrategy,
+) -> Vec<CursorPlace> {
+    let primary = selections.primary().head().get();
+    let edit = first_edit(effects);
+    selections
+        .iter()
+        .map(|cursor| {
+            let head = cursor.head();
+            let by = byte_delta::delta_i64(head.get(), primary);
+            let here = |at: Offset| Offset::new(byte_delta::shift(at.get(), by));
+            let strategy = match strategy {
+                UndoCursorStrategy::At(at) => UndoCursorStrategy::At(here(at)),
+                other => other,
+            };
+            CursorPlace::new(strategy, head, edit.map(here), None)
+        })
+        .collect()
+}
+
+fn deletes(effects: &[Effect], at: Offset) -> bool {
+    effects.iter().any(|effect| match effect {
+        Effect::Delete { range } => range.start() <= at && at < range.end(),
+        _ => false,
+    })
+}
+
+fn first_edit(effects: &[Effect]) -> Option<Offset> {
+    let starts = effects.iter().filter_map(mutation_range);
+    starts.map(|(start, _)| Offset::new(start)).min()
 }
 
 /// Whether a cursor whose edits on the text before the command are `effects`

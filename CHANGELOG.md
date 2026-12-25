@@ -14,6 +14,28 @@
   `VimState::marks()` has the columns `gv` needs: after an operator on a
   linewise area `'<` is no longer at column 0 there.
 
+### Breaking Changes
+
+- `VimEngine::execute_ex()` and `submit_command_line_text()` run the line as
+  it stands. Called in Visual they used to put `'<,'>` in front of it: a host
+  that wants the area now writes it.
+- `ExCommand::Read::after_line` is a `LineSpec`, the last line of the range.
+  `HostRequest::ReadFile` still has a line number.
+- `ReachedCommand` no longer lists each line again with `'<,'>` in front of it.
+  A line opened with `:` is still given with and without the range.
+
+### Behaviour Changes
+
+- A count before `:` puts a range in the line, as in Vim: `3:` opens
+  `:.,.+2`, and `3:d` deletes three lines. The count did nothing before.
+- A command of vim-core's that takes no range gives `E481: No range allowed`
+  with one, as in Vim: `:3set ic`, or `:noh` typed over an area. The range was
+  ignored. A mapping used from Visual or with a count starts with `:<C-u>` to
+  avoid it. A command only the host knows, `ExCommand::Custom`, goes to the host
+  as before.
+- A number after a mark or another address is added to it: `:'a2d` is
+  `:'a+2d`. It gave an error or was taken for a part of the command.
+
 ### Bug Fixes
 
 - After `$` in Visual, leaving it no longer puts the cursor past the last
@@ -27,6 +49,20 @@
   start of the area, in the first column after `V`, and the cursor stays there
   when the command does not move it. `:<Esc>` leaves you in Normal mode there.
   It used to go back to Visual.
+- `:<C-u>` in Visual takes the range off. The line runs as it stands on
+  `<CR>`, on the line where the area starts when it has no range. The range was
+  put back in front of it: `:<C-u>d` deleted the whole area, and
+  `:<C-u>1d` gave E14 and `:<C-u>%s/a/b/` changed nothing. This is so for
+  mappings with `:<C-u>` too. The `:` register keeps the line as typed.
+- Text typed before `'<,'>` stays there: `:<Home>silent <End>d` in Visual
+  runs. So does a modifier after the range, as in `:'<,'>silent d`.
+- `@:` in Visual runs the last command line on the area and ends Visual.
+- The `'inccommand'` preview of `:s` shows the lines the command will change
+  when the range has marks, such as `'<,'>`, or a search. It showed only the
+  line of the cursor.
+- `:'<,'>r file` and `:$r file` read below the last line of the range.
+- `<Tab>` completes a command name after a range.
+- `<C-b>` and `<C-e>` go to the start and the end of the command line.
 - With several cursors, the end of Visual moves every cursor on its own line.
   Each steps back from its line break, or not at all, and keeps no selection
   for the next Visual. `:` puts each at the start of its own area. The effects
@@ -69,6 +105,15 @@
   nothing, so `p` gave E353.
 - `"Ayy` with several cursors adds each line to the part of its own cursor. Only
   the first cursor's part grew.
+- With several cursors, the keys of a mapping, a macro or `:normal` run at every
+  cursor when the host writes its own only after the call. `:nnoremap Q lx`
+  deleted the wrong character at the primary one.
+- A mapping that goes from several cursors back to one, as with `<Esc>`, goes on
+  at the primary one.
+- With several cursors, a mapping goes on where the answer to a host request, as
+  for `:.!sort`, put the primary cursor.
+- Backward Visual areas that meet, as after `vgg`, stay one backward area. The
+  cursor went to its end.
 
 - A command that changes the mappings leaves the keys behind it alone, as
   Vim's `do_map()` does. In `:nnoremap Q :nmap q j<CR>x` the `x` was lost. This
@@ -108,6 +153,18 @@
   stopped after 100 mapped keys with E223, since a key from a macro did not
   begin the recursion count again as a typed key does. A macro and a mapping
   that run each other still end with an error.
+
+- After an undo or a redo the cursors are the ones of that change, as many as it
+  had. Cursors placed since stayed in the engine at offsets of the other text:
+  the next key could edit the wrong place, or panic inside a character.
+- A redo with several cursors puts each on its own change. All but the first
+  were off by what the cursors before them had added or deleted.
+- An undo with several cursors leaves each where it leaves a lone one: after
+  `dd` all go back to their column. The first went to column 0.
+- `~` on an empty line is no undo step: `xj~u` brings back the `x`.
+- `D`, `dw` and `dd` at cursors next to each other leave every cursor on its
+  text. One could end inside a character or past the end. `.` after `cw` at
+  several cursors no longer panics on some text with multi-byte characters.
 
 ### Known Limits
 

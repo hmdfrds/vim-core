@@ -99,8 +99,12 @@ impl VimEngine {
     fn note_changed_lines(&mut self, range: std::ops::Range<usize>, new: &str) {
         if let Some(shadow) = &self.shadow {
             let tree = self.state.undo_tree_mut();
-            tree.note_changed_lines(range, new, shadow.text());
+            tree.note_changed_lines(range.clone(), new, shadow.text());
         }
+        let typed = self.state.mode().is_insert();
+        self.state
+            .undo_tree_mut()
+            .move_places(range.start, range.len(), new.len(), typed);
     }
 
     /// Reconcile an external host-owned edit back into core state.

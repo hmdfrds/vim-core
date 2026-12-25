@@ -1186,22 +1186,12 @@ impl VimEngine {
             .filter(|_| formats_typed)
             .map(|_| result.effects.clone());
         if formats_typed && abbreviation.is_none() {
-            // The host cursor need not be the primary cursor yet: the
-            // per-cursor path below makes the cursor sitting at the host
-            // cursor the primary one, and only when no cursor sits there does
-            // the primary stand for the host cursor.
             let mc = self.state.multi_cursor();
-            let selections = mc.selections();
-            let host_is_a_cursor = selections.iter().any(|sr| sr.head().get() == cursor);
             let shares_line = mc.is_active()
                 && cursor_shares_line(
                     text,
                     cursor,
-                    selections
-                        .iter()
-                        .enumerate()
-                        .filter(|&(i, _)| host_is_a_cursor || i != selections.primary_index())
-                        .map(|(_, sr)| sr.head().get()),
+                    mc.selections().iter().map(|range| range.head().get()),
                 );
             if !shares_line {
                 let mut start = self
@@ -1260,25 +1250,6 @@ impl VimEngine {
             // with each cursor's offset against the T0 text. Effects are collected
             // in descending offset order so higher-offset edits don't
             // invalidate lower-offset positions when the host applies them.
-
-            // Sync the primary selection with the actual cursor. The host
-            // cursor can be another cursor than the primary one (it follows
-            // the last SetCursor applied), so when a cursor sits there it
-            // becomes the primary, as in the algebraic path below.
-            // Overwriting the primary head instead would put two cursors on
-            // the same offset.
-            let cursor_off = crate::primitives::Offset::new(cursor);
-            let selections = self.state.multi_cursor_mut().selections_mut();
-            if let Some(idx) = selections
-                .ranges()
-                .iter()
-                .position(|s| s.head() == cursor_off)
-            {
-                selections.set_primary_index(idx);
-            } else {
-                *selections.primary_mut() =
-                    crate::primitives::SelectionRange::insert_cursor(cursor_off);
-            }
 
             let selections = self.state.multi_cursor().selections().clone();
             let primary_offset = selections.primary().head().get();
@@ -1541,22 +1512,8 @@ impl VimEngine {
             all_effects.into_iter().collect()
         } else if self.state.multi_cursor().is_active() {
             // ── Algebraic rebase for PI insert commands (existing path) ─
-            // Sync the primary selection head with the actual cursor so that
-            // delta computation in replicate_effects_precise is correct.
             // After replication, update all selection heads from the replicated
             // SetCursor effects so subsequent keystrokes use correct deltas.
-            let cursor_off = crate::primitives::Offset::new(cursor);
-            let selections = self.state.multi_cursor_mut().selections_mut();
-            if let Some(idx) = selections
-                .ranges()
-                .iter()
-                .position(|s| s.head() == cursor_off)
-            {
-                selections.set_primary_index(idx);
-            } else {
-                *selections.primary_mut() =
-                    crate::primitives::SelectionRange::insert_cursor(cursor_off);
-            }
             let replicated = super::super::multi_cursor::replicate_effects_precise(
                 &result.effects,
                 self.state.multi_cursor().selections(),
@@ -2902,6 +2859,7 @@ impl VimEngine {
                     (own != name).then(|| (own, self.state.registers().get(own).cloned()))
                 });
             per_cursor_register = result.register_override;
+            self.state.undo_tree_mut().set_next_places(result.places);
 
             // Materialise undo markers from the per-cursor intent.
             // This is the SINGLE WRAPPING POINT for per-cursor effects.
@@ -3006,6 +2964,14 @@ impl VimEngine {
                             executor_output.effects.as_slice(),
                         ));
 
+                    if let Some(strategy) = executor_output.undo_intent.strategy() {
+                        let places = super::per_cursor::places_of_same_edits(
+                            self.state.multi_cursor().selections(),
+                            executor_output.effects.as_slice(),
+                            strategy,
+                        );
+                        self.state.undo_tree_mut().set_next_places(places);
+                    }
                     let mc = self.state.multi_cursor();
                     super::super::multi_cursor::replicate_effects_precise(
                         &executor_output.effects,
@@ -3049,6 +3015,8 @@ impl VimEngine {
             self.options.undo_auto_group_ms(),
             self.resolved_options.cursor_shape_overrides(),
         );
+
+        self.state.undo_tree_mut().set_next_places([]);
 
         // Restore mark '.' for commands that should preserve it.
         if let Some(mark) = saved_mark_dot {
@@ -3439,6 +3407,12 @@ impl VimEngine {
             }
         }
 
+        if self.state.mode().is_insert() && self.state.multi_cursor().is_active() {
+            let cursors = self.state.multi_cursor().selections().iter();
+            let heads: Vec<Offset> = cursors.map(|c| c.head()).collect();
+            self.state.undo_tree_mut().type_from(&heads);
+        }
+
         // Emit the deferred expression re-evaluation host request (if any).
         // The synchronous internal evaluation already updated the register
         // before the executor ran; this async request lets the host provide
@@ -3529,8 +3503,10 @@ impl VimEngine {
         count: u32,
         ctx: InputContext<'_, D, Validated>,
     ) -> Response {
+        use super::command_line::command_line_session;
         use crate::commands::ex::effects as ex_effects;
         use crate::errors::VimError;
+        use crate::grammar::ex_parser::VISUAL_RANGE;
 
         // The last command line, stored once it ran (register.c
         // do_execreg()), and not the line that runs this.
@@ -3540,29 +3516,41 @@ impl VimEngine {
             .get(crate::primitives::RegisterName::LAST_COMMAND)
             .map(|content| content.text().to_owned())
             .filter(|text| !text.is_empty());
-        let Some(cmd_str) = last_cmd else {
+        let Some(mut cmd_str) = last_cmd else {
             return Response::with_effects(ex_effects::show_error(VimError::NoPreviousCommandLine));
         };
         self.forget_last_line();
         let mut tags = self.run_tags.command.clone();
         tags.extend(&self.run_tags.last_line(&cmd_str));
 
-        let nested = self.nested(|engine| {
-            engine.run_ex_line(
-                cmd_str.as_str(),
-                ctx,
-                super::ex_line::OnError::Stop,
-                true,
-                None,
-                &tags,
-            )
-        });
-        let output = match nested {
-            Ok(output) => output,
+        // register.c `do_execreg()`: in Visual the `:` it types puts the range
+        // in the line, so the one there goes.
+        let nested = if self.state.mode().is_visual() {
+            if let Some(rest) = cmd_str.strip_prefix(VISUAL_RANGE) {
+                cmd_str = rest.to_owned();
+            }
+            let line = format!("{VISUAL_RANGE}{cmd_str}");
+            let session = command_line_session(None, self.state.mode(), 1);
+            self.nested(|engine| engine.execute_ex_command_line(&line, session, ctx, &tags))
+        } else {
+            self.nested(|engine| {
+                let output = engine.run_ex_line(
+                    cmd_str.as_str(),
+                    ctx,
+                    super::ex_line::OnError::Stop,
+                    true,
+                    None,
+                    &tags,
+                );
+                let mut response = Response::with_effects(output.effects);
+                response.host_requests.extend(output.host_requests);
+                response
+            })
+        };
+        let combined = match nested {
+            Ok(response) => response,
             Err(err) => return Response::with_effects(ex_effects::show_error(err)),
         };
-        let mut combined = Response::with_effects(output.effects);
-        combined.host_requests.extend(output.host_requests);
 
         // For count > 1, inject remaining repetitions into the typeahead buffer.
         // Each repetition is `:cmd<CR>` — the host applies effects between

@@ -6,7 +6,7 @@
 use super::typeahead::{TypeaheadEntry, TypeaheadFlags};
 use super::Response;
 use crate::commands::ex::effects as ex_effects;
-use crate::effects::Effects;
+use crate::effects::{Effect, Effects};
 use crate::execution::executor_ex;
 use crate::execution::{HostRequest, HostResult};
 use crate::primitives::byte_delta;
@@ -257,6 +257,25 @@ impl super::VimEngine {
     ///
     /// Space: O(E) for the response effects vector.
     pub fn complete_host_request(&mut self, result: &HostResult) -> Response {
+        let response = self.complete_pending_request(result);
+        if self.state.multi_cursor().is_active() || self.typeahead.own_cursor.last {
+            let placed = response
+                .effects
+                .iter()
+                .rev()
+                .find_map(|effect| match effect {
+                    Effect::SetCursor { offset } => Some(*offset),
+                    _ => None,
+                });
+            if let Some(offset) = placed {
+                self.sync_primary_cursor(offset.get());
+                self.typeahead.own_cursor.answered = placed;
+            }
+        }
+        response
+    }
+
+    fn complete_pending_request(&mut self, result: &HostResult) -> Response {
         self.selection_before_edit = None;
         let id = result.id();
         self.run_tags.request_done(id);
