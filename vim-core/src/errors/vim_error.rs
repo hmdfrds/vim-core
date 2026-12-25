@@ -628,6 +628,11 @@ impl fmt::Display for VimError {
             Self::StringRequired => write!(f, "E928: String required"),
 
             // Macros
+            // A mapping, not a register.
+            Self::RecursiveMacro {
+                register: ' ',
+                depth,
+            } => write!(f, "E223: recursive mapping (depth {depth})"),
             Self::RecursiveMacro { register, depth } => {
                 write!(f, "E223: recursive mapping for @{register} (depth {depth})")
             }

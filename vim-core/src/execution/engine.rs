@@ -757,6 +757,9 @@ impl VimEngine {
         }
 
         if is_typed_key {
+            if self.typeahead.buffer.is_empty() {
+                self.typeahead.buffer.set_recursion_depth(0);
+            }
             if !mode.is_command_line() {
                 self.state.undo_tree_mut().sync_at_typed_key();
             }
@@ -936,15 +939,7 @@ impl VimEngine {
                     return self.handle_expr_mapping(expression, mapping_mode, kind, silent, tags);
                 }
                 ResolveResult::RecursionOverflow => {
-                    self.typeahead.buffer.clear();
-                    self.state.clear_transient();
-                    let effects = crate::effects::Effects::new().show_error(
-                        crate::errors::VimError::RecursiveMacro {
-                            register: ' ',
-                            depth: 100,
-                        },
-                    );
-                    let response = Response::with_effects(effects);
+                    let response = self.recursion_overflow();
                     return if self.fork_active {
                         response
                     } else {

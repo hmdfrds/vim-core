@@ -540,6 +540,7 @@ impl<H: VimHost> VimSession<H> {
         self.start_pass();
         let waited = self.engine.has_pending_mapping();
         let response = self.engine.resolve_timeout();
+        self.deliver_effects(response.effects());
         let mut host_requests = Vec::new();
         self.handle_sync_requests(response.host_requests(), &mut host_requests, 0);
         host_requests.extend(self.drain_pending());
@@ -1006,6 +1007,7 @@ impl<H: VimHost> VimSession<H> {
         let scope = (requests.iter().filter(is_norm).count() > 1)
             .then(|| self.begin_normal().ok())
             .flatten();
+        let depth_before = self.engine.mapping_depth();
         for request in requests {
             // Intercept window navigation requests → DeferredAction.
             // These are handled by the caller via ProcessResult::deferred_actions
@@ -1037,6 +1039,7 @@ impl<H: VimHost> VimSession<H> {
                 let lines = (!at_cursor).then_some(start_line..=end_line);
                 if scope.is_some() {
                     self.run_norm_keys(lines, keys, remap);
+                    self.engine.set_mapping_depth(depth_before);
                 } else {
                     self.execute_norm_command(lines, keys, remap);
                 }
@@ -1570,6 +1573,7 @@ impl<H: VimHost> VimSession<H> {
             }
             if self.engine.has_pending_mapping() {
                 let response = self.engine.resolve_timeout();
+                self.deliver_effects(response.effects());
                 self.handle_sync_requests(response.host_requests(), &mut Vec::new(), 0);
             } else if let Some(key) = self.engine.unfinished_normal_key() {
                 self.engine.feed_keys(key, false);
@@ -1589,7 +1593,9 @@ impl<H: VimHost> VimSession<H> {
         remap: bool,
     ) {
         if let Some(lines) = lines {
+            let depth = self.engine.mapping_depth();
             for line in lines {
+                self.engine.set_mapping_depth(depth);
                 // The lines before may have changed the text and line count.
                 let line_start = self
                     .host

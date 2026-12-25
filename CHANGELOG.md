@@ -53,6 +53,21 @@
   line, as in Vim's `u_undoredo()`. This is so for a host that moves the tree
   too, and for changes of several nodes.
 
+- A command that changes the mappings leaves the keys behind it alone, as
+  Vim's `do_map()` does. In `:nnoremap Q :nmap q j<CR>x` the `x` was lost. This
+  is so for `:map`, `:unmap`, `:mapclear`, their `<Cmd>` forms, a file sourced
+  in the middle of a mapping, `VimEngine::map()`, `unmap()` and
+  `reset_config_state()`. A mapping prefix typed halfway goes on waiting and is
+  looked up in the new mappings. A buffer switch still drops the prefix, and
+  now keeps the keys behind it.
+- A mapping that defines a mapping and runs itself ends with `E223: recursive
+  mapping`. It ran for seconds, since each definition began the count again. A
+  loop that goes through the timeout of a prefix gives the error too:
+  `VimEngine::resolve_timeout()` can return it as an effect.
+- A `:map` mapping no longer loses a key after 100 uses. The recursion count
+  was never set back between typed keys, so every 101st use did nothing, and
+  `:%normal` with such a mapping left out every 101st line.
+
 ### Known Limits
 
 - When an undo or a redo deletes the lines of the last Visual area, `gv`

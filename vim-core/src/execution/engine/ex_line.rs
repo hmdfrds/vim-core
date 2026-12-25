@@ -247,6 +247,7 @@ pub(crate) struct SavedTypeahead {
     macro_effect_counter: usize,
     replay_depth: u32,
     held_keys: std::collections::VecDeque<crate::keymap::KeyEvent>,
+    mapping_depth: u8,
 }
 
 /// A command line run at the top level, kept until it and the `:normal`
@@ -287,6 +288,16 @@ impl VimEngine {
         self.nesting = self.nesting.saturating_sub(1);
     }
 
+    /// How deep the mappings that run now are.
+    pub(crate) const fn mapping_depth(&self) -> u8 {
+        self.typeahead.buffer.mapping_recursion_depth()
+    }
+
+    /// Go back to a depth [`Self::mapping_depth`] gave.
+    pub(crate) const fn set_mapping_depth(&mut self, depth: u8) {
+        self.typeahead.buffer.set_recursion_depth(depth);
+    }
+
     /// Take the keys that wait behind a `:normal` out of the way of its own
     /// (getchar.c `save_typebuf()`), until [`Self::restore_typeahead`].
     pub(crate) fn save_typeahead(&mut self) -> SavedTypeahead {
@@ -296,12 +307,15 @@ impl VimEngine {
             macro_effect_counter: std::mem::take(&mut self.typeahead.macro_effect_counter),
             replay_depth: self.state.macros().replay_depth(),
             held_keys: std::mem::take(&mut self.host.held_keys),
+            mapping_depth: self.mapping_depth(),
         }
     }
 
     /// Put `saved` back. The keys of the `:normal` that wait for a file
     /// request run before them.
     pub(crate) fn restore_typeahead(&mut self, mut saved: SavedTypeahead) {
+        // An error in the `:normal` reset it.
+        self.set_mapping_depth(self.mapping_depth().max(saved.mapping_depth));
         let left = u32::try_from(self.typeahead.macro_stack.len()).unwrap_or(u32::MAX);
         self.state
             .macros_mut()
