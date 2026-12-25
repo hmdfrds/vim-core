@@ -685,8 +685,8 @@ impl TypeaheadBuffer {
         Ok(())
     }
 
-    /// Set the mapping recursion depth: zero at a typed key, and what a
-    /// `:normal` began with for each of its lines.
+    /// Set the mapping recursion depth: zero at a key typed or from a macro,
+    /// and what a `:normal` began with for each of its lines.
     #[inline]
     pub(in crate::execution::engine) const fn set_recursion_depth(&mut self, depth: u8) {
         self.mapping_recursion_depth = depth;

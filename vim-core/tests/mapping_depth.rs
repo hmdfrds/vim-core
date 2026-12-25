@@ -6,7 +6,7 @@ use vim_core::execution::{
     parse_keys_from_string, ConfigText, HostRequest, HostResult, HostSession, TrustAll,
 };
 use vim_core::keymap::{BufferMappings, KeyEvent, MappingFlags, MappingKind, MappingMode};
-use vim_core::primitives::Mode;
+use vim_core::primitives::{Mode, MotionType};
 
 fn keys(session: &mut HostSession, keys: &str) {
     for key in parse_keys_from_string(keys) {
@@ -234,5 +234,48 @@ fn every_line_of_a_normal_maps() {
         keys(&mut session, command);
         assert_eq!(session.text(), "bc\n".repeat(300), "{command}");
         assert_eq!(session.errmsg(), None, "{command}");
+    }
+}
+
+/// `mapdepth` is local to getchar.c `vgetorpeek()`, and a register that runs
+/// is typeahead it reads key by key.
+#[test]
+fn every_key_of_a_macro_starts_at_depth_zero() {
+    let config = "nmap y j\nnmap Y 200@q\nnmap Z @q";
+    for (typed, line) in [
+        ("200@q", 200),
+        ("Y", 200),
+        (":normal 200@q<CR>", 200),
+        (":normal Y<CR>", 200),
+        ("@r", 150),
+        (&"Z".repeat(150), 150),
+    ] {
+        let mut session = session(&"abc\n".repeat(300), config);
+        session.set_register('q', "y", MotionType::CharWise);
+        session.set_register('r', &"y".repeat(150), MotionType::CharWise);
+        keys(&mut session, typed);
+        assert_eq!(session.errmsg(), None, "{typed}");
+        assert_eq!(session.cursor_offset(), line * 4, "{typed}");
+    }
+}
+
+#[test]
+fn a_macro_and_a_mapping_that_run_each_other_end() {
+    for (config, register, typed) in [
+        ("nmap y @q", "y", "y"),
+        ("nmap y @q", "y", "@q"),
+        ("nmap y @qy", "yy", "y"),
+        ("nmap y 2@q", "yy", "2@q"),
+        ("", "@q", "@q"),
+        ("", "l@q@q", "@q"),
+        ("nmap y :normal @q<CR>", "y", "y"),
+        ("nmap y :nmap q j<CR>@q", "y", "y"),
+        ("nmap y zty", "yy", "3@q"),
+    ] {
+        let mut session = session("foo\nbar", config);
+        session.set_register('q', register, MotionType::CharWise);
+        keys(&mut session, typed);
+        assert!(session.errmsg().is_some(), "{config} {register} {typed}");
+        assert_usable(&mut session);
     }
 }

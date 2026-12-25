@@ -1514,6 +1514,9 @@ impl VimEngine {
                 self.abort_replay();
                 return None;
             }
+            // As at a typed key: `mapdepth` is local to getchar.c
+            // `vgetorpeek()`, and the limits of `@` end the loops.
+            self.typeahead.buffer.set_recursion_depth(0);
             // Macro entries are REMAPPABLE but not TYPED — never recorded.
             self.typeahead.last_drained_flags = super::typeahead::TypeaheadFlags::macro_key();
             return Some(output);

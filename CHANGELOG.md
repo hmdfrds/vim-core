@@ -104,6 +104,11 @@
   goes by such an old selection. A host should still pull in what it draws,
   see `Effect::Undo`.
 
+- `200@q` runs all 200 times when the register uses a `:map` mapping. It
+  stopped after 100 mapped keys with E223, since a key from a macro did not
+  begin the recursion count again as a typed key does. A macro and a mapping
+  that run each other still end with an error.
+
 ### Known Limits
 
 - When an undo or a redo deletes the lines of the last Visual area, `gv`
