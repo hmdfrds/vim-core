@@ -1120,6 +1120,33 @@ impl Command {
         )
     }
 
+    /// Whether this command, in Visual, ends it and changes no text.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn only_ends_visual(&self) -> bool {
+        use PrefixCommand as P;
+        matches!(
+            self,
+            Self::Visual(VisualKind::Exit | VisualKind::ExitKeepCurswant)
+                | Self::Prefix {
+                    command: P::WindowSplit
+                        | P::WindowNew
+                        | P::WindowVSplit
+                        | P::WindowClose
+                        | P::WindowOnly
+                        | P::WindowNext
+                        | P::WindowPrev
+                        | P::WindowMoveLeft
+                        | P::WindowMoveRight
+                        | P::WindowMoveUp
+                        | P::WindowMoveDown
+                        | P::WindowRotateDown
+                        | P::WindowRotateUp,
+                    ..
+                }
+        )
+    }
+
     /// Returns `true` if this command can produce an `OperatorFilter` effect.
     ///
     /// Used to avoid eagerly cloning document text on every command execution.

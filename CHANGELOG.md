@@ -27,6 +27,15 @@
   start of the area, in the first column after `V`, and the cursor stays there
   when the command does not move it. `:<Esc>` leaves you in Normal mode there.
   It used to go back to Visual.
+- With several cursors, the end of Visual moves every cursor on its own line.
+  Each steps back from its line break, or not at all, and keeps no selection
+  for the next Visual. After `:` a cursor that is not the primary one stays
+  where it is, or goes to the first column after `V`: the engine does not know
+  where its area starts. The effects set the primary cursor only, so read the
+  others from `VimState::multi_cursor()`.
+- `:` in Visual works on the area it was typed on when the host reports no
+  selection later. It used to run on the line of the cursor, and Visual ended
+  without `'<`, `'>` and `gv`.
 - `gv` works after a command line from Visual and after `<C-\><C-n>`. The
   first did not save the area, and the second left the selection behind and
   set no `'<` and `'>`.

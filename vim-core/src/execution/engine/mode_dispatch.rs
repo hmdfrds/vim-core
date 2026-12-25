@@ -290,7 +290,7 @@ impl VimEngine {
                 } else {
                     None
                 };
-                self.handle_mode_change(new_mode, intent, count, ctx.cursor_offset())
+                self.handle_mode_change(new_mode, intent, count, &ctx)
             }
             PlannedAction::Pending => {
                 let mut response = Response::pending_response();
@@ -308,16 +308,17 @@ impl VimEngine {
         }
     }
 
-    fn handle_mode_change(
+    fn handle_mode_change<D: Document>(
         &mut self,
         new_mode: Mode,
         intent: Option<CommandLineIntent>,
         count: Option<u32>,
-        cursor: crate::primitives::Offset,
+        ctx: &InputContext<'_, D, Validated>,
     ) -> Response {
         if new_mode == Mode::CommandLine {
-            return self.enter_command_line(intent, count);
+            return self.enter_command_line(intent, count, ctx.selection());
         }
+        let cursor = ctx.cursor_offset();
         if matches!(new_mode, Mode::Replace | Mode::VirtualReplace) {
             // Replace/VirtualReplace needs an undo group and insert session.
             // ReplaceMode entry type — distinct from SubstituteChar (`s`) because
@@ -2865,7 +2866,8 @@ impl VimEngine {
         // 3. Single cursor / global-only: no replication needed.
         //
         let mc_active = self.state.multi_cursor().is_active();
-        let is_global_only = command.is_global_only();
+        let ends_visual = self.state.mode().is_visual_or_select() && command.only_ends_visual();
+        let is_global_only = command.is_global_only() || ends_visual;
         // `A`, `I`, `a` and `gI` put every cursor where the command puts a
         // cursor on that line alone; moving them as the primary one moves
         // lands them inside other characters or past their line.
@@ -3098,6 +3100,16 @@ impl VimEngine {
                 deltas,
                 keep_anchors,
             );
+        }
+        if let (true, Some(text)) = (ends_visual, doc_text) {
+            let cursor = result.last_cursor_offset.unwrap_or(input_cursor_offset);
+            let past_end = super::super::executor::visual_leaves_past_end(
+                &self.resolved_options,
+                self.state.return_to(),
+            );
+            self.end_visual_of_other_cursors(cursor, |area| {
+                crate::commands::visual::mode::cursor_after(text, area.head(), past_end)
+            });
         }
         // Note: the algebraic rebase selection update is deferred to after
         // the register override, which reads pre-edit selections from T0.

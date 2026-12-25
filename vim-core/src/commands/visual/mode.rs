@@ -75,7 +75,7 @@ pub fn enter(
 /// End Visual with `<Esc>`: normal.c `nv_esc()` sets `w_set_curswant` after
 /// [`exit_keep_curswant`].
 pub fn exit(ctx: &VisualContext<'_>) -> CommandResult {
-    let cursor = cursor_after(ctx);
+    let cursor = cursor_after(ctx.text, head(ctx), ctx.past_end_after);
     let mut effects = exit_keep_curswant(ctx).effects;
     effects.push(curswant_at(ctx.text, cursor, ctx.tabstop));
     CommandResult::effects_only(effects)
@@ -91,7 +91,7 @@ pub fn exit_keep_curswant(ctx: &VisualContext<'_>) -> CommandResult {
         _ => Effects::new().clear_selection(),
     };
     effects = effects.set_mode(Mode::Normal);
-    let cursor = cursor_after(ctx);
+    let cursor = cursor_after(ctx.text, head(ctx), ctx.past_end_after);
     if cursor != head(ctx) {
         effects = effects.set_cursor(cursor);
         effects.push(Effect::SetStickyColumn {
@@ -112,16 +112,12 @@ fn head(ctx: &VisualContext<'_>) -> Offset {
     ctx.selection.map_or(ctx.cursor, SelectionRange::head)
 }
 
-/// Where Visual leaves the cursor (ops.c `adjust_cursor_eol()`).
-fn cursor_after(ctx: &VisualContext<'_>) -> Offset {
-    let head = head(ctx);
-    if ctx.past_end_after {
+/// Where Visual leaves a cursor at `head` (ops.c `adjust_cursor_eol()`).
+pub(crate) fn cursor_after(text: &str, head: Offset, past_end: bool) -> Offset {
+    if past_end {
         head
     } else {
-        Offset::new(crate::commands::helpers::normal_cursor(
-            ctx.text,
-            head.get(),
-        ))
+        Offset::new(crate::commands::helpers::normal_cursor(text, head.get()))
     }
 }
 
@@ -142,7 +138,7 @@ pub(crate) fn exit_for_command_line(
     (effects, start)
 }
 
-fn area_start(
+pub(crate) fn area_start(
     text: &str,
     visual_type: VisualType,
     selection: &SelectionRange,

@@ -16,7 +16,7 @@ use crate::VimString;
 use crate::execution::{InputContext, Validated};
 use crate::grammar::CommandLineIntent;
 
-use crate::primitives::Mode;
+use crate::primitives::{Mode, SelectionRange};
 use crate::state::CommandLinePrompt;
 
 impl VimEngine {
@@ -466,8 +466,12 @@ impl VimEngine {
         &mut self,
         intent: Option<CommandLineIntent>,
         count: Option<u32>,
+        selection: Option<SelectionRange>,
     ) -> Response {
-        let session = command_line_session(intent, self.state.mode(), count.unwrap_or(1));
+        let session = CommandLineSession {
+            selection,
+            ..command_line_session(intent, self.state.mode(), count.unwrap_or(1))
+        };
         self.command_line_session = Some(session);
         self.state.command_line_mut().begin(session.prompt);
         let tags = self.run_tags.command.clone();
@@ -831,12 +835,14 @@ const fn command_line_session(
         Some(intent) => CommandLineSession {
             prompt: intent.prompt,
             entered_from_mode,
+            selection: None,
             intent: intent.operator_search,
             count,
         },
         None => CommandLineSession {
             prompt: CommandLinePrompt::Ex,
             entered_from_mode,
+            selection: None,
             intent: None,
             count,
         },

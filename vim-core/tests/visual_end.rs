@@ -240,3 +240,133 @@ fn the_end_mark_follows_a_line_that_changes() {
     let s = after("a|bc\nxy", "V<Esc>x");
     assert_eq!((s.mark('<'), s.mark('>')), (Some(0), Some(2)));
 }
+
+fn cursors(s: &TestSession) -> Vec<(usize, usize)> {
+    let state = s.session().engine().state();
+    let ranges = state.multi_cursor().selections().iter();
+    ranges.map(|r| (r.anchor().get(), r.head().get())).collect()
+}
+
+fn each_at(heads: &[usize]) -> Vec<(usize, usize)> {
+    heads.iter().map(|&at| (at, at)).collect()
+}
+
+/// Every cursor ends its own Visual, and leaves no anchor for the next one.
+#[test]
+fn every_cursor_steps_back_from_the_line_break() {
+    for (text, select, heads) in [
+        ("|1abc\n|2defgh\nij\n", "v$", &[2, 8][..]),
+        ("a|1bc\nde|2fgh\ni|3j\nz\n", "v$", &[2, 8, 11]),
+        ("a|1bc\nde|2fgh\ni|3j\nz\n", "V$", &[2, 8, 11]),
+        ("|1ab\n|2日本\n|3c\n", "v$", &[1, 6, 10]),
+        // One on a line break, the other not.
+        ("a|1b\n|2defgh\n", "vl", &[1, 4]),
+        ("|1abc\na|2b\n", "vl", &[1, 5]),
+        ("|1abc\n|2defgh\n", "vlo", &[0, 4]),
+    ] {
+        for end in ends(select)
+            .iter()
+            .map(|(end, _)| end.as_str())
+            .chain(["<C-w>s"])
+        {
+            let mut s = vim_mc(text).run_session();
+            s.feed(&format!("{select}{end}"));
+            let tag = format!("{text:?} {select}{end}");
+            assert_eq!(s.mode(), Mode::Normal, "{tag}");
+            assert_eq!(cursors(&s), each_at(heads), "{tag}");
+            assert_eq!(s.cursor_offset(), heads[0], "{tag}");
+        }
+    }
+}
+
+#[test]
+fn virtualedit_keeps_every_cursor_past_the_end() {
+    let mut s = vim_mc("|1abc\n|2defgh\nij\n").run_session();
+    s.feed(":set virtualedit=onemore<CR>v$<Esc>");
+    assert_eq!(cursors(&s), each_at(&[3, 9]));
+}
+
+/// The area of a cursor that is not the primary one is not known, only its
+/// cursor: `:` takes it off the line break, or to the line start for `V`.
+#[test]
+fn a_command_line_from_visual_ends_it_for_every_cursor() {
+    const TWO: &str = "a|1bc\nde|2fgh\nij\n";
+    const THREE: &str = "a|1bc\nde|2fgh\ni|3j\nz\n";
+    for (text, select, heads) in [
+        (TWO, "v$", &[1, 8][..]),
+        (THREE, "v$", &[1, 8, 11]),
+        (TWO, "vj", &[1, 11]),
+        (TWO, "vl", &[1, 7]),
+        (TWO, "V", &[0, 4]),
+        (THREE, "V", &[0, 4, 10]),
+    ] {
+        for end in [":<Esc>", ":<C-\\><C-n>", ":nohl<CR>"] {
+            let mut s = vim_mc(text).run_session();
+            s.feed(&format!("{select}{end}"));
+            assert_eq!(s.mode(), Mode::Normal, "{select}{end}");
+            assert_eq!(s.cursor_offset(), heads[0], "{select}{end}");
+            assert_eq!(cursors(&s), each_at(heads), "{text:?} {select}{end}");
+        }
+    }
+}
+
+fn host_drops_selection(s: &mut TestSession) {
+    let effects = [vim_core::effects::Effect::ClearSelection];
+    vim_core::execution::VimHost::apply_effects(s.session_mut().host_mut(), &effects);
+}
+
+/// `:` keeps the area it was typed on, whatever the host reports later.
+#[test]
+fn a_host_without_a_selection_ends_visual_the_same_way() {
+    for select in ["lvj", "jlVk", "v$", "l<C-v>jl"] {
+        for end in ["<Esc>", "nohl<CR>", "s/$/!/<CR>", "d<CR>"] {
+            let state = |s: &mut TestSession| {
+                let at = (s.mode(), s.cursor_offset(), curswant(s));
+                let marks = (s.mark('<'), s.mark('>'), s.text().to_owned());
+                s.feed("gv");
+                (at, marks, s.session().selection_raw())
+            };
+            let expected = state(&mut after(TEXT, &format!("{select}:{end}")));
+            let mut s = after(TEXT, &format!("{select}:"));
+            host_drops_selection(&mut s);
+            s.feed(end);
+            assert_eq!(state(&mut s), expected, "{select}:{end}");
+        }
+    }
+}
+
+/// With no selection from the start, the area is the cursor.
+#[test]
+fn visual_without_a_selection_ends_at_the_cursor() {
+    for (end, text) in [
+        ("<Esc>", TEXT.replace('|', "")),
+        ("d<CR>", "abc\n\nxyz\n".into()),
+    ] {
+        let mut s = after(TEXT, "lvj");
+        host_drops_selection(&mut s);
+        s.feed(&format!(":{end}"));
+        assert_eq!(s.mode(), Mode::Normal, "{end}");
+        assert_eq!(s.text(), text, "{end}");
+        assert!(s.mark('<').is_some() && s.mark('>').is_some(), "{end}");
+    }
+}
+
+/// The text can change while the command line is open.
+#[test]
+fn the_kept_area_stays_on_the_characters_of_a_new_text() {
+    for (text, keys) in [("|xyz\nabc", "Gv$:"), ("a|bcde", "v$:"), ("ab|cd", "vh:")] {
+        for end in ["<Esc>", "nohl<CR>"] {
+            let mut s = after(text, keys);
+            host_drops_selection(&mut s);
+            // `set_text` leaves the cursor past the end until Visual ends.
+            s.disable_invariants();
+            s.session_mut().set_text("日本");
+            s.feed(end);
+            assert_eq!(s.mode(), Mode::Normal, "{keys}{end}");
+            for at in [Some(s.cursor_offset()), s.mark('<'), s.mark('>')] {
+                let at = at.expect("Visual ended");
+                assert!("日本".is_char_boundary(at), "{keys}{end}: {at}");
+            }
+        }
+    }
+}

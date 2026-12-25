@@ -1388,10 +1388,7 @@ fn execute_visual_command<D: Document>(cmd: &Command, ctx: &ExecutionContext<'_,
     );
     visual_ctx.tabstop = ctx.options.tabstop();
     visual_ctx.curswant = ctx.state.sticky_column();
-    // An Insert to restart keeps the cursor past the end too.
-    let restarts = ctx.state.return_to().target_mode();
-    visual_ctx.past_end_after = keeps_past_end(ctx.options)
-        || restarts.is_some_and(|mode| mode.is_insert() || mode.is_replace());
+    visual_ctx.past_end_after = visual_leaves_past_end(ctx.options, ctx.state.return_to());
     visual_ctx.fold_provider = ctx.providers().fold;
 
     dispatch_visual(cmd, &visual_ctx).effects
@@ -1402,6 +1399,16 @@ fn execute_visual_command<D: Document>(cmd: &Command, ctx: &ExecutionContext<'_,
 fn keeps_past_end(options: &crate::primitives::VimOptions) -> bool {
     let virtualedit = options.virtualedit();
     virtualedit.contains("onemore") || virtualedit.contains("all")
+}
+
+/// Whether the cursor stays past the last character when Visual ends: an
+/// Insert to restart keeps it there too.
+pub(crate) fn visual_leaves_past_end(
+    options: &crate::primitives::VimOptions,
+    return_to: crate::primitives::ReturnTo,
+) -> bool {
+    let restarts = return_to.target_mode();
+    keeps_past_end(options) || restarts.is_some_and(|mode| mode.is_insert() || mode.is_replace())
 }
 
 /// A window command from Visual mode ends Visual first, as `do_window()`

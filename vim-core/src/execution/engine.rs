@@ -441,6 +441,8 @@ impl std::fmt::Debug for VimEngine {
 struct CommandLineSession {
     prompt: CommandLinePrompt,
     entered_from_mode: Mode,
+    /// The Visual selection it was opened on.
+    selection: Option<crate::primitives::SelectionRange>,
     intent: Option<crate::grammar::OperatorSearchIntent>,
     /// Count prefix from normal mode (e.g., `2/pattern` → count=2).
     count: u32,
