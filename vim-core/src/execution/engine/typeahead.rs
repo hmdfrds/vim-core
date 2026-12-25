@@ -667,7 +667,6 @@ impl TypeaheadBuffer {
     /// Current mapping recursion depth.
     #[inline]
     #[must_use]
-    #[cfg(test)]
     pub(in crate::execution::engine) const fn mapping_recursion_depth(&self) -> u8 {
         self.mapping_recursion_depth
     }
@@ -686,14 +685,11 @@ impl TypeaheadBuffer {
         Ok(())
     }
 
-    /// Reset the mapping recursion depth to zero.
-    ///
-    /// Called when an expansion chain completes (all expanded keys consumed)
-    /// or on error/abort.
+    /// Set the mapping recursion depth: zero at a typed key, and what a
+    /// `:normal` began with for each of its lines.
     #[inline]
-    #[cfg(test)]
-    pub(in crate::execution::engine) const fn reset_recursion_depth(&mut self) {
-        self.mapping_recursion_depth = 0;
+    pub(in crate::execution::engine) const fn set_recursion_depth(&mut self, depth: u8) {
+        self.mapping_recursion_depth = depth;
     }
 
     // ─── Mapping resolution ─────────────────────────────────────────────
@@ -1589,7 +1585,7 @@ mod tests {
         }
         assert_eq!(buf.mapping_recursion_depth(), 50);
 
-        buf.reset_recursion_depth();
+        buf.set_recursion_depth(0);
         assert_eq!(buf.mapping_recursion_depth(), 0);
     }
 

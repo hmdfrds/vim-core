@@ -240,6 +240,23 @@ pub(crate) struct HeldReturn {
     pub(super) insert: Option<Mode>,
 }
 
+/// How often the keys of a `:normal` inside another may run for one line of
+/// the outermost, besides [`INNER_RUNS_PER_LINE`].
+const INNER_RUNS: usize = 1_000;
+
+/// So many times over the text, a `:normal` for each line is no loop.
+const INNER_RUNS_PER_LINE: usize = 4;
+
+/// What bounds `:normal` commands that run each other: each level is
+/// bounded, and 30 levels of two each are not.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::execution) struct InnerNormals {
+    /// The runs left, once there was one.
+    left: Option<usize>,
+    /// Every `:normal` ends, as at Vim's `got_int`.
+    stopped: bool,
+}
+
 /// The keys that wait behind a `:normal` while it runs.
 pub(crate) struct SavedTypeahead {
     entries: Vec<super::typeahead::TypeaheadEntry>,
@@ -247,6 +264,7 @@ pub(crate) struct SavedTypeahead {
     macro_effect_counter: usize,
     replay_depth: u32,
     held_keys: std::collections::VecDeque<crate::keymap::KeyEvent>,
+    mapping_depth: u8,
 }
 
 /// A command line run at the top level, kept until it and the `:normal`
@@ -287,6 +305,56 @@ impl VimEngine {
         self.nesting = self.nesting.saturating_sub(1);
     }
 
+    /// The keys of a `:normal` are about to run once, on a text of `lines`.
+    /// E192 when the ones inside others ran too often: then all of them end.
+    pub(crate) fn count_normal_run(
+        &mut self,
+        lines: impl FnOnce() -> usize,
+    ) -> Result<(), VimError> {
+        if self.nesting <= 1 {
+            self.inner_normals = InnerNormals::default();
+            return Ok(());
+        }
+        let left = self.inner_normals.left.unwrap_or_else(|| {
+            INNER_RUNS.saturating_add(lines().saturating_mul(INNER_RUNS_PER_LINE))
+        });
+        self.inner_normals.left = Some(left.saturating_sub(1));
+        if left > 0 {
+            return Ok(());
+        }
+        self.inner_normals.stopped = true;
+        Err(VimError::NormalTooRecursive)
+    }
+
+    /// End every `:normal` that runs, and what waits behind them.
+    pub(crate) const fn stop_normals(&mut self) {
+        self.inner_normals.stopped = self.nesting > 0;
+    }
+
+    /// Whether every `:normal` is to end.
+    pub(crate) const fn normals_stopped(&self) -> bool {
+        self.inner_normals.stopped
+    }
+
+    /// [`Self::normals_stopped`], and at the top level that is done with.
+    pub(crate) fn take_normals_stopped(&mut self) -> bool {
+        let stopped = self.inner_normals.stopped;
+        if self.nesting == 0 {
+            self.inner_normals = InnerNormals::default();
+        }
+        stopped
+    }
+
+    /// How deep the mappings that run now are.
+    pub(crate) const fn mapping_depth(&self) -> u8 {
+        self.typeahead.buffer.mapping_recursion_depth()
+    }
+
+    /// Go back to a depth [`Self::mapping_depth`] gave.
+    pub(crate) const fn set_mapping_depth(&mut self, depth: u8) {
+        self.typeahead.buffer.set_recursion_depth(depth);
+    }
+
     /// Take the keys that wait behind a `:normal` out of the way of its own
     /// (getchar.c `save_typebuf()`), until [`Self::restore_typeahead`].
     pub(crate) fn save_typeahead(&mut self) -> SavedTypeahead {
@@ -296,12 +364,15 @@ impl VimEngine {
             macro_effect_counter: std::mem::take(&mut self.typeahead.macro_effect_counter),
             replay_depth: self.state.macros().replay_depth(),
             held_keys: std::mem::take(&mut self.host.held_keys),
+            mapping_depth: self.mapping_depth(),
         }
     }
 
     /// Put `saved` back. The keys of the `:normal` that wait for a file
     /// request run before them.
     pub(crate) fn restore_typeahead(&mut self, mut saved: SavedTypeahead) {
+        // An error in the `:normal` reset it.
+        self.set_mapping_depth(self.mapping_depth().max(saved.mapping_depth));
         let left = u32::try_from(self.typeahead.macro_stack.len()).unwrap_or(u32::MAX);
         self.state
             .macros_mut()

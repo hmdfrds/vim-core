@@ -108,8 +108,9 @@ impl VimEngine {
     ///
     /// An `<expr>` mapping comes back as the response's
     /// [`HostRequest::EvaluateMapping`](crate::execution::HostRequest::EvaluateMapping),
-    /// to answer like one of [`process`](Self::process). Any other response
-    /// is empty.
+    /// to answer like one of [`process`](Self::process). A mapping that
+    /// recurses too deep gives its error as an effect. Any other response is
+    /// empty.
     pub fn resolve_timeout(&mut self) -> Response {
         use crate::execution::engine::typeahead::{ResolveResult, TypeaheadEntry};
         self.settle_host_prefix_for_timeout();
@@ -143,11 +144,23 @@ impl VimEngine {
                 return self.handle_expr_mapping(expression, mapping_mode, kind, silent, tags);
             }
             Some(ResolveResult::RecursionOverflow) => {
-                self.typeahead.buffer.clear();
+                return self.recursion_overflow();
             }
             Some(ResolveResult::Pending | ResolveResult::Consumed) | None => {}
         }
         Response::consumed_empty()
+    }
+
+    /// Drop every waiting key of a mapping that recurses too deep, and say so.
+    pub(super) fn recursion_overflow(&mut self) -> Response {
+        self.typeahead.buffer.clear();
+        self.state.clear_transient();
+        Response::with_effects(crate::effects::Effects::new().show_error(
+            crate::errors::VimError::RecursiveMacro {
+                register: ' ',
+                depth: 100,
+            },
+        ))
     }
 
     // ═══════════════════════════════════════════════════════════════════════
@@ -235,7 +248,6 @@ impl VimEngine {
         kind: MappingKind,
         flags: MappingFlags,
     ) {
-        self.typeahead.buffer.clear();
         self.keymap.map(mm, from, to, kind, flags);
         self.key_interest_dirty = true;
     }
@@ -255,7 +267,6 @@ impl VimEngine {
         flags: MappingFlags,
         expr_text: Option<crate::VimString>,
     ) {
-        self.typeahead.buffer.clear();
         self.keymap
             .map_with_expr(mm, from, to, kind, flags, expr_text);
         self.key_interest_dirty = true;
@@ -264,7 +275,6 @@ impl VimEngine {
     /// Remove a user mapping from the global mapping layer.
     #[inline]
     pub fn unmap(&mut self, mm: MappingMode, from: &[KeyEvent]) -> Option<MappingEntry> {
-        self.typeahead.buffer.clear();
         self.key_interest_dirty = true;
         self.keymap.unmap(mm, from)
     }
@@ -272,7 +282,6 @@ impl VimEngine {
     /// Clear all user mappings across all modes.
     #[inline]
     pub fn clear_mappings(&mut self) {
-        self.typeahead.buffer.clear();
         self.keymap.clear_all_mappings();
         self.key_interest_dirty = true;
     }
@@ -289,7 +298,6 @@ impl VimEngine {
     /// variables, registers and marks. Vim has no such call: sourcing a
     /// file again adds to what it defined.
     pub fn reset_config_state(&mut self) {
-        self.typeahead.buffer.clear();
         self.keymap
             .remove_global_mappings_by_owner(&MappingOwner::User);
         self.abbrev_table.clear(AbbrevMode::Both);
@@ -306,7 +314,6 @@ impl VimEngine {
     /// Clear user mappings for a specific mode.
     #[inline]
     pub fn clear_mappings_for(&mut self, mm: MappingMode) {
-        self.typeahead.buffer.clear();
         self.keymap.clear(mm);
         self.key_interest_dirty = true;
     }
@@ -353,11 +360,11 @@ impl VimEngine {
     /// Extract buffer-local mappings for the current buffer.
     ///
     /// Call before switching away from a buffer.
-    /// Also resets the typeahead buffer to flush any pending keys that
-    /// were being matched against the old buffer's trie.
+    /// A half-typed mapping prefix goes with the buffer. The keys that wait
+    /// behind it stay, as Vim's typeahead does.
     #[inline]
     pub fn take_buffer_mappings(&mut self) -> BufferMappings {
-        self.typeahead.buffer.clear();
+        self.typeahead.buffer.drop_pending();
         self.key_interest_dirty = true;
         self.keymap.take_buffer_mappings()
     }
@@ -365,11 +372,11 @@ impl VimEngine {
     /// Install buffer-local mappings for a buffer.
     ///
     /// Call after switching to a buffer.
-    /// Also resets the typeahead buffer to ensure no stale pending state
-    /// from the previous buffer context leaks into the new context.
+    /// Drops a half-typed mapping prefix, as
+    /// [`take_buffer_mappings`](Self::take_buffer_mappings) does.
     #[inline]
     pub fn set_buffer_mappings(&mut self, bm: BufferMappings) {
-        self.typeahead.buffer.clear();
+        self.typeahead.buffer.drop_pending();
         self.keymap.set_buffer_mappings(bm);
         self.key_interest_dirty = true;
     }

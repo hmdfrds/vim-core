@@ -230,6 +230,8 @@ pub enum VimError {
     /// nested 30 levels deep in others (`:g`, `:windo`, `:normal`, `@:`,
     /// `:@r` and the like) that would nest one deeper.
     CommandTooRecursive,
+    /// E192: `:normal` commands that run each other go on without an end.
+    NormalTooRecursive,
 
     // ═══════════════════════════════════════════════════════════════════
     // Script block errors
@@ -567,6 +569,7 @@ impl fmt::Display for VimError {
             }
             Self::MissingEndBlock => write!(f, "E1171: Missing }} after inline function"),
             Self::CommandTooRecursive => write!(f, "E169: Command too recursive"),
+            Self::NormalTooRecursive => write!(f, "E192: Recursive use of :normal too deep"),
 
             // Script blocks
             Self::MissingEndwhile => write!(f, "E170: Missing :endwhile"),
@@ -628,6 +631,11 @@ impl fmt::Display for VimError {
             Self::StringRequired => write!(f, "E928: String required"),
 
             // Macros
+            // A mapping, not a register.
+            Self::RecursiveMacro {
+                register: ' ',
+                depth,
+            } => write!(f, "E223: recursive mapping (depth {depth})"),
             Self::RecursiveMacro { register, depth } => {
                 write!(f, "E223: recursive mapping for @{register} (depth {depth})")
             }
@@ -795,6 +803,7 @@ mod tests {
             VimError::MissingHeredocEndMarker("END".into()),
             VimError::MissingEndBlock,
             VimError::CommandTooRecursive,
+            VimError::NormalTooRecursive,
             VimError::MissingEndif,
             VimError::EndifWithoutIf,
             VimError::InvalidExpression("x".into()),
@@ -1001,6 +1010,10 @@ mod tests {
                 "E1171: Missing } after inline function",
             ),
             (VimError::CommandTooRecursive, "E169: Command too recursive"),
+            (
+                VimError::NormalTooRecursive,
+                "E192: Recursive use of :normal too deep",
+            ),
             (
                 VimError::NoPreviousCommandLine,
                 "E30: No previous command line",

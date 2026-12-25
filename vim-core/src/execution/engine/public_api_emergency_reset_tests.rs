@@ -808,6 +808,7 @@ fn emergency_reset_field_inventory() {
     // A command line waiting for its `:normal`, inside one.
     let _ = engine.begin_last_line("normal x", &tags);
     engine.nesting = 1;
+    engine.stop_normals();
 
     // Push a syntax selection entry.
     engine
@@ -898,6 +899,7 @@ fn emergency_reset_field_inventory() {
         ref cold,
         ref pending_macro_error,
         ref nesting,
+        ref inner_normals,
         ref pending_line,
         ref last_external_edit_node,
         ref last_force_committed_node,
@@ -1041,6 +1043,11 @@ fn emergency_reset_field_inventory() {
 
     // nesting: 0, no command line waiting.
     assert_eq!(*nesting, 0, "nesting must be 0 after emergency_reset()");
+    assert_eq!(
+        *inner_normals,
+        super::super::ex_line::InnerNormals::default(),
+        "no `:normal` may be stopped after emergency_reset()",
+    );
     assert_eq!(
         *pending_line,
         super::super::ex_line::PendingLine::default(),

@@ -580,7 +580,6 @@ impl VimEngine {
                     MappingEntry::with_flags(rhs_seq, *kind, flags, expr_text).with_trust(trust);
                 for &mode in modes {
                     self.keymap.take_visual_modes(mode, &lhs_seq, *buffer);
-                    self.typeahead.buffer.clear();
                     if *buffer {
                         self.keymap.map_buffer_entry(mode, &lhs_seq, entry.clone());
                     } else {

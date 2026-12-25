@@ -901,6 +901,7 @@ impl VimSession<SessionHost> {
         self.host_mut().clipboard_dirty = false;
 
         let response = self.engine_mut().resolve_timeout();
+        self.deliver_effects(response.effects());
         let mut host_requests = Vec::new();
         self.handle_sync_requests(response.host_requests(), &mut host_requests, 0);
         host_requests.extend(self.drain_pending());
