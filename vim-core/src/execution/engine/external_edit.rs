@@ -7,7 +7,8 @@ use crate::document::Document;
 use crate::effects::Effect;
 use crate::execution::{ExternalEdit, ExternalEditKind, HostRequest};
 use crate::primitives::byte_delta;
-use crate::primitives::{NodeId, Offset};
+use crate::primitives::text_util::snap_to_char_boundary;
+use crate::primitives::{LastVisualInfo, Mode, NodeId, Offset, SelectionRange};
 use crate::state::mark_snapshot::MarkSnapshot;
 use crate::state::UndoRule;
 
@@ -34,6 +35,66 @@ const fn joins_insert_record(kind: ExternalEditKind) -> bool {
 }
 
 impl VimEngine {
+    /// Tell the engine the selection as it was before the host edit reported
+    /// next, on the text before it: where Visual or Select began, and the
+    /// cursor. The undo of the edit then brings that area back for `gv`, `'<`
+    /// and `'>`, as the undo of an operator does.
+    ///
+    /// With one cursor only the host knows the selection. Call this right
+    /// before the edit is reported, after
+    /// [`set_shadow_text`](Self::set_shadow_text) if that is called too.
+    /// Offsets outside the text or inside a character are clamped.
+    ///
+    /// It is used once, by the next host edit of any kind, also by one that
+    /// changes nothing. That edit does not use it when the mode is not Visual
+    /// or Select, or when it joins an open undo group. A key, a click, a caret
+    /// or the result of a request the host reports, another text or buffer and
+    /// a reset drop it.
+    ///
+    /// Without it the undo of an edit made in Visual brings back the area from
+    /// before this Visual, or with several cursors the primary selection.
+    /// Visual goes on after the edit, so the live last Visual area stays the
+    /// one from before.
+    pub const fn set_selection_before_edit(&mut self, selection: SelectionRange) {
+        self.selection_before_edit = Some(selection);
+    }
+
+    /// The primary selection with several cursors. With one the engine does not
+    /// keep it.
+    pub(super) fn primary_of_several(&self) -> Option<SelectionRange> {
+        let cursors = self.state.multi_cursor();
+        cursors.is_active().then(|| *cursors.selections().primary())
+    }
+
+    /// The live marks and last Visual area for the undo node of a host edit,
+    /// from before it: those an operator would save (ops.c
+    /// `do_pending_operator()`, "curbuf->b_visual.vi_start = VIsual").
+    fn area_before_edit(
+        &self,
+        given: Option<SelectionRange>,
+    ) -> (MarkSnapshot, Option<LastVisualInfo>) {
+        let mut marks = MarkSnapshot::capture(self.state.marks());
+        let live = self.state.last_visual();
+        let (Mode::Visual(shape) | Mode::Select(shape)) = self.state.mode() else {
+            return (marks, live);
+        };
+        let selection = given.or_else(|| self.primary_of_several());
+        let (Some(selection), Some(shadow)) = (selection, self.shadow.as_ref()) else {
+            return (marks, live);
+        };
+        let text = shadow.text();
+        let on_text = |at: Offset| Offset::new(snap_to_char_boundary(text, at.get()));
+        let selection = SelectionRange::new(on_text(selection.anchor()), on_text(selection.head()));
+        let (info, start, end) = crate::commands::visual::selection::visual_area(
+            text,
+            shape,
+            &selection,
+            self.options.tabstop(),
+        );
+        marks.set_visual(start, end);
+        (marks, Some(info))
+    }
+
     /// Tell the undo tree the lines an edit changes, before the shadow has it.
     fn note_changed_lines(&mut self, range: std::ops::Range<usize>, new: &str) {
         if let Some(shadow) = &self.shadow {
@@ -61,7 +122,8 @@ impl VimEngine {
     /// node, and [`set_shadow_text`](Self::set_shadow_text) has the text of
     /// that. The local marks and the last Visual area are the live ones, which
     /// are those from before `node` once
-    /// [`apply_effect`](Self::apply_effect) has undone it.
+    /// [`apply_effect`](Self::apply_effect) has undone it. In Visual the area
+    /// is that of [`set_selection_before_edit`](Self::set_selection_before_edit).
     ///
     /// The host has made the edit already, so there is no error. It is recorded
     /// as [`apply_external_edit`](Self::apply_external_edit) does when a group
@@ -77,6 +139,7 @@ impl VimEngine {
 
     fn apply_host_edit(&mut self, edit: ExternalEdit, part_of: Option<NodeId>) -> Response {
         debug!(target: "vim::engine::external", "applying external edit (kind={:?}, deleted={}, inserted={})", edit.kind, edit.deleted.len(), edit.inserted.len());
+        let selection = self.selection_before_edit.take();
         let dropped = self.resolve_host_prefix_by_edit(edit.deleted, &edit.inserted);
         self.shift_macro_anchor(
             edit.deleted.start().get(),
@@ -116,7 +179,7 @@ impl VimEngine {
         }
         // Capture mark snapshot BEFORE remapping so undo restores pre-edit marks.
         // (Mirrors effect_processor.rs line 574-575: snapshot at BeginUndoGroup.)
-        let marks_snapshot = MarkSnapshot::capture(self.state.marks());
+        let (marks_snapshot, last_visual) = self.area_before_edit(selection);
 
         let doc_len = self.shadow.as_ref().map_or_else(
             // Fallback: use a generous upper-bound so marks beyond the edit aren't
@@ -341,7 +404,6 @@ impl VimEngine {
             let cursor_before = self.state.undo_cursor_hint();
             let t0_len = self.shadow.as_ref().map(|s| s.text().len());
             let timestamp = self.state.undo_timestamp_hint();
-            let last_visual = self.state.last_visual();
             let was_in_insert = self.state.mode().is_insert();
             let rule = part_of
                 .and_then(|node| {
@@ -559,6 +621,7 @@ impl VimEngine {
     ) -> Response {
         // ── Trivial cases ────────────────────────────────────────────────
         if edits.is_empty() {
+            self.selection_before_edit = None;
             return Response::ignored();
         }
         if edits.len() == 1 {
@@ -568,6 +631,7 @@ impl VimEngine {
         }
 
         debug!(target: "vim::engine::external", "applying external edits batch (count={})", edits.len());
+        let selection = self.selection_before_edit.take();
         self.commit_host_prefix();
 
         // ── Precondition: sorted and non-overlapping ─────────────────────
@@ -608,7 +672,7 @@ impl VimEngine {
         );
 
         // ── Capture mark snapshot BEFORE remapping ───────────────────────
-        let marks_snapshot = MarkSnapshot::capture(self.state.marks());
+        let (marks_snapshot, last_visual) = self.area_before_edit(selection);
 
         // ── Build single ChangeSet from all edits ────────────────────────
         let changes = edits.iter().map(|e| {
@@ -684,7 +748,6 @@ impl VimEngine {
             let cursor_before = self.state.undo_cursor_hint();
             let t0_len = self.shadow.as_ref().map(|s| s.text().len());
             let timestamp = self.state.undo_timestamp_hint();
-            let last_visual = self.state.last_visual();
             let (_broke_merge, force_committed) = self.state.undo_tree_mut().begin_external_group(
                 &UndoRule::first_edit(cursor_before),
                 marks_snapshot,
@@ -739,7 +802,6 @@ impl VimEngine {
             let cursor_before = self.state.undo_cursor_hint();
             let t0_len = self.shadow.as_ref().map(|s| s.text().len());
             let timestamp = self.state.undo_timestamp_hint();
-            let last_visual = self.state.last_visual();
 
             let (broke_merge, force_committed) = self.state.undo_tree_mut().begin_external_group(
                 &UndoRule::first_edit(cursor_before),
@@ -1149,6 +1211,19 @@ mod tests {
             initial_count + 1,
             "replacement should create exactly one undo node"
         );
+    }
+
+    #[test]
+    fn a_typed_edit_drops_the_selection_told() {
+        use crate::keymap::KeyEvent;
+        let mut session = crate::execution::HostSession::new("one\n");
+        let _ = session.process_key(KeyEvent::char('i'));
+        let engine = session.engine_mut();
+        engine.set_shadow_text("one\n");
+        assert!(engine.typed_edit_reaches_session());
+        engine.set_selection_before_edit(SelectionRange::new(Offset::new(0), Offset::new(2)));
+        let _ = engine.reconcile_typed_edit(insert_edit(0, "x"), KeyEvent::char('x'));
+        assert_eq!(engine.selection_before_edit, None);
     }
 
     // ══════════════════════════════════════════════════════════════════════

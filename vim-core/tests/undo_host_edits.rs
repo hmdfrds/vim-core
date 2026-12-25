@@ -2,14 +2,16 @@
 //! where its undo leaves things when it stands for part of a Vim change.
 
 use vim_core::execution::{ExternalEdit, ExternalEditKind, VimEngine, VimHost};
-use vim_core::primitives::{LastVisualInfo, NodeId, Range, UndoCursorStrategy, UndoNavStep};
+use vim_core::primitives::{
+    LastVisualInfo, MarkName, NodeId, Range, UndoCursorStrategy, UndoNavStep,
+};
 use vim_core::state::NodeInfo;
 use vim_test::prelude::*;
 
 const TEXT: &str = "one\nt|wo\nthree four\nfive\n";
 
 /// Bytes `start..end` are replaced by the text.
-type Edit = (usize, usize, &'static str);
+type Edit<'a> = (usize, usize, &'a str);
 
 fn edit_of((start, end, text): Edit, kind: ExternalEditKind) -> ExternalEdit {
     let deleted = Range::new(Offset::new(start), Offset::new(end));
@@ -260,6 +262,445 @@ fn undo_of_the_text_typed_after_an_edit_restores_a_local_mark() {
     assert_eq!(s.mark('a'), Some(21));
 }
 
+/// The host tells the selection it has, then makes the edit.
+fn host_edit_in_visual(s: &mut TestSession, edit: Edit) -> NodeId {
+    let selection = selected(s);
+    host_makes(s, &[edit], |engine| {
+        engine.set_selection_before_edit(selection);
+        let _ = engine.apply_external_edit(edit_of(edit, ExternalEditKind::HostDrift));
+    })
+}
+
+fn selected(s: &TestSession) -> SelectionRange {
+    let (anchor, head) = s.session().selection_raw().expect("a selection");
+    SelectionRange::new(Offset::new(anchor), Offset::new(head))
+}
+
+fn host_selects(s: &mut TestSession, anchor: usize, head: usize) {
+    let (anchor, head) = (Offset::new(anchor), Offset::new(head));
+    let shape = vim_core::primitives::SelectionShape::Char;
+    let effects = [
+        Effect::SetCursor { offset: head },
+        Effect::SetSelection {
+            anchor,
+            head,
+            shape,
+        },
+    ];
+    VimHost::apply_effects(s.session_mut().host_mut(), &effects);
+}
+
+fn visual_marks(s: &TestSession) -> [Option<usize>; 2] {
+    ['<', '>'].map(|name| s.mark(name))
+}
+
+const AREAS: &str = "zero\n\tone t|wo three\nfour five six\nseven\n";
+
+/// The host makes the change of a typed operator: the undo and the redo leave
+/// the marks and what `gv` selects as those of the operator do (ops.c
+/// `do_pending_operator()`, undo.c `u_undoredo()`).
+#[test]
+fn a_host_edit_in_visual_is_undone_as_an_operator() {
+    for select in [
+        "viw", "vj", "vbb", "Vj", "Vk", "<C-v>ll", "0<C-v>jl", "<C-v>j$",
+    ] {
+        for older in ["", "ggviw<Esc>2G06l"] {
+            let start = || {
+                let mut s = TestSession::new(AREAS);
+                // `$` and `<Esc>` leave the cursor on the line break.
+                s.disable_invariants();
+                s.feed(older).feed(select);
+                s
+            };
+            let tag = format!("{older:?} {select}");
+            let (mut typed, mut host) = (start(), start());
+            assert_eq!(selected(&host), selected(&typed), "{tag}");
+            typed.feed("U");
+            let (start, end, new_end) = changed(host.text(), typed.text());
+            let upper = typed.text()[start..new_end].to_owned();
+            host_edit_in_visual(&mut host, (start, end, &upper));
+            assert_eq!(host.mode(), typed_mode(select), "{tag}: Visual goes on");
+            host.feed("<Esc>");
+            // Visual ends after the edit, and with it these are set.
+            let left = visual_marks(&host);
+
+            for key in ["u", "<C-r>", "u"] {
+                typed.feed(key);
+                host.feed(key);
+                assert_eq!(host.text(), typed.text(), "{tag} {key}");
+                let expected = if key == "u" {
+                    visual_marks(&typed)
+                } else {
+                    left
+                };
+                assert_eq!(visual_marks(&host), expected, "{tag} {key}");
+            }
+            assert_eq!(gv_area(&mut host), gv_area(&mut typed), "{tag}");
+        }
+    }
+}
+
+/// The changed bytes: start, end in `old`, end in `new`.
+fn changed(old: &str, new: &str) -> (usize, usize, usize) {
+    let same = |(a, b): &(u8, u8)| a == b;
+    let start = old.bytes().zip(new.bytes()).take_while(same).count();
+    let tail = old.bytes().rev().zip(new.bytes().rev());
+    let tail = tail.take_while(same).count();
+    (start, old.len() - tail, new.len() - tail)
+}
+
+fn typed_mode(select: &str) -> Mode {
+    let mut s = TestSession::new(AREAS);
+    s.feed(select);
+    s.mode()
+}
+
+/// The area is the one on the text before the edit, wherever the edit is.
+#[test]
+fn undo_of_a_host_edit_in_visual_restores_the_area_before_it() {
+    let edits: [(&str, &[Edit]); 9] = [
+        ("before it on the line", &[(6, 6, "# ")]),
+        ("inside", &[(11, 12, "xyz")]),
+        ("at its start", &[(10, 10, "é")]),
+        ("after it on the line", &[(19, 19, " end")]),
+        ("a line above", &[(0, 0, "new\n")]),
+        ("the line above goes", &[(0, 5, "")]),
+        ("its line goes", &[(5, 20, "")]),
+        ("a batch around it", &[(6, 6, "#"), (20, 20, "#")]),
+        ("no text", &[(3, 3, "")]),
+    ];
+    for select in ["viw", "vb", "vj", "vk", "V", "Vk", "<C-v>jl", "<C-v>j$"] {
+        // `$` and `<Esc>` leave the cursor on the line break.
+        let mut s = TestSession::new(AREAS);
+        s.disable_invariants();
+        s.feed(select).feed("~u");
+        let typed = (visual_marks(&s), gv_area(&mut s));
+        for (name, edits) in edits {
+            let mut s = TestSession::new(AREAS);
+            s.disable_invariants();
+            s.feed("Gviw<Esc>2G06l").feed(select);
+            let selection = selected(&s);
+            host_makes(&mut s, edits, |engine| {
+                engine.set_selection_before_edit(selection);
+                let edits = edits
+                    .iter()
+                    .map(|&edit| edit_of(edit, ExternalEditKind::Refactor))
+                    .collect();
+                let _ = engine.apply_external_edits_batch(edits, &["", ""]);
+            });
+            // The host's selection after the edit is not the area.
+            host_selects(&mut s, 0, 0);
+            s.feed("<Esc>u");
+            let undone = (visual_marks(&s), gv_area(&mut s));
+            assert_eq!(undone, typed, "{select}, {name}");
+        }
+    }
+}
+
+/// The cursor goes back to the end it was on, in a block too (normal.c
+/// `nv_gv_cmd()`: "tpos = curbuf->b_visual.vi_end").
+#[test]
+fn undo_of_a_host_edit_keeps_the_direction_of_the_area() {
+    for select in ["vb", "Vk", "<C-v>k"] {
+        let mut s = TestSession::new(AREAS);
+        s.feed(select);
+        let cursor_line = s.cursor_line_col().0;
+        host_edit_in_visual(&mut s, (20, 20, "#"));
+        s.feed("<Esc>uGgv");
+        assert_eq!(s.cursor_line_col().0, cursor_line, "{select}");
+        let start = s.mark('<').expect("a mark");
+        assert!(s.cursor_offset() <= start.max(5), "{select}");
+    }
+}
+
+/// `viw` on `beta`, then the host comments the line out: the selection moves
+/// with the text, and the undo brings back the one from before.
+#[test]
+fn undo_and_redo_of_a_comment_put_before_the_area() {
+    let mut s = TestSession::new("\tvar alpha = 1\n\tvar |beta = alpha + 2");
+    s.feed("viw");
+    let before = selected(&s);
+    host_edit_in_visual(&mut s, (16, 16, "#"));
+    let (anchor, head) = (before.anchor().get() + 1, before.head().get() + 1);
+    host_selects(&mut s, anchor, head);
+    s.feed("<Esc>u");
+    let old = (before.anchor().get(), before.head().get());
+    assert_eq!(visual_marks(&s), [Some(old.0), Some(old.1)]);
+    s.feed("<C-r>");
+    assert_eq!(visual_marks(&s), [Some(anchor), Some(head)]);
+    s.feed("u");
+    let charwise = Mode::Visual(VisualType::Char);
+    assert_eq!(gv_area(&mut s), (charwise, Some(old)));
+}
+
+#[test]
+fn undo_of_a_host_edit_in_visual_restores_the_newer_area() {
+    let mut s = TestSession::new("one\n\tvar |beta = 2\nthree\nfour\n");
+    s.feed("4Gviw<Esc>2G05lviw");
+    host_edit_in_visual(&mut s, (5, 5, "#"));
+    // While Visual goes on, `gv` changes to the area before it.
+    let live = s.session().engine().state().last_visual();
+    assert_eq!(live.map(LastVisualInfo::columns), Some(3));
+    assert_eq!(visual_marks(&s), [Some(25), Some(28)]);
+    s.feed("<Esc>u");
+    let charwise = Mode::Visual(VisualType::Char);
+    assert_eq!(gv_area(&mut s), (charwise, Some((9, 12))));
+}
+
+#[test]
+fn every_kind_of_host_edit_takes_the_area() {
+    type Report = fn(&mut VimEngine, ExternalEdit);
+    let reports: [(&str, Report); 4] = [
+        ("plain", |e, edit| drop(e.apply_external_edit(edit))),
+        ("part of a node", |e, edit| {
+            drop(e.apply_external_edit_for(edit, NodeId::new(1)));
+        }),
+        ("recording", |e, edit| {
+            drop(e.apply_external_edit_with_recording(edit, ""));
+        }),
+        ("batch", |e, edit| {
+            let last = edit_of((23, 23, "!"), ExternalEditKind::HostDrift);
+            drop(e.apply_external_edits_batch(vec![edit, last], &["", ""]));
+        }),
+    ];
+    for (name, report) in reports {
+        let mut s = TestSession::new(TEXT);
+        s.feed("xu4Gviw<Esc>2G0viw");
+        let selection = selected(&s);
+        let edits: &[Edit] = if name == "batch" {
+            &[(0, 0, "# "), (23, 23, "!")]
+        } else {
+            &[(0, 0, "# ")]
+        };
+        host_makes(&mut s, edits, |engine| {
+            engine.set_selection_before_edit(selection);
+            report(engine, edit_of((0, 0, "# "), ExternalEditKind::HostDrift));
+        });
+        s.feed("<Esc>u");
+        assert_eq!(gv_area(&mut s), WORD, "{name}");
+    }
+}
+
+/// In Select the area is the same, and `gv` starts Visual.
+#[test]
+fn undo_of_a_host_edit_in_select_restores_the_area() {
+    let mut s = TestSession::new(TEXT);
+    s.feed("4Gviw<Esc>2G0viw<C-g>");
+    assert_eq!(s.mode(), Mode::Select(VisualType::Char));
+    host_edit_in_visual(&mut s, (0, 0, "# "));
+    s.feed("<Esc>u");
+    assert_eq!(gv_area(&mut s), WORD);
+}
+
+/// A selection told and then dropped by `drop_it`: the undo of the edit after
+/// it restores the live area.
+fn takes_nothing(name: &str, drop_it: impl FnOnce(&mut TestSession, SelectionRange)) {
+    let mut s = TestSession::new(TEXT);
+    // It ends in a Visual mode the host has no selection for.
+    s.disable_invariants();
+    s.feed("4Gviw<Esc>2G0viw");
+    let text = s.text().to_owned();
+    s.session_mut().engine_mut().set_shadow_text(text);
+    let told = SelectionRange::new(Offset::new(9), Offset::new(11));
+    drop_it(&mut s, told);
+    // Not with a key, which drops it too.
+    let engine = s.session_mut().engine_mut();
+    engine.set_mode(Mode::Visual(VisualType::Char));
+    let live = visual_marks(&s);
+    let edit = edit_of((0, 0, "# "), ExternalEditKind::HostDrift);
+    let _ = s.session_mut().engine_mut().apply_external_edit(edit);
+    assert_eq!(marks_after_undo(&mut s), live, "{name} left it");
+}
+
+#[test]
+fn a_selection_told_is_dropped_when_it_is_stale() {
+    fn tell(s: &mut TestSession, selection: SelectionRange) {
+        let text = s.text().to_owned();
+        let engine = s.session_mut().engine_mut();
+        engine.set_shadow_text(text);
+        engine.set_selection_before_edit(selection);
+    }
+    fn report(s: &mut TestSession, edits: Vec<ExternalEdit>) {
+        let deleted = vec![""; edits.len()];
+        let engine = s.session_mut().engine_mut();
+        let _ = engine.apply_external_edits_batch(edits, &deleted);
+    }
+    let nothing = |at| edit_of((at, at, ""), ExternalEditKind::HostDrift);
+
+    takes_nothing("nothing told", |_, _| {});
+    takes_nothing("a key", |s, selection| {
+        tell(s, selection);
+        s.feed("l");
+    });
+    takes_nothing("a key held behind a file request", |s, selection| {
+        s.feed("<Esc>:w<CR>");
+        tell(s, selection);
+        s.feed("l");
+        assert!(s.session().holds_keys());
+    });
+    takes_nothing("an edit of no text", |s, selection| {
+        tell(s, selection);
+        report(s, vec![nothing(0)]);
+    });
+    takes_nothing("a batch of no text", |s, selection| {
+        tell(s, selection);
+        report(s, vec![nothing(0), nothing(9)]);
+    });
+    takes_nothing("a batch of no edits", |s, selection| {
+        tell(s, selection);
+        report(s, Vec::new());
+    });
+    takes_nothing("another text", |s, selection| {
+        tell(s, selection);
+        let text = s.text().to_owned();
+        s.session_mut().engine_mut().set_shadow_text(text);
+    });
+    takes_nothing("a caret the host reports", |s, selection| {
+        tell(s, selection);
+        let _ = s
+            .session_mut()
+            .apply_host_cursor(Offset::new(5), vim_core::execution::HostCursorCause::Other);
+    });
+    takes_nothing("a click", |s, selection| {
+        tell(s, selection);
+        let _ = s.session_mut().process_click(5);
+    });
+    takes_nothing("a drag", |s, selection| {
+        tell(s, selection);
+        let shape = vim_core::primitives::SelectionShape::Char;
+        let _ = s.session_mut().process_mouse_selection(5, 6, shape);
+    });
+    takes_nothing("a host result", |s, selection| {
+        tell(s, selection);
+        let id = vim_core::execution::HostRequestId::new(99);
+        let result = vim_core::execution::HostResult::Success { id, message: None };
+        let _ = s.session_mut().engine_mut().complete_host_request(&result);
+    });
+    takes_nothing("a reset", |s, selection| {
+        tell(s, selection);
+        s.session_mut().engine_mut().reset();
+    });
+    takes_nothing("an edit in Normal", |s, selection| {
+        s.feed("<Esc>4Gviw<Esc>2G0");
+        tell(s, selection);
+        report(s, vec![nothing(0)]);
+    });
+}
+
+#[test]
+fn a_selection_told_is_dropped_with_the_buffer() {
+    takes_nothing("a buffer left and entered", |s, selection| {
+        let engine = s.session_mut().engine_mut();
+        let state = engine.on_buffer_leave(4);
+        engine.set_selection_before_edit(selection);
+        engine.on_buffer_enter(state);
+    });
+    takes_nothing("a buffer left", |s, selection| {
+        let engine = s.session_mut().engine_mut();
+        engine.set_selection_before_edit(selection);
+        let state = engine.on_buffer_leave(4);
+        // Not `on_buffer_enter()`, which drops it too.
+        engine.marks_mut().set_buffer_marks(state.marks);
+    });
+}
+
+/// Outside Visual a selection told is not used, by the edit itself.
+#[test]
+fn a_selection_told_in_normal_is_not_used() {
+    let mut s = TestSession::new(TEXT);
+    s.feed("4Gviw<Esc>2G0");
+    let selection = SelectionRange::new(Offset::new(4), Offset::new(6));
+    host_makes(&mut s, &[(0, 0, "# ")], |engine| {
+        engine.set_selection_before_edit(selection);
+        let edit = edit_of((0, 0, "# "), ExternalEditKind::HostDrift);
+        let _ = engine.apply_external_edit(edit);
+    });
+    s.feed("u");
+    let charwise = Mode::Visual(VisualType::Char);
+    assert_eq!(gv_area(&mut s), (charwise, Some((19, 22))));
+}
+
+/// Several cursors: the engine keeps the selections itself.
+#[test]
+fn undo_of_a_host_edit_with_several_cursors_restores_the_primary_area() {
+    for told in [false, true] {
+        let mut s = TestSession::new_multi("|1beta one\n|2gamma two\n");
+        s.feed("viw");
+        host_makes(&mut s, &[(8, 8, "!")], |engine| {
+            if told {
+                let other = SelectionRange::new(Offset::new(5), Offset::new(7));
+                engine.set_selection_before_edit(other);
+            }
+            let edit = edit_of((8, 8, "!"), ExternalEditKind::HostDrift);
+            let _ = engine.apply_external_edit(edit);
+        });
+        let marks = marks_after_undo(&mut s);
+        let area = if told { (5, 7) } else { (0, 3) };
+        assert_eq!(marks, [Some(area.0), Some(area.1)], "told {told}");
+    }
+}
+
+/// An edit nobody reported, found at the next key.
+#[test]
+fn undo_of_an_edit_found_at_a_key_restores_the_primary_area() {
+    let mut s = TestSession::new_multi("|1beta one\n|2gamma two\n");
+    s.feed("viw");
+    let text = s.text().to_owned();
+    s.session_mut().set_shadow_text(text);
+    s.session_mut().apply_external_edit(8, 0, "!");
+    s.feed("o");
+    assert_eq!(marks_after_undo(&mut s), [Some(0), Some(3)]);
+}
+
+/// The primary selection is the one at the edit, not at the last key.
+#[test]
+fn a_key_leaves_no_selection_for_the_next_edit() {
+    let mut s = TestSession::new_multi("|1beta one\n|2gamma two\n");
+    let text = s.text().to_owned();
+    s.session_mut().engine_mut().set_shadow_text(text);
+    s.feed("viw");
+    let edit = edit_of((8, 8, "!"), ExternalEditKind::HostDrift);
+    let _ = s.session_mut().engine_mut().apply_external_edit(edit);
+    assert_eq!(marks_after_undo(&mut s), [Some(0), Some(3)]);
+}
+
+fn marks_after_undo(s: &mut TestSession) -> [Option<usize>; 2] {
+    let engine = s.session_mut().engine_mut();
+    let mut marks = engine.state().marks().clone();
+    let mut area = engine.state().last_visual();
+    let tree = engine.undo_tree_mut();
+    tree.undo(&mut marks, &mut area).expect("a node");
+    ['<', '>'].map(|name| {
+        let name = MarkName::new(name).expect("a mark");
+        marks.get(name).map(|mark| mark.offset().get())
+    })
+}
+
+/// Offsets go to a character of the text before the edit, as the cursor of
+/// `InputContext::validate_clamped()` does.
+#[test]
+fn a_selection_told_is_clamped() {
+    let text = "aé日b\nç\n";
+    for shape in ["v", "V", "<C-v>"] {
+        for anchor in (0..14).chain([Offset::MAX.get()]) {
+            for head in (0..14).chain([Offset::MAX.get()]) {
+                let mut s = TestSession::new(&format!("|{text}"));
+                s.feed(shape);
+                let told = SelectionRange::new(Offset::new(anchor), Offset::new(head));
+                host_makes(&mut s, &[(1, 3, "")], |engine| {
+                    engine.set_selection_before_edit(told);
+                    let edit = edit_of((1, 3, ""), ExternalEditKind::HostDrift);
+                    let _ = engine.apply_external_edit(edit);
+                });
+                let [start, end] = marks_after_undo(&mut s).map(|mark| mark.expect("a mark"));
+                assert!(start <= end && end <= text.len());
+                assert!(text.is_char_boundary(start) && text.is_char_boundary(end));
+                s.feed("<Esc>ugv<Esc>");
+            }
+        }
+    }
+}
+
 /// What an undo restores.
 #[derive(Debug, PartialEq)]
 struct Restored {
@@ -293,8 +734,8 @@ fn restored(s: &TestSession) -> Restored {
 /// A change and the two parts a host's undo cuts it in.
 struct Split {
     keys: &'static str,
-    kept: Edit,
-    rest: Edit,
+    kept: Edit<'static>,
+    rest: Edit<'static>,
     /// `'[`, `']` and `'.` after the undo of the parts, where they differ.
     marks: Option<[Option<usize>; 3]>,
 }

@@ -271,6 +271,8 @@ pub struct VimEngine {
     /// What the last external edit that made an undo node of its own
     /// replaced: its offset, the text it deleted and the length it put in.
     external_edit_undo: Option<(usize, String, usize)>,
+    /// See [`set_selection_before_edit`](Self::set_selection_before_edit).
+    selection_before_edit: Option<crate::primitives::SelectionRange>,
 
     // ── Native Insert ────────────────────────────────────────────────
     /// Whether the host handles printable chars and Enter natively in insert
@@ -587,6 +589,7 @@ impl VimEngine {
         key: KeyEvent,
         ctx: InputContext<'_, D, Validated>,
     ) -> Response {
+        self.selection_before_edit = None;
         if !self.fork_active {
             if let Some(response) = self.requeue_behind_host_request(key) {
                 return response;
@@ -605,6 +608,9 @@ impl VimEngine {
             }
             return Response::consumed_empty();
         }
+
+        // For an edit the drift gate finds, before the cursor below replaces it.
+        self.selection_before_edit = self.primary_of_several();
 
         // While typing, the host cursor follows the last cursor that moved,
         // which need not be the primary one.
@@ -642,6 +648,7 @@ impl VimEngine {
             // Update stored generation for next call.
             self.shadow_generation = host_gen;
         }
+        self.selection_before_edit = None;
         self.state.marks_mut().keep_on_characters(ctx.doc().text());
 
         // Increment monotonic keystroke counter for provenance tracking.
@@ -1542,6 +1549,7 @@ impl VimEngine {
     ) -> Response {
         use crate::effects::Effects;
 
+        self.selection_before_edit = None;
         self.sticky_session = None;
         self.state.clear_transient();
         self.state.set_current_buffer_id(ctx.buffer_id());
@@ -1622,6 +1630,7 @@ impl VimEngine {
     ) -> Response {
         use crate::effects::Effects;
 
+        self.selection_before_edit = None;
         self.sticky_session = None;
         self.state.clear_transient();
         self.state.set_current_buffer_id(ctx.buffer_id());

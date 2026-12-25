@@ -150,6 +150,22 @@ pub fn visual_exit_with_marks(
     selection: &SelectionRange,
     tabstop: usize,
 ) -> Effects {
+    let (info, mark_start, mark_end) = visual_area(text, visual_type, selection, tabstop);
+    Effects::new()
+        .save_last_visual(info)
+        .set_mark(crate::primitives::MarkName::VISUAL_START, mark_start, None)
+        .set_mark(crate::primitives::MarkName::VISUAL_END, mark_end, None)
+        .clear_selection()
+}
+
+/// The last Visual area an operator on `selection` leaves, and where the marks
+/// `'<` and `'>` go.
+pub(crate) fn visual_area(
+    text: &str,
+    visual_type: crate::primitives::VisualType,
+    selection: &SelectionRange,
+    tabstop: usize,
+) -> (crate::primitives::LastVisualInfo, Offset, Offset) {
     let (sel_start, sel_end) = (selection.start(), selection.end());
     let cursor_at_start = !selection.is_forward();
     let info = compute_last_visual_info(text, visual_type, sel_start.get(), sel_end.get(), tabstop)
@@ -171,12 +187,7 @@ pub fn visual_exit_with_marks(
             (raw_start, raw_end)
         }
     };
-
-    Effects::new()
-        .save_last_visual(info)
-        .set_mark(crate::primitives::MarkName::VISUAL_START, mark_start, None)
-        .set_mark(crate::primitives::MarkName::VISUAL_END, mark_end, None)
-        .clear_selection()
+    (info, mark_start, mark_end)
 }
 
 /// Convert a selection to operator range.

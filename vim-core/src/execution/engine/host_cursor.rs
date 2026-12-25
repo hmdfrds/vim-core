@@ -82,6 +82,7 @@ impl VimEngine {
         cause: HostCursorCause,
         ctx: &InputContext<'_, D, Validated>,
     ) -> Response {
+        self.selection_before_edit = None;
         let text = ctx.doc().text();
         let pos = Offset::new(char_floor(text, pos.get()));
         self.resolve_host_prefix_by_caret(pos.get(), cause == HostCursorCause::Other);

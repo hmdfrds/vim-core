@@ -257,6 +257,7 @@ impl super::VimEngine {
     ///
     /// Space: O(E) for the response effects vector.
     pub fn complete_host_request(&mut self, result: &HostResult) -> Response {
+        self.selection_before_edit = None;
         let id = result.id();
         self.run_tags.request_done(id);
         self.host.deferred_files.retain(|&d| d != id);

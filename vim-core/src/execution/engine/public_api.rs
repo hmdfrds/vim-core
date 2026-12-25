@@ -841,6 +841,7 @@ impl VimEngine {
     ) -> super::buffer_state::BufferLocalState {
         use crate::primitives::{Mark, MarkName, Offset};
 
+        self.selection_before_edit = None;
         // Set the last-position mark (existing behavior, preserved).
         self.state.marks_mut().set(
             MarkName::LAST_POSITION,
@@ -894,6 +895,7 @@ impl VimEngine {
             buffer_variables,
         } = state;
 
+        self.selection_before_edit = None;
         self.state.marks_mut().set_buffer_marks(marks);
         *self.state.changelist_mut() = changelist;
         self.state.set_last_visual_opt(last_visual);
@@ -1920,6 +1922,7 @@ impl VimEngine {
     /// for new text is unknown.
     #[inline]
     pub fn set_shadow_text(&mut self, text: impl Into<String>) {
+        self.selection_before_edit = None;
         self.shadow = Some(super::shadow_document::OwnedDocument::new(text));
         self.shadow_generation = None;
     }
@@ -2145,6 +2148,7 @@ impl VimEngine {
     ///
     /// Space: O(1)
     pub fn reset(&mut self) {
+        self.selection_before_edit = None;
         self.parser.reset();
         self.state.reset();
         self.typeahead.macro_stack.clear();
@@ -2772,6 +2776,7 @@ impl From<VimState> for VimEngine {
             replayed: false,
             typed: false,
             external_edit_undo: None,
+            selection_before_edit: None,
             native_insert: false,
             host_typing: false,
             pending_host_type: None,

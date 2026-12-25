@@ -197,6 +197,7 @@ impl VimEngine {
         record: bool,
         doc: Option<&str>,
     ) -> Response {
+        self.selection_before_edit = None;
         self.state.clear_transient();
         let pre = match (doc, self.shadow.as_ref()) {
             (Some(text), _) => text,
