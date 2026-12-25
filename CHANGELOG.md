@@ -112,6 +112,8 @@
   at the primary one.
 - With several cursors, a mapping goes on where the answer to a host request, as
   for `:.!sort`, put the primary cursor.
+- Backward Visual areas that meet, as after `vgg`, stay one backward area. The
+  cursor went to its end.
 
 - A command that changes the mappings leaves the keys behind it alone, as
   Vim's `do_map()` does. In `:nnoremap Q :nmap q j<CR>x` the `x` was lost. This

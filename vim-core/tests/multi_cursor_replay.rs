@@ -506,3 +506,29 @@ fn one_cursor_follows_the_host_in_the_middle_of_a_mapping() {
         );
     }
 }
+
+/// The rows from a cursor to the start of the text are one area, with the
+/// cursor at its start.
+#[test]
+fn a_move_to_the_start_of_the_text_keeps_the_merged_area_backward() {
+    for primary in 0..2 {
+        let mut session = session("abcdef\nab|cdef\nabcdef\nab|cdef\nabcdef", primary, "");
+        keys(&mut session, "vgg");
+        assert_eq!(session.host().cursor, (0, 2), "primary {primary}");
+        keys(&mut session, "j");
+        assert_eq!(session.host().cursor, (1, 2), "primary {primary}");
+        keys(&mut session, "d");
+        assert_eq!(marked(&session), "abcdef\nab|def\nabcdef");
+    }
+}
+
+#[test]
+fn a_cursor_already_at_the_start_does_not_turn_the_merged_area() {
+    for primary in 0..2 {
+        let mut session = session("|abcdef\nabcdef\n|abcdef", primary, "");
+        keys(&mut session, "vgg");
+        assert_eq!(session.host().cursor, (0, 0), "primary {primary}");
+        keys(&mut session, "jd");
+        assert_eq!(marked(&session), "abcdef\n|bcdef");
+    }
+}
