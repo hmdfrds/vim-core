@@ -2160,6 +2160,7 @@ impl VimEngine {
     /// Space: O(1)
     pub fn reset(&mut self) {
         self.selection_before_edit = None;
+        self.area_before_undo = None;
         self.parser.reset();
         self.state.reset();
         self.typeahead.macro_stack.clear();
@@ -2789,6 +2790,7 @@ impl From<VimState> for VimEngine {
             typed: false,
             external_edit_undo: None,
             selection_before_edit: None,
+            area_before_undo: None,
             native_insert: false,
             host_typing: false,
             pending_host_type: None,

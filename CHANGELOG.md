@@ -96,6 +96,14 @@
   `OpenCommandWindow`, no longer stay pending when a key of a `:normal` made
   them. The host never got them, so each stayed in memory.
 
+- `g-` and `g+` in Visual, and `<Cmd>undo<CR>` from a mapping, keep the area
+  inside the text. The start stays on its line and column, or goes to the last
+  ones there are, and the cursor can be on the end of a line, as in Vim.
+  `Aabc<Esc>vg-l` put the cursor on the next line, and panicked on the last
+  one with a host that keeps its selection as offsets. The engine no longer
+  goes by such an old selection. A host should still pull in what it draws,
+  see `Effect::Undo`.
+
 ### Known Limits
 
 - When an undo or a redo deletes the lines of the last Visual area, `gv`

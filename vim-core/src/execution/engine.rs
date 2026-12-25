@@ -272,6 +272,12 @@ pub struct VimEngine {
     external_edit_undo: Option<(usize, String, usize)>,
     /// See [`set_selection_before_edit`](Self::set_selection_before_edit).
     selection_before_edit: Option<crate::primitives::SelectionRange>,
+    /// After an undo in Visual: the area the host gave before it, and its
+    /// start. A host that keeps offsets gives the same area again.
+    area_before_undo: Option<(
+        crate::primitives::SelectionRange,
+        super::visual_start::VisualStart,
+    )>,
 
     // ── Native Insert ────────────────────────────────────────────────
     /// Whether the host handles printable chars and Enter natively in insert
@@ -589,6 +595,32 @@ impl VimEngine {
     /// }
     /// ```
     pub fn process<D: Document>(
+        &mut self,
+        key: KeyEvent,
+        mut ctx: InputContext<'_, D, Validated>,
+    ) -> Response {
+        let given = ctx.selection();
+        let text = ctx.doc().text();
+        self.area_before_undo = self
+            .area_before_undo
+            .filter(|&(old, _)| self.state.mode().is_visual_or_select() && given == Some(old));
+        if let Some((_, start)) = self.area_before_undo {
+            let area = start.area_to(text, ctx.cursor_offset_raw());
+            ctx = ctx.with_selection(area);
+        }
+        let area = ctx.selection();
+        let response = self.process_key(key, ctx);
+        let undone = |e: &Effect| matches!(e, Effect::Undo { .. } | Effect::Redo { .. });
+        if let (Some(given), Some(area)) = (given, area) {
+            if self.state.mode().is_visual_or_select() && response.effects.iter().any(undone) {
+                let start = super::visual_start::VisualStart::new(text, area);
+                self.area_before_undo = Some((given, start));
+            }
+        }
+        response
+    }
+
+    fn process_key<D: Document>(
         &mut self,
         key: KeyEvent,
         mut ctx: InputContext<'_, D, Validated>,
