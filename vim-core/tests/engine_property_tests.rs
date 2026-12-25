@@ -114,44 +114,32 @@ proptest! {
         // If we get here, no panic occurred
     }
 
-    /// Escape always returns to Normal mode from most modes.
+    /// Escape returns to Normal mode, once every key before it has run. A macro
+    /// started before it runs on its own keys, which may enter another mode.
     #[test]
     fn escape_returns_to_normal(keys in key_sequence(10)) {
         let doc = TestDocument::new("test text", (0, 0));
         let mut engine = VimEngine::new();
         let mut cursor = Offset::new(doc.cursor_offset());
 
-        // Apply random keys, tracking cursor
-        for key in keys {
-            if let Ok(ctx) = InputContext::new(&doc, cursor.get()).validate() {
-                let response = engine.process(key, ctx);
-                if let Some(new_cursor) = extract_cursor(response.effects()) {
-                    let text_len = doc.text().len();
-                    cursor = Offset::new(new_cursor.get().min(if text_len > 0 { text_len - 1 } else { 0 }));
+        // A counted insert types its further rounds after the Escape, as
+        // Vim's `ins_esc()` stuffs them.
+        for key in keys.into_iter().chain([KeyEvent::escape()]) {
+            let mut next = Some(key);
+            while let Some(key) = next {
+                if let Ok(ctx) = InputContext::new(&doc, cursor.get()).validate() {
+                    let response = engine.process(key, ctx);
+                    if let Some(new_cursor) = extract_cursor(response.effects()) {
+                        cursor = Offset::new(new_cursor.get().min(doc.text().len() - 1));
+                    }
                 }
+                next = match engine.drain_next_key() {
+                    Some(MacroOutput::Key(key)) => Some(key),
+                    _ => None,
+                };
             }
         }
 
-        // Now press Escape. A counted insert types its further rounds from
-        // the typeahead first, as Vim's `ins_esc()` stuffs them.
-        if let Ok(ctx) = InputContext::new(&doc, cursor.get()).validate() {
-            let response = engine.process(KeyEvent::escape(), ctx);
-            if let Some(new_cursor) = extract_cursor(response.effects()) {
-                let text_len = doc.text().len();
-                cursor = Offset::new(new_cursor.get().min(if text_len > 0 { text_len - 1 } else { 0 }));
-            }
-        }
-        while let Some(MacroOutput::Key(key)) = engine.drain_next_key() {
-            if let Ok(ctx) = InputContext::new(&doc, cursor.get()).validate() {
-                let response = engine.process(key, ctx);
-                if let Some(new_cursor) = extract_cursor(response.effects()) {
-                    let text_len = doc.text().len();
-                    cursor = Offset::new(new_cursor.get().min(if text_len > 0 { text_len - 1 } else { 0 }));
-                }
-            }
-        }
-
-        // Mode should be Normal
         prop_assert_eq!(engine.mode(), Mode::Normal);
     }
 
