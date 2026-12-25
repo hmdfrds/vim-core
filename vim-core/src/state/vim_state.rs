@@ -14,7 +14,9 @@ use super::{
     Registers, RepeatState, ScrollHint, SearchState, StatusMessage, SubstituteConfirmState,
     SyntaxSelectionHistory, UndoStep, UndoTree, VariableStore,
 };
-use crate::primitives::{BufferId, LastFind, LastVisualInfo, Mode, ReturnTo};
+use crate::primitives::{
+    BufferId, LastFind, LastVisualInfo, Mark, MarkName, Mode, Offset, ReturnTo,
+};
 use smart_default::SmartDefault;
 
 /// Cached search count result. Avoids O(n) rescan on repeated n/N.
@@ -415,6 +417,27 @@ impl VimState {
     #[must_use]
     pub const fn marks(&self) -> &Marks {
         &self.marks
+    }
+
+    /// The mark `name` as a command reads it in `text`: after linewise Visual
+    /// `'<` is at column 0 and `'>` at the end of its line (mark.c
+    /// `getmark_buf_fnum()`). [`Self::marks`] has the columns `gv` needs.
+    #[must_use]
+    pub fn mark_in(&self, name: MarkName, text: &str) -> Option<Mark> {
+        let mark = self.marks.get(name)?;
+        let linewise = self
+            .last_visual
+            .is_some_and(|area| area.visual_type().is_line());
+        if !linewise || !name.is_visual() {
+            return Some(mark);
+        }
+        let at = mark.offset().get().min(text.len());
+        let end = if name == MarkName::VISUAL_START {
+            text.get(..at)?.rfind('\n').map_or(0, |i| i + 1)
+        } else {
+            text.get(at..)?.find('\n').map_or(text.len(), |i| at + i)
+        };
+        Some(Mark::new(Offset::new(end)))
     }
 
     /// Get marks (mutable).

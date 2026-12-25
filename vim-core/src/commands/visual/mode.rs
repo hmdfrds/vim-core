@@ -17,9 +17,9 @@
 
 use super::types::VisualContext;
 use crate::commands::CommandResult;
-use crate::effects::Effects;
+use crate::effects::{Effect, Effects};
 use crate::primitives::{Mode, VisualType};
-use crate::primitives::{Offset, SelectionShape};
+use crate::primitives::{Offset, SelectionRange, SelectionShape, VirtualColumn};
 
 /// Enter visual mode from normal.
 ///
@@ -72,45 +72,97 @@ pub fn enter(
     )
 }
 
-/// Exit visual mode.
-///
-/// Clears selection and returns to normal.
-/// Emits SetMark for '<' and '>' to remember last visual selection.
-/// Saves LastVisualInfo for `gv` restoration.
-#[inline]
+/// End Visual with `<Esc>`: normal.c `nv_esc()` sets `w_set_curswant` after
+/// [`exit_keep_curswant`].
 pub fn exit(ctx: &VisualContext<'_>) -> CommandResult {
-    let mut effects = Effects::new();
-
-    // Save LastVisualInfo for gv restoration (before clearing selection)
-    if let (Some(visual_type), Some(selection)) = (ctx.current_visual_type, &ctx.selection) {
-        let (sel_start, sel_end) = (selection.start().get(), selection.end().get());
-        let cursor_at_start = !selection.is_forward();
-        let save_effects = super::selection::save_last_visual_effects(
-            ctx.text,
-            visual_type,
-            sel_start,
-            sel_end,
-            ctx.tabstop,
-            cursor_at_start,
-        );
-        effects.extend(save_effects);
-    }
-
-    // Set '<' and '>' marks to remember last visual selection (per Vim behavior)
-    if let Some(selection) = &ctx.selection {
-        let (sel_start, sel_end) = if selection.is_forward() {
-            (selection.anchor(), selection.head())
-        } else {
-            (selection.head(), selection.anchor())
-        };
-        effects = effects
-            .set_mark(crate::primitives::MarkName::VISUAL_START, sel_start, None)
-            .set_mark(crate::primitives::MarkName::VISUAL_END, sel_end, None);
-    }
-
-    effects = effects.clear_selection().set_mode(Mode::Normal);
-
+    let cursor = cursor_after(ctx.text, head(ctx), ctx.past_end_after);
+    let mut effects = exit_keep_curswant(ctx).effects;
+    effects.push(curswant_at(ctx.text, cursor, ctx.tabstop));
     CommandResult::effects_only(effects)
+}
+
+/// End Visual (normal.c `end_visual_mode()`): save the area for `gv`, `'<`
+/// and `'>`, and step back from the line break.
+pub fn exit_keep_curswant(ctx: &VisualContext<'_>) -> CommandResult {
+    let mut effects = match (ctx.current_visual_type, &ctx.selection) {
+        (Some(visual_type), Some(selection)) => {
+            super::selection::visual_exit_with_marks(ctx.text, visual_type, selection, ctx.tabstop)
+        }
+        _ => Effects::new().clear_selection(),
+    };
+    effects = effects.set_mode(Mode::Normal);
+    let cursor = cursor_after(ctx.text, head(ctx), ctx.past_end_after);
+    if cursor != head(ctx) {
+        effects = effects.set_cursor(cursor);
+        effects.push(Effect::SetStickyColumn {
+            column: ctx.curswant,
+        });
+    }
+    CommandResult::effects_only(effects)
+}
+
+fn curswant_at(text: &str, cursor: Offset, tabstop: usize) -> Effect {
+    let column = crate::commands::helpers::curswant_of(text, cursor.get(), tabstop);
+    Effect::SetStickyColumn {
+        column: Some(VirtualColumn::new(column)),
+    }
+}
+
+fn head(ctx: &VisualContext<'_>) -> Offset {
+    ctx.selection.map_or(ctx.cursor, SelectionRange::head)
+}
+
+/// Where Visual leaves a cursor at `head` (ops.c `adjust_cursor_eol()`).
+pub(crate) fn cursor_after(text: &str, head: Offset, past_end: bool) -> Offset {
+    if past_end {
+        head
+    } else {
+        Offset::new(crate::commands::helpers::normal_cursor(text, head.get()))
+    }
+}
+
+/// End Visual for `:`, an operator (ops.c `do_pending_operator()`): the cursor
+/// goes to the start of the area, and curswant with it. Also returns the
+/// cursor.
+pub(crate) fn exit_for_command_line(
+    text: &str,
+    visual_type: VisualType,
+    selection: &SelectionRange,
+    tabstop: usize,
+) -> (Effects, Offset) {
+    let start = area_start(text, visual_type, selection, tabstop);
+    let mut effects =
+        super::selection::visual_exit_with_marks(text, visual_type, selection, tabstop)
+            .set_cursor(start);
+    effects.push(curswant_at(text, start, tabstop));
+    (effects, start)
+}
+
+pub(crate) fn area_start(
+    text: &str,
+    visual_type: VisualType,
+    selection: &SelectionRange,
+    tabstop: usize,
+) -> Offset {
+    use crate::commands::helpers::{byte_to_vcol, current_line, line_start_for_offset};
+
+    let start = selection.start().get();
+    let line_start = line_start_for_offset(text, start);
+    let at = match visual_type {
+        VisualType::Line => line_start,
+        VisualType::Char => start,
+        VisualType::Block => {
+            // The upper left corner: ops.c `get_op_vcol()`.
+            let column = |at: usize| {
+                let from = line_start_for_offset(text, at);
+                byte_to_vcol(&text[from..], at - from, tabstop)
+            };
+            let left = column(start).min(column(selection.end().get()));
+            let line = current_line(text, line_start);
+            line_start + crate::commands::motions::line::coladvance_byte(line, left, tabstop)
+        }
+    };
+    Offset::new(crate::commands::helpers::normal_cursor(text, at))
 }
 
 /// Switch visual mode type (e.g., v -> V or V -> v).
@@ -379,16 +431,17 @@ mod tests {
 
     #[test]
     fn test_exit_visual() {
-        // Without selection: just ClearSelection + SetMode
-        let ctx = VisualContext::new("", Offset::new(5), None);
+        // Without selection: ClearSelection + SetMode + SetStickyColumn
+        let ctx = VisualContext::new("", Offset::new(0), None);
         let result = exit(&ctx);
-        assert_eq!(result.effects.len(), 2);
+        assert_eq!(result.effects.len(), 3);
 
-        // With selection: SetMark('<') + SetMark('>') + ClearSelection + SetMode
+        // With selection: also SaveLastVisual + SetMark('<') + SetMark('>')
         let selection = SelectionRange::new(Offset::new(5), Offset::new(10));
-        let ctx = VisualContext::new("", Offset::new(10), Some(selection));
+        let mut ctx = VisualContext::new("hello world", Offset::new(10), Some(selection));
+        ctx.current_visual_type = Some(VisualType::Char);
         let result = exit(&ctx);
-        assert_eq!(result.effects.len(), 4);
+        assert_eq!(result.effects.len(), 6);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Caret moves the host made itself, followed as Vim follows the cursor.
 
 use super::{Response, VimEngine};
+use crate::commands::helpers::normal_cursor;
 use crate::document::Document;
 use crate::effects::Effect;
 use crate::execution::{InputContext, Validated};
@@ -335,16 +336,4 @@ fn char_floor(text: &str, offset: usize) -> usize {
         offset -= 1;
     }
     offset
-}
-
-/// Where a Normal-mode cursor at `offset` stays: on the last character of a
-/// line it is past the end of (Vim's `check_cursor_col()`).
-fn normal_cursor(text: &str, offset: usize) -> usize {
-    let start = crate::commands::helpers::line_start_for_offset(text, offset);
-    let end = crate::commands::helpers::line_end_for_offset(text, offset);
-    if offset >= end && end > start {
-        crate::commands::helpers::prev_char_boundary(text, end)
-    } else {
-        offset
-    }
 }

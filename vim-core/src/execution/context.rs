@@ -386,6 +386,13 @@ impl<'doc, D: Document> InputContext<'doc, D, Validated> {
         self.cursor.get()
     }
 
+    /// The same context with the cursor at `cursor`, a character boundary.
+    pub(crate) const fn with_cursor(mut self, cursor: Offset) -> Self {
+        self.cursor = cursor;
+        self.cursor_pos = Cell::new(None);
+        self
+    }
+
     /// Get cursor position (line, col).
     ///
     /// Lazily computed on first call and cached for subsequent calls.

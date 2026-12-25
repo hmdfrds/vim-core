@@ -255,8 +255,10 @@ pub enum VisualKind {
         /// Optional count for scaling previous visual selection (`3v`).
         count: Option<u32>,
     },
-    /// Exit visual mode (`Esc`, same-mode key).
+    /// Exit visual mode (`Esc`).
     Exit,
+    /// Exit visual mode and keep curswant (same-mode key).
+    ExitKeepCurswant,
     /// Switch visual mode type (`V` in char visual, etc.).
     Switch {
         /// The visual type to switch to.
@@ -1115,6 +1117,33 @@ impl Command {
                 motion: Motion::ChangelistOlder | Motion::ChangelistNewer,
                 ..
             }
+        )
+    }
+
+    /// Whether this command, in Visual, ends it and changes no text.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn only_ends_visual(&self) -> bool {
+        use PrefixCommand as P;
+        matches!(
+            self,
+            Self::Visual(VisualKind::Exit | VisualKind::ExitKeepCurswant)
+                | Self::Prefix {
+                    command: P::WindowSplit
+                        | P::WindowNew
+                        | P::WindowVSplit
+                        | P::WindowClose
+                        | P::WindowOnly
+                        | P::WindowNext
+                        | P::WindowPrev
+                        | P::WindowMoveLeft
+                        | P::WindowMoveRight
+                        | P::WindowMoveUp
+                        | P::WindowMoveDown
+                        | P::WindowRotateDown
+                        | P::WindowRotateUp,
+                    ..
+                }
         )
     }
 

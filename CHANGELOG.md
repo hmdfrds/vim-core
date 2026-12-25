@@ -10,9 +10,41 @@
   Without it the undo of the edit brings back the area from before this
   Visual, as it did. With several cursors the engine knows the selections, and
   uses the primary one when the host gives none.
+- `VimState::mark_in(name, text)`: a mark as a command reads it.
+  `VimState::marks()` has the columns `gv` needs: after an operator on a
+  linewise area `'<` is no longer at column 0 there.
 
 ### Bug Fixes
 
+- After `$` in Visual, leaving it no longer puts the cursor past the last
+  character: `v$<Esc>x` deletes the last character and `v$<Esc>i` inserts
+  before it. This is so for `<Esc>`, `<C-c>`, `<C-[>`, the same `v`, `V` or
+  `<C-v>` again, `<C-\><C-n>` and the window commands, in every Visual mode
+  and in Select. `<Esc>` also makes `j` and `k` keep the column of the cursor
+  instead of the line end. `'virtualedit'` `onemore` and `all` still let the
+  cursor stay there.
+- `:` in Visual ends it, as in Vim: the command runs with the cursor at the
+  start of the area, in the first column after `V`, and the cursor stays there
+  when the command does not move it. `:<Esc>` leaves you in Normal mode there.
+  It used to go back to Visual.
+- With several cursors, the end of Visual moves every cursor on its own line.
+  Each steps back from its line break, or not at all, and keeps no selection
+  for the next Visual. After `:` a cursor that is not the primary one stays
+  where it is, or goes to the first column after `V`: the engine does not know
+  where its area starts. The effects set the primary cursor only, so read the
+  others from `VimState::multi_cursor()`.
+- `:` in Visual works on the area it was typed on when the host reports no
+  selection later. It used to run on the line of the cursor, and Visual ended
+  without `'<`, `'>` and `gv`.
+- `gv` works after a command line from Visual and after `<C-\><C-n>`. The
+  first did not save the area, and the second left the selection behind and
+  set no `'<` and `'>`.
+- After `V`, `` `< `` is the first column of the area and `` `> `` its line
+  end, however Visual ended. After `<Esc>` they were the columns the cursor
+  had. `VimSession::get_mark()` and `VimApi::marks()` answer the same, and
+  `gv` keeps the real columns.
+- An operator to a mark on a line break stops at the last character before
+  it: ``d`>`` after `v$<Esc>`.
 - The undo of a host edit made in Visual or Select brings back the area as it
   was before the edit, for `gv`, `'<` and `'>`, as the undo of an operator
   does. With one cursor the host has to give the selection, see above.

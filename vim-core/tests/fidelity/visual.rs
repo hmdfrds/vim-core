@@ -359,3 +359,29 @@ neovim_test!(visual, vipipd_line_blank_above_paragraph_before_end, "aa\nbb\n\ncc
 
 neovim_test!(visual, visual_line_blank_to_empty_last_line_delete_paste, "a\n\n\n", cursor(2, 0), "VjdP");
 neovim_test!(visual, block_insert_ctrl_backslash_n, "foo\nbar", "<C-v>jIhe<C-\\><C-n>");
+
+// However Visual ends, the cursor steps back from the line break (normal.c
+// `end_visual_mode()`, `nv_esc()`), and `:` puts it at the start of the area
+// (ops.c `do_pending_operator()`).
+neovim_test!(visual, visual_dollar_esc, "abc\ndefgh", "v$<Esc>");
+neovim_test!(visual, visual_dollar_esc_x, "abc\ndefgh", "v$<Esc>x");
+neovim_test!(visual, visual_dollar_esc_insert, "abc\ndefgh", "v$<Esc>iX<Esc>");
+neovim_test!(visual, visual_dollar_ctrl_c, "abc\ndefgh", "v$<C-c>x");
+neovim_test!(visual, visual_dollar_v_down, "abc\ndefgh", "v$vj");
+neovim_test!(visual, visual_dollar_v_x, "abc\ndefgh", "v$vx");
+neovim_test!(visual, visual_dollar_ctrl_backslash_n_down, "abc\ndefgh", "v$<C-\\><C-n>j");
+neovim_test!(visual, visual_ctrl_backslash_n_reselect, "abcd", "vl<C-\\><C-n>$gvd");
+neovim_test!(visual, visual_line_dollar_esc_insert, "abc\ndefgh", "V$<Esc>iX<Esc>");
+neovim_test!(visual, block_dollar_esc_insert, "abc\ndefgh", "<C-v>j$<Esc>iX<Esc>");
+neovim_test!(visual, visual_dollar_esc_empty_line, "\nabc", "v$<Esc>");
+neovim_test!(visual, visual_dollar_esc_wide, "日本\nx", "v$<Esc>");
+neovim_test!(visual, select_dollar_esc, "abc\ndefgh", "v$<C-g><Esc>");
+neovim_test!(visual, visual_dollar_esc_onemore, "abc\ndefgh", ":set virtualedit=onemore<CR>v$<Esc>");
+neovim_test!(visual, visual_dollar_esc_exclusive, "abc\ndefgh", ":set selection=exclusive<CR>v$<Esc>");
+neovim_test!(visual, insert_ctrl_o_visual_dollar_esc, "abc\ndefgh", "i<C-o>v$<Esc>X<Esc>");
+neovim_test!(visual, visual_colon_esc, "hello world\nfoo bar", cursor(0, 2), "vjl:<Esc>");
+neovim_test!(visual, visual_line_colon_command, "  abc\n  defg", cursor(0, 3), "Vj:nohlsearch<CR>");
+neovim_test!(visual, visual_line_up_colon_command, "  abc\n  defg", cursor(1, 3), "Vk:<C-u>nohlsearch<CR>");
+neovim_test!(visual, visual_dollar_colon_command_down, "abc\ndefgh", cursor(0, 1), "v$:nohlsearch<CR>j");
+neovim_test!(visual, block_colon_command, "abcdef\nghijkl", cursor(0, 4), "<C-v>jhhh:nohlsearch<CR>");
+neovim_test!(visual, visual_line_colon_command_reselect, "abc\ndef\nghi", "Vj:nohlsearch<CR>Ggvd");

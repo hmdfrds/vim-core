@@ -236,3 +236,14 @@ neovim_test!(marks, mark_past_line_end_stays_on_line, "abcd\nef", cursor(0, 3), 
 neovim_test!(marks, jump_exact_to_a_shortened_line, "abcdef\nxy", cursor(0, 5), "ma0lDj`a");
 neovim_test!(marks, jump_exact_to_the_empty_last_line, "aa\nbb\n", cursor(2, 0), "magg`a");
 neovim_test!(marks, jump_line_to_the_empty_last_line, "aa\nbb\n", cursor(2, 0), "magg'a");
+
+// After linewise Visual `` `< `` is at column 0 and `` `> `` at the line end, and
+// off the line break outside Visual (mark.c `getmark_buf_fnum()`).
+neovim_test!(marks, visual_line_start_mark, "  abc def\n  ghijk\nlast", cursor(0, 4), "Vj<Esc>G`<lt>");
+neovim_test!(marks, visual_line_end_mark, "  abc def\n  ghijk\nlast", cursor(0, 4), "Vj<Esc>gg`>");
+neovim_test!(marks, visual_line_delete_to_start_mark, "  abc def\n  ghijk\nlast", cursor(0, 4), "Vj<Esc>G0d`<lt>");
+neovim_test!(marks, visual_line_delete_to_end_mark, "  abc def\n  ghijk\nlast", cursor(0, 4), "Vj<Esc>gg0d`>");
+neovim_test!(marks, visual_line_visual_to_end_mark, "  abc def\n  ghijk\nlast", cursor(0, 4), "Vj<Esc>gg0v`>d");
+neovim_test!(marks, visual_line_yank_delete_to_end_mark, "  abc def\n  ghijk\nlast", cursor(0, 4), "Vjygg0d`>");
+neovim_test!(marks, visual_line_colon_start_mark, "  abc def\n  ghijk\nlast", cursor(0, 4), "Vj:nohlsearch<CR>G`<lt>");
+neovim_test!(marks, visual_dollar_delete_to_end_mark, "abc\ndef", "v$<Esc>0d`>");

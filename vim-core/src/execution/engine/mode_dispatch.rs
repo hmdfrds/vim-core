@@ -16,7 +16,9 @@ use crate::execution::trace::TraceEvent;
 use crate::execution::{
     ExecutionContext, HostRequest, InputContext, PipelineError, PlannedAction, Validated,
 };
-use crate::grammar::{Command, CommandLineIntent, GrammarResult, InsertKind, PrefixCommand};
+use crate::grammar::{
+    Command, CommandLineIntent, GrammarResult, InsertKind, PrefixCommand, VisualKind,
+};
 use crate::mode::{CommandLineResult, InsertMode, ModeAction};
 use crate::primitives::byte_delta;
 use crate::primitives::{Mode, StickyTarget};
@@ -272,12 +274,23 @@ impl VimEngine {
                     self.state.set_dot_reads_old_record(false);
                     self.parser.restore_previous_command();
                 }
+                if new_mode == Mode::Normal && mode.is_visual_or_select() {
+                    let exit = Command::Visual(VisualKind::ExitKeepCurswant);
+                    let text = ctx.doc().text();
+                    return self
+                        .execute_effect_plan(exit, false, ctx)
+                        .unwrap_or_else(|err| self.fail_command(&err, Some((text, 0))));
+                }
+                // The command line of a Visual mode: getcmdline() returns NULL.
+                if new_mode == Mode::Normal && self.command_line_from_visual() {
+                    return self.cancel_command_line_at(&ctx);
+                }
                 let intent = if new_mode == Mode::CommandLine {
                     self.parser.take_command_line_intent()
                 } else {
                     None
                 };
-                self.handle_mode_change(new_mode, intent, count, ctx.cursor_offset())
+                self.handle_mode_change(new_mode, intent, count, &ctx)
             }
             PlannedAction::Pending => {
                 let mut response = Response::pending_response();
@@ -295,16 +308,17 @@ impl VimEngine {
         }
     }
 
-    fn handle_mode_change(
+    fn handle_mode_change<D: Document>(
         &mut self,
         new_mode: Mode,
         intent: Option<CommandLineIntent>,
         count: Option<u32>,
-        cursor: crate::primitives::Offset,
+        ctx: &InputContext<'_, D, Validated>,
     ) -> Response {
         if new_mode == Mode::CommandLine {
-            return self.enter_command_line(intent, count);
+            return self.enter_command_line(intent, count, ctx.selection());
         }
+        let cursor = ctx.cursor_offset();
         if matches!(new_mode, Mode::Replace | Mode::VirtualReplace) {
             // Replace/VirtualReplace needs an undo group and insert session.
             // ReplaceMode entry type — distinct from SubstituteChar (`s`) because
@@ -427,7 +441,7 @@ impl VimEngine {
         &mut self,
         ctx: &InputContext<'_, D, Validated>,
     ) -> Response {
-        let mut response = self.cancel_command_line();
+        let mut response = self.cancel_command_line(ctx);
         self.return_after_command_line(&mut response, ctx.doc().text(), ctx.cursor_offset().get());
         response
     }
@@ -2590,7 +2604,7 @@ impl VimEngine {
                 self.run_tags.window.get_or_insert_default().extend(&tags);
 
                 // Cancel the active command-line session (returns to normal mode)
-                let mut response = self.cancel_command_line();
+                let mut response = self.cancel_command_line(&ctx);
 
                 // Append the OpenCommandWindow effect
                 response
@@ -2852,7 +2866,8 @@ impl VimEngine {
         // 3. Single cursor / global-only: no replication needed.
         //
         let mc_active = self.state.multi_cursor().is_active();
-        let is_global_only = command.is_global_only();
+        let ends_visual = self.state.mode().is_visual_or_select() && command.only_ends_visual();
+        let is_global_only = command.is_global_only() || ends_visual;
         // `A`, `I`, `a` and `gI` put every cursor where the command puts a
         // cursor on that line alone; moving them as the primary one moves
         // lands them inside other characters or past their line.
@@ -3085,6 +3100,16 @@ impl VimEngine {
                 deltas,
                 keep_anchors,
             );
+        }
+        if let (true, Some(text)) = (ends_visual, doc_text) {
+            let cursor = result.last_cursor_offset.unwrap_or(input_cursor_offset);
+            let past_end = super::super::executor::visual_leaves_past_end(
+                &self.resolved_options,
+                self.state.return_to(),
+            );
+            self.end_visual_of_other_cursors(cursor, |area| {
+                crate::commands::visual::mode::cursor_after(text, area.head(), past_end)
+            });
         }
         // Note: the algebraic rebase selection update is deferred to after
         // the register override, which reads pre-edit selections from T0.

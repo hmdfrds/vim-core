@@ -86,22 +86,6 @@ pub fn register_ex_command(command: VimString) -> Effects {
     Effects::new().set_register(RegisterName::LAST_COMMAND, command, MotionType::CharWise)
 }
 
-/// Visual exit marks for command-line (set `'<`, `'>`, clear selection).
-pub fn visual_exit_marks(selection: &crate::primitives::SelectionRange) -> Effects {
-    Effects::new()
-        .set_mark(
-            MarkName::VISUAL_START,
-            Offset::new(selection.start().get()),
-            None,
-        )
-        .set_mark(
-            MarkName::VISUAL_END,
-            Offset::new(selection.end().get()),
-            None,
-        )
-        .clear_selection()
-}
-
 /// `:normal` command effects.
 pub fn norm_command(
     start_line: usize,

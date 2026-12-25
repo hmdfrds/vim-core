@@ -141,7 +141,7 @@ pub fn save_last_visual_effects(
 /// Build complete visual exit effects: save `LastVisualInfo`, set `<`/`>` marks,
 /// and clear selection.
 ///
-/// This is the canonical visual exit sequence for operator commands.
+/// This is the canonical visual exit sequence.
 /// Combines `compute_last_visual_info` + mark setting + selection clearing.
 #[inline]
 pub fn visual_exit_with_marks(
@@ -158,8 +158,9 @@ pub fn visual_exit_with_marks(
         .clear_selection()
 }
 
-/// The last Visual area an operator on `selection` leaves, and where the marks
-/// `'<` and `'>` go.
+/// The last Visual area `selection` leaves, and its ends for the marks `'<` and
+/// `'>`. They keep their columns after linewise Visual too, for `gv`: see
+/// `VimState::mark_in()`.
 pub(crate) fn visual_area(
     text: &str,
     visual_type: crate::primitives::VisualType,
@@ -171,23 +172,7 @@ pub(crate) fn visual_area(
     let info = compute_last_visual_info(text, visual_type, sel_start.get(), sel_end.get(), tabstop)
         .with_cursor_at_start(cursor_at_start);
 
-    let (mark_start, mark_end) = {
-        let (raw_start, raw_end) = if selection.is_forward() {
-            (selection.anchor(), selection.head())
-        } else {
-            (selection.head(), selection.anchor())
-        };
-        // For linewise visual, Neovim sets mark.< to the start of the first
-        // selected line and mark.> to a large sentinel (v:maxcol) column on
-        // the last line. We approximate by using line_start for `<`.
-        if visual_type == crate::primitives::VisualType::Line {
-            let line_start = crate::commands::helpers::line_start_for_offset(text, raw_start.get());
-            (crate::primitives::Offset::new(line_start), raw_end)
-        } else {
-            (raw_start, raw_end)
-        }
-    };
-    (info, mark_start, mark_end)
+    (info, selection.start(), selection.end())
 }
 
 /// Convert a selection to operator range.

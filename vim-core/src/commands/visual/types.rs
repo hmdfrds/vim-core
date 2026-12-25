@@ -49,6 +49,12 @@ pub struct VisualContext<'text> {
     /// (`executor.rs`) overrides this from `VimOptions::tabstop()`.
     pub tabstop: usize,
 
+    /// curswant before the command.
+    pub curswant: Option<crate::primitives::VirtualColumn>,
+
+    /// Whether the cursor can stay past the end of the line after Visual.
+    pub past_end_after: bool,
+
     /// Fold provider for fold-aware visual entry.
     /// When present and cursor is inside a closed fold, visual entry
     /// expands the selection to include the entire fold.
@@ -85,6 +91,8 @@ impl<'text> VisualContext<'text> {
             last_visual_lines: None,
             last_visual_cursor_at_start: None,
             tabstop: 4,
+            curswant: None,
+            past_end_after: false,
             fold_provider: None,
             last_visual_info: None,
         }

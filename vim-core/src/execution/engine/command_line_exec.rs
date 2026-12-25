@@ -9,13 +9,15 @@ use super::{CommandLineSession, Response, VimEngine};
 use crate::commands::actions::effects as action_effects;
 use crate::commands::ex::effects as ex_effects;
 use crate::commands::helpers::line_of;
+use crate::commands::visual::mode::area_start;
 use crate::document::Document;
 use crate::effects::{Effect, Effects};
 use crate::execution::executor_ex;
 use crate::execution::{InputContext, Validated};
 use crate::grammar::Command;
 use crate::keymap::MappingEntry;
-use crate::primitives::Direction;
+use crate::primitives::text_util::snap_to_char_boundary;
+use crate::primitives::{Direction, Offset, SelectionRange};
 use crate::primitives::{Mode, SearchDirection};
 use crate::primitives::{Tags, TrustTag};
 use crate::state::VimState;
@@ -123,6 +125,52 @@ impl VimEngine {
         effects
     }
 
+    /// Put each cursor but the primary one, which is at `primary`, where
+    /// `after` leaves it when its Visual ends.
+    pub(super) fn end_visual_of_other_cursors(
+        &mut self,
+        primary: Offset,
+        after: impl Fn(SelectionRange) -> Offset,
+    ) {
+        let selections = self.state.multi_cursor().selections();
+        if selections.len() < 2 {
+            return;
+        }
+        let ended = |area| SelectionRange::insert_cursor(after(area));
+        let mut cursors = selections.clone().transform(ended);
+        *cursors.primary_mut() = SelectionRange::insert_cursor(primary);
+        let cursors = cursors.normalize();
+        self.state.multi_cursor_mut().set_selections(cursors);
+    }
+
+    /// End the Visual mode `session` came from as `:` does. The effects are
+    /// already in the state. Also returns the cursor.
+    pub(super) fn end_visual_for_command_line<D: Document>(
+        &mut self,
+        session: CommandLineSession,
+        ctx: &InputContext<'_, D, Validated>,
+    ) -> Option<(Effects, Offset)> {
+        let visual_type = session.entered_from_mode.visual_type()?;
+        let text = ctx.doc().text();
+        let tabstop = self.options.tabstop();
+        let (mut effects, cursor) = crate::commands::visual::mode::exit_for_command_line(
+            text,
+            visual_type,
+            &visual_area(session, ctx),
+            tabstop,
+        );
+        self.end_visual_of_other_cursors(cursor, |area| {
+            area_start(text, visual_type, &area, tabstop)
+        });
+        crate::execution::effect_processor::sync_effects_with_text(
+            &mut self.state,
+            &mut self.parser,
+            effects.as_mut_slice(),
+            Some(text),
+        );
+        Some((effects, cursor))
+    }
+
     pub(super) fn execute_ex_command_line<D: Document>(
         &mut self,
         input: &str,
@@ -137,20 +185,21 @@ impl VimEngine {
             &register_command,
             session,
             ctx.doc().text(),
-            ctx.selection(),
-            ctx.cursor_pos().line().get(),
+            visual_area(session, &ctx),
         );
 
-        let mut prefix_effects = visual_exit_effects(ctx.selection());
+        let (mut prefix_effects, ctx) = match self.end_visual_for_command_line(session, &ctx) {
+            Some((effects, cursor)) => (effects, ctx.with_cursor(cursor)),
+            None => (Effects::new(), ctx),
+        };
         // Clear any inccommand preview before executing the real command
         if self.options.inccommand_enabled() {
             prefix_effects.extend(Effects::new().clear_substitute_preview());
         }
-        crate::execution::effect_processor::sync_effects_with_text(
+        crate::execution::effect_processor::sync_effects(
             &mut self.state,
             &mut self.parser,
             prefix_effects.as_mut_slice(),
-            Some(ctx.doc().text()),
         );
         let mut effects = prefix_effects;
         effects.extend(self.begin_last_line(&register_command, tags));
@@ -774,34 +823,30 @@ fn ex_command_for_execution(
     command: &str,
     session: CommandLineSession,
     text: &str,
-    selection: Option<crate::primitives::SelectionRange>,
-    cursor_line: usize,
+    area: SelectionRange,
 ) -> String {
     if !session.entered_from_mode.is_visual() || !command.starts_with("'<,'>") {
         return command.to_owned();
     }
-    let (start, end) = selection_line_range(text, selection, cursor_line);
+    let (start, end) = selection_line_range(text, area);
     let rest = &command["'<,'>".len()..];
     format!("{start},{end}{rest}")
 }
 
-fn selection_line_range(
-    text: &str,
-    selection: Option<crate::primitives::SelectionRange>,
-    cursor_line: usize,
-) -> (usize, usize) {
-    let Some(selection) = selection else {
-        let line = cursor_line + 1;
-        return (line, line);
-    };
-    let start = line_of(text, selection.start().get()) + 1;
-    let end = line_of(text, selection.end().get()) + 1;
-    (start.min(end), start.max(end))
+fn selection_line_range(text: &str, area: SelectionRange) -> (usize, usize) {
+    let start = line_of(text, area.start().get()) + 1;
+    let end = line_of(text, area.end().get()) + 1;
+    (start, end)
 }
 
-fn visual_exit_effects(selection: Option<crate::primitives::SelectionRange>) -> Effects {
-    match selection {
-        Some(sel) => ex_effects::visual_exit_marks(&sel),
-        None => Effects::new(),
-    }
+/// The Visual area `session` was opened on: as the host has it now, else as
+/// it was then, else the cursor.
+fn visual_area<D: Document>(
+    session: CommandLineSession,
+    ctx: &InputContext<'_, D, Validated>,
+) -> SelectionRange {
+    let area = ctx.selection().or(session.selection);
+    let area = area.unwrap_or_else(|| SelectionRange::insert_cursor(ctx.cursor_offset()));
+    let inside = |at: Offset| Offset::new(snap_to_char_boundary(ctx.doc().text(), at.get()));
+    SelectionRange::new(inside(area.anchor()), inside(area.head()))
 }

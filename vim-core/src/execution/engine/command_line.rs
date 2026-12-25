@@ -16,7 +16,7 @@ use crate::VimString;
 use crate::execution::{InputContext, Validated};
 use crate::grammar::CommandLineIntent;
 
-use crate::primitives::Mode;
+use crate::primitives::{Mode, SelectionRange};
 use crate::state::CommandLinePrompt;
 
 impl VimEngine {
@@ -466,8 +466,12 @@ impl VimEngine {
         &mut self,
         intent: Option<CommandLineIntent>,
         count: Option<u32>,
+        selection: Option<SelectionRange>,
     ) -> Response {
-        let session = command_line_session(intent, self.state.mode(), count.unwrap_or(1));
+        let session = CommandLineSession {
+            selection,
+            ..command_line_session(intent, self.state.mode(), count.unwrap_or(1))
+        };
         self.command_line_session = Some(session);
         self.state.command_line_mut().begin(session.prompt);
         let tags = self.run_tags.command.clone();
@@ -486,19 +490,31 @@ impl VimEngine {
         response
     }
 
-    pub(super) fn cancel_command_line(&mut self) -> Response {
+    pub(super) fn command_line_from_visual(&self) -> bool {
+        self.command_line_session
+            .is_some_and(|session| session.entered_from_mode.is_visual())
+    }
+
+    pub(super) fn cancel_command_line<D: Document>(
+        &mut self,
+        ctx: &InputContext<'_, D, Validated>,
+    ) -> Response {
         let session = self.command_line_session;
         let sync_req = self.sync_command_line_request();
         self.command_line_session = None;
         self.parser.reset();
         self.state.command_line_mut().clear();
-        // Return to visual mode if command-line was entered from visual ':'
+        // `:` has ended Visual, a search has not.
+        let is_ex = |prompt| matches!(prompt, CommandLinePrompt::Ex | CommandLinePrompt::ExVisual);
+        let visual_exit = session
+            .filter(|session| is_ex(session.prompt))
+            .and_then(|session| self.end_visual_for_command_line(session, ctx));
         let return_mode = match session {
-            Some(s) if s.entered_from_mode.is_visual() => s.entered_from_mode,
+            Some(s) if s.entered_from_mode.is_visual() && !is_ex(s.prompt) => s.entered_from_mode,
             _ => Mode::Normal,
         };
         self.state.set_mode(return_mode);
-        let effects = match session {
+        let mut effects = match session {
             Some(session)
                 if matches!(
                     session.prompt,
@@ -521,6 +537,9 @@ impl VimEngine {
             }
             _ => ex_effects::cancel_command_line(return_mode),
         };
+        if let Some((exit, _)) = visual_exit {
+            effects.extend(exit);
+        }
         let mut response = Response::with_effects(effects);
         response.host_requests.push(sync_req);
         response
@@ -816,12 +835,14 @@ const fn command_line_session(
         Some(intent) => CommandLineSession {
             prompt: intent.prompt,
             entered_from_mode,
+            selection: None,
             intent: intent.operator_search,
             count,
         },
         None => CommandLineSession {
             prompt: CommandLinePrompt::Ex,
             entered_from_mode,
+            selection: None,
             intent: None,
             count,
         },
