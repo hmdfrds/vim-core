@@ -564,3 +564,10 @@ fn a_cursor_on_text_another_one_deletes_goes_with_it() {
         assert_eq!(marked(&session), "a|b", "primary {primary}");
     }
 }
+
+#[test]
+fn a_tilde_on_an_empty_line_is_no_undo_step() {
+    let mut session = session("|ab\n\n", 0, "");
+    keys(&mut session, "xj~u");
+    assert_eq!(marked(&session), "|ab\n\n");
+}

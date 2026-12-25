@@ -158,6 +158,8 @@
   text. One could end inside a character or past the end. `.` after `cw` at
   several cursors no longer panics on some text with multi-byte characters.
 
+- `~` on an empty line is no undo step: `xj~u` brings back the `x`.
+
 ### Known Limits
 
 - When an undo or a redo deletes the lines of the last Visual area, `gv`
