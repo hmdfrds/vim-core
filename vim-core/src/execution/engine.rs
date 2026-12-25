@@ -303,6 +303,9 @@ pub struct VimEngine {
     /// How many levels deep the Ex command that runs now is nested in
     /// others on the Rust stack; a sourced file adds none.
     nesting: u8,
+    /// The `:normal` commands inside another, since the outermost one began
+    /// its line.
+    inner_normals: super::engine::ex_line::InnerNormals,
     /// The top-level command line that becomes the last one once it ran.
     pending_line: ex_line::PendingLine,
     /// The tags keys from mappings carry while they run.

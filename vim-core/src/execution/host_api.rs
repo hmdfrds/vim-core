@@ -1218,6 +1218,9 @@ impl<H: VimHost> VimSession<H> {
         let mut host_requests = Vec::new();
         let mut iterations: u32 = 0;
 
+        // A `:normal` the typed key ran was stopped: no other is.
+        let _ = self.engine.take_normals_stopped();
+
         while let Some(output) = self.engine.drain_next_key() {
             if wrap && !self.engine.undo_tree().is_merging() {
                 self.close_replay_group();
@@ -1231,6 +1234,7 @@ impl<H: VimHost> VimSession<H> {
                         limit: MAX_DRAIN_ITERATIONS as usize,
                     },
                 )]);
+                self.engine.stop_normals();
                 break;
             }
 
@@ -1256,7 +1260,7 @@ impl<H: VimHost> VimSession<H> {
             // Typed keys held behind a file request survive the
             // flush and run next (getchar.c `flush_buffers()` with
             // FLUSH_MINIMAL keeps typed keys).
-            if !consumed || has_error {
+            if !consumed || has_error || self.engine.take_normals_stopped() {
                 self.engine.abort_replay();
                 if !self.engine.holds_typed_keys() {
                     break;
@@ -1560,12 +1564,21 @@ impl<H: VimHost> VimSession<H> {
         /// More than any command takes to end.
         const MAX_END_KEYS: u32 = 16;
 
+        if self.engine.normals_stopped() {
+            return;
+        }
+        let host = &self.host;
+        let counted = self.engine.count_normal_run(|| host.line_count());
+        if let Err(err) = counted {
+            self.deliver_effects(crate::commands::ex::effects::show_error(err).as_slice());
+            return;
+        }
         let mode = self.engine.mode();
         if !mode.is_normal() && !mode.is_visual() {
             self.engine.set_mode(crate::primitives::Mode::Normal);
         }
         self.engine.feed_keys(keys, remap);
-        let _ = self.drain_pending();
+        self.drain_normal();
         for _ in 0..MAX_END_KEYS {
             // Keys are left only while a file request holds them.
             if self.engine.has_pending_keys() {
@@ -1574,15 +1587,36 @@ impl<H: VimHost> VimSession<H> {
             if self.engine.has_pending_mapping() {
                 let response = self.engine.resolve_timeout();
                 self.deliver_effects(response.effects());
-                self.handle_sync_requests(response.host_requests(), &mut Vec::new(), 0);
+                let mut requests = Vec::new();
+                self.handle_sync_requests(response.host_requests(), &mut requests, 0);
+                self.forget_requests(&requests);
             } else if let Some(key) = self.engine.unfinished_normal_key() {
                 self.engine.feed_keys(key, false);
             } else {
                 break;
             }
-            let _ = self.drain_pending();
+            self.drain_normal();
         }
         self.engine.drop_unfinished_normal();
+    }
+
+    /// [`Self::drain_pending`] for the keys of a `:normal`, whose requests
+    /// the caller of the key does not get.
+    fn drain_normal(&mut self) {
+        let requests = self.drain_pending();
+        self.forget_requests(&requests);
+    }
+
+    /// Stop waiting for the answers of `requests` that change nothing: no
+    /// host gives them.
+    fn forget_requests(&mut self, requests: &[HostRequest]) {
+        for request in requests {
+            let kind = request.kind();
+            if crate::execution::host_defaults::is_fire_and_forget(kind) && !kind.is_file_request()
+            {
+                let _ = self.engine.remove_pending_host_request(request.id());
+            }
+        }
     }
 
     /// The keys of a `:normal` on each of `lines`, or once at the cursor.

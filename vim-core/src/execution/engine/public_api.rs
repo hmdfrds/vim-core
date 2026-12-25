@@ -2201,6 +2201,7 @@ impl VimEngine {
         self.sticky_session = None;
         self.cmd_buffer = None;
         self.nesting = 0;
+        self.inner_normals = super::ex_line::InnerNormals::default();
         self.pending_line = super::ex_line::PendingLine::default();
         self.run_tags.reset_keys();
         self.state.changelist_mut().clear();
@@ -2784,6 +2785,7 @@ impl From<VimState> for VimEngine {
             cmd_buffer: None,
             pending_macro_error: None,
             nesting: 0,
+            inner_normals: super::ex_line::InnerNormals::default(),
             pending_line: super::ex_line::PendingLine::default(),
             run_tags: super::cmdline_judge::RunTags::default(),
             key_interest_dirty: true,

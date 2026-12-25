@@ -68,6 +68,17 @@
   was never set back between typed keys, so every 101st use did nothing, and
   `:%normal` with such a mapping left out every 101st line.
 
+- `:normal` commands that run each other end with `E192: Recursive use of
+  :normal too deep` and stop every `:normal` that runs, as `CTRL-C` does in
+  Vim. A mapping whose `:normal` ran two more could go on without an end. One
+  line of the outermost `:normal` may run others 1000 times, and four times for
+  each line of the text besides. A `:%normal` in Vim's usual sense is not
+  counted, however long the text. A `:normal` inside another that runs into the
+  limit of 100000 keys ends them all too.
+- Requests a host need not answer, such as `SyncCommandLine` and
+  `OpenCommandWindow`, no longer stay pending when a key of a `:normal` made
+  them. The host never got them, so each stayed in memory.
+
 ### Known Limits
 
 - When an undo or a redo deletes the lines of the last Visual area, `gv`
