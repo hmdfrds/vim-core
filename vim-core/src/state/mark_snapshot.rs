@@ -42,6 +42,13 @@ impl ReplacedLines {
         let deleted = self.deletes && at >= self.range.start && (brought_back || !self.scattered);
         (!deleted).then_some(mark)
     }
+
+    /// Where `'<` or `'>` goes, which are not deleted but put at the first
+    /// deleted line (mark.c `one_adjust_nodel()`).
+    fn adjust_visual(&self, mark: Mark) -> Mark {
+        self.adjust(mark, false)
+            .unwrap_or_else(|| Mark::new(Offset::new(self.range.start)))
+    }
 }
 
 /// Snapshot of local marks (a-z) for undo/redo restoration.
@@ -150,17 +157,31 @@ impl MarkSnapshot {
             *slot = live;
         }
 
-        // Swap visual marks `<` and `>`.
+        // undo.c `u_undoredo()`: "if (curhead->uh_visual.vi_start.lnum != 0)".
+        let swaps = self.visual_start.is_some();
         for (slot, name) in [
             (&mut self.visual_start, MarkName::VISUAL_START),
             (&mut self.visual_end, MarkName::VISUAL_END),
         ] {
             let live = marks.get(name);
-            if let Some(mark) = *slot {
-                marks.set(name, mark);
+            if swaps {
+                if let Some(mark) = *slot {
+                    marks.set(name, mark);
+                }
+                *slot = live;
+            } else if let (Some(mark), Some(lines)) = (live, lines) {
+                let moved = lines.adjust_visual(mark);
+                if moved != mark {
+                    marks.set(name, moved);
+                }
             }
-            *slot = live;
         }
+    }
+
+    /// Forget the Visual marks: a swap then leaves the live ones.
+    pub(crate) const fn drop_visual(&mut self) {
+        self.visual_start = None;
+        self.visual_end = None;
     }
 }
 

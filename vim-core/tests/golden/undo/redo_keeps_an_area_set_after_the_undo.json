@@ -1,0 +1,45 @@
+{
+  "nvim_version": "vim-9.1-source",
+  "generated_at": "0",
+  "input": {
+    "text": "one\ntwo",
+    "cursor": [
+      0,
+      0
+    ],
+    "mode": "Normal",
+    "keys": "xviw<Esc>ujviw<Esc><C-r>gv"
+  },
+  "expected": {
+    "text": "ne\ntwo",
+    "cursor_offset": 5,
+    "cursor_line": 1,
+    "cursor_col": 2,
+    "mode": "Visual",
+    "visual_type": "Char",
+    "selection_anchor": 3,
+    "registers": {
+      "\"": {
+        "text": "o",
+        "regtype": "v"
+      },
+      "-": {
+        "text": "o",
+        "regtype": "v"
+      }
+    },
+    "marks": {
+      "[": 0,
+      "]": 0,
+      "<": 3,
+      ">": 5
+    },
+    "window": {
+      "topline": 1,
+      "botline": 2,
+      "height": 22,
+      "width": 80
+    },
+    "curswant": 2
+  }
+}

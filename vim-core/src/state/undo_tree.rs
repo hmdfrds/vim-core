@@ -201,7 +201,7 @@ pub struct UndoStep {
     /// between visual-line, visual-block, visual-char, etc.
     mode: Mode,
     /// Visual info from the undo node being navigated to/from.
-    /// Swapped with the engine's `last_visual` so `gv` restores the
+    /// If any, swapped with the engine's `last_visual` so `gv` restores the
     /// visual selection active at the time of the undone/redone edit.
     last_visual: Option<LastVisualInfo>,
     /// True when the node we navigated to is a save point (or the root).
@@ -429,7 +429,7 @@ struct UndoNode {
     /// Mode that was active when this undo group was created.
     mode: Mode,
     /// Visual info saved when this undo group was created.
-    /// Swapped with engine's `last_visual` on undo/redo so `gv` restores
+    /// If any, swapped with engine's `last_visual` on undo/redo so `gv` restores
     /// the visual selection that was active at the time of the edit.
     last_visual: Option<LastVisualInfo>,
     /// Whether the buffer was modified (had unsaved changes) at group creation.
@@ -520,6 +520,14 @@ impl UndoNode {
         } else {
             edit
         }
+    }
+}
+
+/// A change made with no Visual area before it leaves the live one (undo.c
+/// `u_undoredo()`: "if (curhead->uh_visual.vi_start.lnum != 0)").
+const fn swap_last_visual(saved: &mut Option<LastVisualInfo>, live: &mut Option<LastVisualInfo>) {
+    if saved.is_some() {
+        std::mem::swap(saved, live);
     }
 }
 
@@ -1587,7 +1595,7 @@ impl UndoTree {
             // merge_depth == 0 shouldn't happen, but handle defensively.
         }
         // Not merging, or merging just ended: commit normally.
-        let pending = self.pending.take()?;
+        let mut pending = self.pending.take()?;
         // Neovim records ALL undo groups, even those without text edits
         // (e.g. guu on already-lowercase text, ~ on non-alpha). Discarding
         // empty groups breaks undo ordering: 'u' would skip the no-op and
@@ -1692,6 +1700,16 @@ impl UndoTree {
             (self.next_change - 1, depth, timestamp)
         };
 
+        // One header has one Visual area, from before its first change.
+        if joined
+            && self.nodes[self.start_of_change(self.current).index()]
+                .last_visual
+                .is_none()
+        {
+            pending.last_visual = None;
+            pending.marks.drop_visual();
+        }
+
         let node = UndoNode {
             parent: Some(self.current),
             children: SmallVec::new(),
@@ -1794,8 +1812,7 @@ impl UndoTree {
         // Swap mark snapshot with live marks before moving current.
         let node = &mut self.nodes[cur_idx];
         node.marks.swap_with(marks, node.undo_replaces.as_ref());
-        // Swap last_visual with engine's live value.
-        std::mem::swap(&mut self.nodes[cur_idx].last_visual, live_last_visual);
+        swap_last_visual(&mut node.last_visual, live_last_visual);
 
         // Compute undo cursors: EntryPosition overrides first_edit_offset.
         // For multi-cursor, each stored cursor_before is returned as-is when
@@ -1897,11 +1914,7 @@ impl UndoTree {
         // Swap mark snapshot with live marks after moving to child.
         let node = &mut self.nodes[child_id.index()];
         node.marks.swap_with(marks, node.redo_replaces.as_ref());
-        // Swap last_visual with engine's live value.
-        std::mem::swap(
-            &mut self.nodes[child_id.index()].last_visual,
-            live_last_visual,
-        );
+        swap_last_visual(&mut node.last_visual, live_last_visual);
 
         let node = &self.nodes[child_id.index()];
         // Neovim uses the same uh_cursor for both undo and redo — the cursor

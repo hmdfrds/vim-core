@@ -192,6 +192,51 @@ fn undo_and_redo_restore_the_last_visual_area() {
     assert_eq!(gv_area(&mut s), block);
 }
 
+/// A change made with no Visual area before it leaves the one set since, on its
+/// line, and keeps none itself (undo.c `u_undoredo()`,
+/// "uh_visual.vi_start.lnum != 0", and mark.c `mark_adjust()`).
+#[test]
+fn a_change_without_a_visual_area_keeps_the_live_one() {
+    let charwise = |start, end| (Mode::Visual(VisualType::Char), Some((start, end)));
+    for (keys, area) in [
+        ("xviw<Esc>u", charwise(4, 5)),
+        ("xviw<Esc>u<C-r>", charwise(4, 5)),
+        // The line of the area moves.
+        ("x4Gviw<Esc>u", charwise(19, 22)),
+        ("x4Gviw<Esc>u<C-r>", charwise(18, 21)),
+        ("Onew<Esc>5Gviw<Esc>u", charwise(19, 22)),
+        ("dd3Gviw<Esc>u<C-r>", charwise(15, 18)),
+        // Set after the undo, so the redo has nothing older to bring back.
+        ("xviw<Esc>u4Gviw<Esc><C-r>", charwise(18, 21)),
+        ("xviw<Esc>u4Gviw<Esc><C-r>u", charwise(19, 22)),
+        // Over several changes, and over changes of several nodes.
+        ("xxxviw<Esc>3u", charwise(4, 4)),
+        ("xxx4Gviw<Esc>g-g-g-", charwise(19, 22)),
+        ("xxx4Gviw<Esc>:undo 0<CR>", charwise(19, 22)),
+        ("xxx4Gviw<Esc>:undo 0<CR>:undo 2<CR>", charwise(17, 20)),
+        ("x:undojoin|normal x<CR>4Gviw<Esc>u", charwise(19, 22)),
+        ("x:undojoin|normal viwyx<CR>4Gviw<Esc>u", charwise(19, 22)),
+        (
+            "x:undojoin|normal viwyx<CR>4Gviw<Esc>u<C-r>",
+            charwise(17, 20),
+        ),
+        (
+            "x:undojoin|normal viwyx<CR>4GV<Esc>u",
+            (Mode::Visual(VisualType::Line), Some((19, 19))),
+        ),
+        (":1m2<CR>4Gviw<Esc>u", charwise(19, 22)),
+        // The line of the area is gone: the one below it.
+        (
+            "onew<Esc>V<Esc>u",
+            (Mode::Visual(VisualType::Line), Some((8, 8))),
+        ),
+    ] {
+        let mut s = TestSession::new(TEXT);
+        s.feed(keys);
+        assert_eq!(gv_area(&mut s), area, "{keys}");
+    }
+}
+
 /// What a typed `u` or `<C-r>` leaves behind.
 #[derive(Debug, PartialEq)]
 struct Left {
@@ -329,6 +374,21 @@ fn apply_effect_moves_like_typed_keys_over_joined_nodes() {
             host_pushes_jump(&mut host);
             host_moves(&mut host, to, 1);
             assert_eq!(left(&host), left(&typed), "{keys} {key}");
+        }
+    }
+}
+
+/// The change has no Visual area, and the live one stays.
+#[test]
+fn apply_effect_keeps_the_last_visual_area_as_typed_keys_do() {
+    for keys in ["x4Gviw<Esc>", "x:undojoin|normal viwyx<CR>4Gviw<Esc>"] {
+        let (mut typed, mut host) = pair(|| TestSession::new(TEXT), keys);
+        for (key, to) in [("u", Move::Undo), ("<C-r>", Move::Redo), ("u", Move::Undo)] {
+            typed.feed(key);
+            host_pushes_jump(&mut host);
+            host_moves(&mut host, to, 1);
+            assert_eq!(left(&host), left(&typed), "{keys} {key}");
+            assert!(left(&host).last_visual.is_some(), "{keys} {key}");
         }
     }
 }

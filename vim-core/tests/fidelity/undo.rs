@@ -223,6 +223,11 @@ neovim_test!(undo, earlier_2_over_a_fork, "abc def ghi", "xuwx:earlier 2<CR>");
 neovim_test!(undo, later_1_to_another_branch, "abc def ghi", "xuwxu:later 1<CR>");
 neovim_test!(undo, ex_redo_stays_on_the_branch, "abc def ghi", "xuwxu:redo<CR>");
 neovim_test!(undo, redo_takes_the_branch_of_undo_n, "abc def ghi", "xuwx:undo 1<CR>u<C-r>");
+// `gv` after an undo or a redo of a change made before the area: undo.c
+// u_undoredo()
+neovim_test!(undo, undo_keeps_a_newer_visual_area, "hello world", "xviw<Esc>ugv");
+neovim_test!(undo, redo_keeps_a_newer_visual_area, "hello world", "xviw<Esc>u<C-r>gv");
+neovim_test!(undo, redo_keeps_an_area_set_after_the_undo, "one\ntwo", "xviw<Esc>ujviw<Esc><C-r>gv");
 // '[ and '] after an undo or a redo: undo.c u_undoredo()
 neovim_test!(undo, redo_delete_marks_the_line_after, "one\ntwo\nthree\nfour", cursor(1, 0), "dju<C-r>");
 neovim_test!(undo, undo_o_marks_the_line_below, "one\ntwo\nthree\nfour", cursor(1, 0), "onew<Esc>u");
