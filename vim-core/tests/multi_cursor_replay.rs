@@ -1,18 +1,21 @@
-//! Mappings, macros and `:normal` with several cursors, on a host that writes
-//! its cursors only when all keys of a call have run.
+//! Mappings, macros, `:normal`, undo and redo with several cursors, on a host
+//! that writes its cursors only when all keys of a call have run.
 
+use std::collections::HashMap;
+
+use proptest::prelude::*;
 use vim_core::document::Document;
 use vim_core::effects::Effect;
 use vim_core::execution::{
     parse_keys_from_string, HostCapability, HostCapabilitySet, HostRequest, HostResult,
     HostTypeOutcome, HostTypeRequest, InputContext, MacroOutput, MultiCursorContext, OwnedDocument,
-    RequestDisposition, VimHost, VimSession,
+    RequestDisposition, VimEngine, VimHost, VimSession,
 };
 use vim_core::keymap::{KeyClaim, KeyEvent};
 use vim_core::primitives::{
-    MotionType, Offset, Position, RegisterContent, RegisterName, SelectionRange,
+    MotionType, Offset, Position, RegisterContent, RegisterName, SelectionRange, UndoNavStep,
 };
-use vim_core::state::MultiCursorCommand;
+use vim_core::state::{MultiCursorCommand, NodeId};
 
 /// With several cursors its own stay on their line and column until
 /// [`write_cursors`]. A lone one follows the effects.
@@ -24,11 +27,32 @@ struct LateHost {
     capabilities: HostCapabilitySet,
     asked_to_type: usize,
     open_groups: usize,
-    undo: Vec<String>,
-    redo: Vec<String>,
+    before_group: String,
+    /// The text before and after each undo node.
+    nodes: HashMap<NodeId, (String, String)>,
+    /// The cursors of the last undo or redo step.
+    restored: Option<Vec<usize>>,
 }
 
 impl LateHost {
+    /// Undo or redo `steps`, whose cursors the host is given.
+    fn restore(&mut self, steps: &[UndoNavStep], undo: bool) {
+        for step in steps {
+            let (before, after) = &self.nodes[&step.node_id];
+            self.text = if undo { before } else { after }.clone();
+        }
+        if let Some(step) = steps.last() {
+            let on_text = |at: &Offset| on_character(&self.text, at.get());
+            let mut cursors: Vec<usize> = step.cursors.iter().map(on_text).collect();
+            cursors.sort_unstable();
+            cursors.dedup();
+            if !self.several {
+                self.place(cursors[0]);
+            }
+            self.restored = Some(cursors);
+        }
+    }
+
     fn at(&self, offset: usize) -> (usize, usize) {
         let before = &self.text[..offset.min(self.text.len())];
         let start = before.rfind('\n').map_or(0, |at| at + 1);
@@ -98,19 +122,19 @@ impl VimHost for LateHost {
                 Effect::ClearSelection => self.area = None,
                 Effect::BeginUndoGroup { .. } => {
                     if self.open_groups == 0 {
-                        self.undo.push(self.text.clone());
+                        self.before_group = self.text.clone();
                     }
                     self.open_groups += 1;
                 }
-                Effect::EndUndoGroup { .. } => self.open_groups -= 1,
-                Effect::Undo { .. } => {
-                    let before = self.undo.pop().unwrap();
-                    self.redo.push(std::mem::replace(&mut self.text, before));
+                Effect::EndUndoGroup { node_id } => {
+                    self.open_groups -= 1;
+                    if let Some(node) = node_id {
+                        let texts = (self.before_group.clone(), self.text.clone());
+                        self.nodes.insert(*node, texts);
+                    }
                 }
-                Effect::Redo { .. } => {
-                    let after = self.redo.pop().unwrap();
-                    self.undo.push(std::mem::replace(&mut self.text, after));
-                }
+                Effect::Undo { steps, .. } => self.restore(steps, true),
+                Effect::Redo { steps, .. } => self.restore(steps, false),
                 _ => {}
             }
         }
@@ -146,6 +170,17 @@ impl VimHost for LateHost {
     fn type_key(&mut self, _request: &HostTypeRequest) -> HostTypeOutcome {
         self.asked_to_type += 1;
         HostTypeOutcome::Rejected
+    }
+}
+
+/// Where Normal mode has a cursor that was put at `at`: on a character, and
+/// not behind the last one of a line.
+fn on_character(text: &str, at: usize) -> usize {
+    let at = text.floor_char_boundary(at);
+    let ends_line = text[at..].chars().next().is_none_or(|c| c == '\n');
+    match text[..at].chars().next_back() {
+        Some(before) if ends_line && before != '\n' => at - before.len_utf8(),
+        _ => at,
     }
 }
 
@@ -197,29 +232,46 @@ fn typing_session(marked: &str, primary: usize, setup: &str, host_types: bool) -
         capabilities,
         asked_to_type: 0,
         open_groups: 0,
-        undo: Vec::new(),
-        redo: Vec::new(),
+        before_group: String::new(),
+        nodes: HashMap::new(),
+        restored: None,
     });
     if host_types {
         session.engine_mut().set_native_insert(true);
         let text = session.host().text.clone();
         session.engine_mut().set_shadow_text(text);
     }
-    for (name, keys) in [('q', "lx"), ('w', "lix\u{1b}l"), ('r', "xy")] {
+    for (name, keys) in [('q', "lx"), ('w', "lix\u{1b}l"), ('r', "xy"), ('t', "xhhx")] {
         let name = RegisterName::new(name).unwrap();
         let registers = session.engine_mut().registers_mut();
         registers.set(name, RegisterContent::new(keys, MotionType::CharWise));
     }
     keys(&mut session, setup);
+    put_cursors(&mut session, &at, primary);
+    session
+}
+
+/// A click and an Alt+click for each other cursor.
+fn put_cursors(session: &mut Session, at: &[usize], primary: usize) {
+    if session.engine().state().multi_cursor().is_active() {
+        let ctx = MultiCursorContext {
+            text: "",
+            search_pattern: None,
+            line_count: 1,
+        };
+        session
+            .engine_mut()
+            .execute_multi_cursor(&MultiCursorCommand::ClearSecondary, &ctx)
+            .unwrap();
+    }
     session.host_mut().place(at[primary]);
     session.engine_mut().sync_primary_cursor(at[primary]);
     for (i, &offset) in at.iter().enumerate() {
         if i != primary {
-            add_cursor(&mut session, offset);
+            add_cursor(session, offset);
         }
     }
-    write_cursors(&mut session);
-    session
+    write_cursors(session);
 }
 
 fn add_cursor(session: &mut Session, offset: usize) {
@@ -534,6 +586,147 @@ fn a_cursor_already_at_the_start_does_not_turn_the_merged_area() {
 }
 
 #[test]
+fn an_undo_takes_the_cursors_placed_since_away() {
+    let start = "ab|cdef\nghi\n\njk lm no\npqréstu\nvwxyz";
+    for primary in [0, 1] {
+        for undo in ["u", ":undo 0<CR>", "g-", ":earlier 1<CR>", "Q"] {
+            let mut session = session(start, 0, ":nnoremap Q u<CR>");
+            keys(&mut session, "x");
+            put_cursors(&mut session, &[13, 25], primary);
+            keys(&mut session, undo);
+            assert_eq!(marked(&session), start, "{undo}, primary {primary}");
+            assert!(!session.engine().state().multi_cursor().is_active());
+            keys(&mut session, "vl");
+            keys(&mut session, "d");
+            let after = start.replace("|cd", "|");
+            assert_eq!(marked(&session), after, "{undo}, primary {primary}");
+        }
+    }
+}
+
+#[test]
+fn a_mapping_goes_on_at_the_cursors_an_undo_leaves() {
+    let start = "ab|cdef\nghi\n\njk lm no\npqréstu\nvwxyz";
+    let mut session = session(start, 0, ":nnoremap Q uvld<CR>");
+    keys(&mut session, "x");
+    put_cursors(&mut session, &[13, 25], 1);
+    keys(&mut session, "Q");
+    assert_eq!(marked(&session), start.replace("|cd", "|"));
+}
+
+#[test]
+fn an_undo_brings_back_every_cursor_of_its_step() {
+    let start = "ab|cdef\nghi\nab|cdéf\néab|cdef";
+    for primary in 0..3 {
+        let mut session = session(start, primary, "");
+        keys(&mut session, "x");
+        put_cursors(&mut session, &[0], 0);
+        keys(&mut session, "u");
+        assert_eq!(marked(&session), start, "primary {primary}");
+        put_cursors(&mut session, &[1, 8], 1);
+        keys(&mut session, "<C-r>");
+        assert_eq!(marked(&session), start.replace("|c", "|"));
+        keys(&mut session, "rZ");
+        assert_eq!(marked(&session), start.replace("|cd", "|Z"));
+    }
+}
+
+const BLOCK: &str = "aé cdéf 7 ghi\nsecond é row\nthird\n";
+
+/// Every undo and redo leaves each cursor where it leaves a lone one.
+#[test]
+fn undo_and_redo_go_at_each_cursor_where_they_go_at_one() {
+    let (mut wrong, mut compared) = (Vec::new(), 0);
+    for change in [
+        "x",
+        "X",
+        "xxx",
+        "dd",
+        "2dd",
+        "dj",
+        "dw",
+        "db",
+        "D",
+        "S<Esc>",
+        "daw",
+        "~",
+        "rZ",
+        "ré",
+        ">>",
+        "J",
+        "yyp",
+        "yyP",
+        "ylp",
+        "xp",
+        "guw",
+        "g~~",
+        "vlld",
+        "Vd",
+        "Vjd",
+        "<C-a>",
+        "ifoo<Esc>",
+        "aéé<Esc>",
+        "Ifoo<Esc>",
+        "Afoo<Esc>",
+        "ofoo<Esc>",
+        "Oéé<Esc>",
+        "i<BS><Esc>",
+        "ab<BS><BS><Esc>",
+        "cwfoo<Esc>",
+        "Cé<Esc>",
+        "ddp",
+        "xhhx",
+        "M",
+        "@t",
+    ] {
+        for at in [0, 1, 4, 7, 15, 17] {
+            let row = BLOCK.char_indices().nth(at).unwrap().0;
+            let one = format!("{}|{}", &BLOCK[..row], &BLOCK[row..]);
+            for primary in [0, 1] {
+                let setup = ":set ww=b,s bs=2<CR>:nnoremap M xhhx<CR>";
+                let mut lone = session(&one, 0, setup);
+                let mut both = session(&one.repeat(2), primary, setup);
+                for typed in [change, "u", "<C-r>", "u"] {
+                    keys(&mut lone, typed);
+                    keys(&mut both, typed);
+                    let (lone, both) = (marked(&lone), marked(&both));
+                    if typed == change && both != lone.repeat(2) {
+                        // The change reaches the other block.
+                        break;
+                    }
+                    compared += 1;
+                    if both != lone.repeat(2) {
+                        wrong.push(format!(
+                            "{change} at {at}, {typed}, primary {primary}: {both:?}, one {lone:?}"
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
+    assert!(compared > 1600, "{compared}");
+}
+
+#[test]
+fn a_redone_delete_of_the_last_lines_leaves_one_cursor_above() {
+    let start = "abcdef\ncd|é\nfg|h";
+    for primary in [0, 1] {
+        let mut session = session(start, primary, "");
+        for (typed, after) in [
+            ("dd", "ab|cdef"),
+            ("u", start),
+            ("<C-r>", "ab|cdef"),
+            ("u", start),
+        ] {
+            keys(&mut session, typed);
+            assert_eq!(marked(&session), after, "{typed}, primary {primary}");
+        }
+    }
+}
+
+#[test]
 fn cursors_on_one_of_the_last_lines_end_together_when_it_goes() {
     for (start, after) in [
         ("ééé\n\n|gh|i é\nm|n", "ééé\n|"),
@@ -565,9 +758,144 @@ fn a_cursor_on_text_another_one_deletes_goes_with_it() {
     }
 }
 
+/// `dw` on the empty line goes to the column of the `y`, on a line that another
+/// cursor changes.
+#[test]
+fn a_cursor_that_lands_on_a_changed_line_is_on_a_character() {
+    let mut session = session("ab\n\nghi |é jkl", 0, "yw");
+    put_cursors(&mut session, &[8], 0);
+    keys(&mut session, "yy");
+    put_cursors(&mut session, &[3, 7], 1);
+    for key in parse_keys_from_string("dw") {
+        let _ = session.process_key(key);
+    }
+    let text = &session.host().text;
+    let cursors = session.engine().state().multi_cursor().selections();
+    for cursor in cursors.iter() {
+        assert!(
+            text.is_char_boundary(cursor.head().get()),
+            "{text:?} {cursors:?}"
+        );
+    }
+}
+
+/// The host has changed the text with no word to an engine that keeps none.
+#[test]
+fn a_typed_key_runs_on_characters_when_the_host_changed_the_text() {
+    let mut engine = VimEngine::new();
+    let text = "abcdefgh";
+    let ctx = MultiCursorContext {
+        text,
+        search_pattern: None,
+        line_count: 1,
+    };
+    engine.sync_primary_cursor(5);
+    for at in [1, 3] {
+        engine
+            .execute_multi_cursor(&MultiCursorCommand::AddCursor(Offset::new(at)), &ctx)
+            .unwrap();
+    }
+    let doc = OwnedDocument::new("éééé");
+    let ctx = InputContext::new(&doc, 0).validate().unwrap();
+    let response = engine.process(KeyEvent::char('x'), ctx);
+    for effect in response.effects() {
+        if let Effect::Delete { range } = effect {
+            assert!(doc.text().is_char_boundary(range.start().get()));
+        }
+    }
+    let cursors = engine.state().multi_cursor().selections();
+    assert!(cursors.iter().all(|c| c.head().get() % 2 == 0));
+}
+
 #[test]
 fn a_tilde_on_an_empty_line_is_no_undo_step() {
     let mut session = session("|ab\n\n", 0, "");
     keys(&mut session, "xj~u");
     assert_eq!(marked(&session), "|ab\n\n");
+}
+
+#[derive(Debug, Clone)]
+enum Step {
+    Keys(&'static str),
+    Click(Vec<usize>),
+}
+
+fn steps() -> impl Strategy<Value = Vec<Step>> {
+    let typed = prop::sample::select(vec![
+        "x",
+        "dd",
+        "dw",
+        "db",
+        "D",
+        "J",
+        "p",
+        "P",
+        "yy",
+        "ré",
+        "~",
+        ">>",
+        "iéa<Esc>",
+        "A é<Esc>",
+        "oé<Esc>",
+        "O<Esc>",
+        "cwéé<Esc>",
+        "l",
+        "h",
+        "j",
+        "k",
+        "w",
+        "$",
+        "vld",
+        "Vd",
+        ".",
+        "xu",
+    ]);
+    let undo = prop::sample::select(vec!["u", "<C-r>", "g-", "g+", ":undo 1<CR>", "2u"]);
+    let step = prop_oneof![
+        4 => typed.prop_map(Step::Keys),
+        4 => undo.prop_map(Step::Keys),
+        2 => prop::collection::vec(0usize..200, 1..4).prop_map(Step::Click),
+    ];
+    prop::collection::vec(step, 1..25)
+}
+
+proptest! {
+    #[test]
+    fn the_cursors_after_an_undo_are_those_of_its_step(steps in steps()) {
+        let mut session = session("|aé cdef\nééé\n\nghi é jkl\nmné", 0, "");
+        for step in &steps {
+            let typed = match step {
+                Step::Keys(typed) => parse_keys_from_string(typed),
+                Step::Click(at) => {
+                    let text = session.host().text.clone();
+                    let mut at: Vec<usize> = at
+                        .iter()
+                        .map(|at| on_character(&text, at % (text.len() + 1)))
+                        .collect();
+                    at.sort_unstable();
+                    at.dedup();
+                    put_cursors(&mut session, &at, at.len() - 1);
+                    Vec::new()
+                }
+            };
+            for key in typed {
+                session.host_mut().restored = None;
+                let _ = session.process_key(key);
+                let text = &session.host().text;
+                let cursors = session.engine().state().multi_cursor().selections();
+                let heads: Vec<usize> = cursors.iter().map(|c| c.head().get()).collect();
+                if let Some(step) = &session.host().restored {
+                    prop_assert_eq!(&heads, step, "{:?}", text);
+                }
+                write_cursors(&mut session);
+                let text = &session.host().text;
+                let cursors = session.engine().state().multi_cursor();
+                if cursors.is_active() {
+                    for cursor in cursors.selections().iter() {
+                        prop_assert!(text.is_char_boundary(cursor.head().get()), "{:?}", text);
+                    }
+                }
+            }
+        }
+    }
 }

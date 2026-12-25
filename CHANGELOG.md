@@ -154,11 +154,17 @@
   begin the recursion count again as a typed key does. A macro and a mapping
   that run each other still end with an error.
 
+- After an undo or a redo the cursors are the ones of that change, as many as it
+  had. Cursors placed since stayed in the engine at offsets of the other text:
+  the next key could edit the wrong place, or panic inside a character.
+- A redo with several cursors puts each on its own change. All but the first
+  were off by what the cursors before them had added or deleted.
+- An undo with several cursors leaves each where it leaves a lone one: after
+  `dd` all go back to their column. The first went to column 0.
+- `~` on an empty line is no undo step: `xj~u` brings back the `x`.
 - `D`, `dw` and `dd` at cursors next to each other leave every cursor on its
   text. One could end inside a character or past the end. `.` after `cw` at
   several cursors no longer panics on some text with multi-byte characters.
-
-- `~` on an empty line is no undo step: `xj~u` brings back the `x`.
 
 ### Known Limits
 

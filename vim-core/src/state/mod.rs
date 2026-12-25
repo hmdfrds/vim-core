@@ -103,10 +103,12 @@ pub use diff::{StateDiff, StateSnapshot};
 pub use position_tracker::{PositionTracker, TrackedId};
 
 // === Undo Tree ===
+pub(crate) use undo_tree::{
+    CursorPlace, NoTarget, Position, Route, TextAround, UndoRule, UndoTarget,
+};
 pub use undo_tree::{
     LeafInfo, NodeId, NodeInfo, UndoStep, UndoTree, UndoTreeNodeView, UndoTreeSnapshot,
 };
-pub(crate) use undo_tree::{NoTarget, Position, Route, TextAround, UndoRule, UndoTarget};
 
 // === Variable Store ===
 pub use variable_store::VariableStore;

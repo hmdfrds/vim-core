@@ -2859,6 +2859,7 @@ impl VimEngine {
                     (own != name).then(|| (own, self.state.registers().get(own).cloned()))
                 });
             per_cursor_register = result.register_override;
+            self.state.undo_tree_mut().set_next_places(result.places);
 
             // Materialise undo markers from the per-cursor intent.
             // This is the SINGLE WRAPPING POINT for per-cursor effects.
@@ -2963,6 +2964,14 @@ impl VimEngine {
                             executor_output.effects.as_slice(),
                         ));
 
+                    if let Some(strategy) = executor_output.undo_intent.strategy() {
+                        let places = super::per_cursor::places_of_same_edits(
+                            self.state.multi_cursor().selections(),
+                            executor_output.effects.as_slice(),
+                            strategy,
+                        );
+                        self.state.undo_tree_mut().set_next_places(places);
+                    }
                     let mc = self.state.multi_cursor();
                     super::super::multi_cursor::replicate_effects_precise(
                         &executor_output.effects,
@@ -3006,6 +3015,8 @@ impl VimEngine {
             self.options.undo_auto_group_ms(),
             self.resolved_options.cursor_shape_overrides(),
         );
+
+        self.state.undo_tree_mut().set_next_places([]);
 
         // Restore mark '.' for commands that should preserve it.
         if let Some(mark) = saved_mark_dot {
@@ -3394,6 +3405,12 @@ impl VimEngine {
                     response.effects.push(Effect::SetCursor { offset: primary });
                 }
             }
+        }
+
+        if self.state.mode().is_insert() && self.state.multi_cursor().is_active() {
+            let cursors = self.state.multi_cursor().selections().iter();
+            let heads: Vec<Offset> = cursors.map(|c| c.head()).collect();
+            self.state.undo_tree_mut().type_from(&heads);
         }
 
         // Emit the deferred expression re-evaluation host request (if any).

@@ -2482,6 +2482,7 @@ fn every_field_of_a_node_is_accounted_for() {
         change: _,              // none: a typed `:undo N` and the messages read it
         joined: _,              // `:m` and `:undojoin` in `tests/undo_one_change.rs`
         cursors_before: _,      // the cursor; the host's path with two cursors
+        cursors_redone: _,      // `tests/multi_cursor_replay.rs`
         cursor_after: _,        // the cursor, after a redone delete of the last line
         first_edit_offset: _,   // the cursor; the jumplist of the host's path
         last_edit_end: _,       // the jumplist of the host's path

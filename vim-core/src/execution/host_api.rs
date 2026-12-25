@@ -1327,9 +1327,13 @@ impl<H: VimHost> VimSession<H> {
         {
             self.engine.count_text_copy();
             let host_text = self.host.text().to_owned();
-            self.engine.clamp_last_cursor(&host_text);
+            let moved = |e: &Effect| matches!(e, Effect::Undo { steps, .. } | Effect::Redo { steps, .. } if !steps.is_empty());
+            if effects.iter().any(moved) {
+                self.engine.clamp_cursors(&host_text);
+            }
             self.engine.set_shadow_text(host_text);
         }
+        self.engine.keep_cursors_on_characters(self.host.text());
         if effects.iter().any(|e| matches!(e, Effect::UndoLine { .. })) {
             let marks = self.engine.marks_mut();
             marks.keep_on_characters(self.host.text());

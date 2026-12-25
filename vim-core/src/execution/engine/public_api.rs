@@ -17,8 +17,8 @@ use crate::keymap::{Keymap, MappingEntry, MappingKind, MappingMode, MappingOwner
 use crate::mode::ModeDispatcher;
 use crate::primitives::Mode;
 use crate::primitives::{
-    KeyHint, KeyHintsInfo, LineNumber, OptionId, OptionOverrides, OptionValue, RegisterName,
-    StickyTarget, VimOptions, VisualType,
+    KeyHint, KeyHintsInfo, LineNumber, Offset, OptionId, OptionOverrides, OptionValue,
+    RegisterName, SelectionRange, StickyTarget, VimOptions, VisualType,
 };
 use crate::state::VimState;
 
@@ -821,15 +821,11 @@ impl VimEngine {
         self.typeahead.own_cursor.last &= replayed;
         let several = self.state.multi_cursor().is_active();
         let text = ctx.doc().text();
-        let head = self.state.multi_cursor().selections().primary().head();
         let own = replayed && (several || self.typeahead.own_cursor.last);
         if !own {
             self.follow_host_cursor(ctx.cursor_offset_raw());
-        } else if !text.is_char_boundary(head.get()) {
-            // The host changed the text itself, in answer to a request.
-            let at = crate::primitives::text_util::snap_to_char_boundary(text, head.get());
-            self.sync_primary_cursor(at);
         }
+        self.keep_cursors_on_characters(text);
         if !several && !own {
             return ctx;
         }
@@ -878,18 +874,44 @@ impl VimEngine {
         *self.state.multi_cursor_mut().selections_mut().primary_mut() = cursor;
     }
 
-    /// Put the last cursor of several where an undo to `text` leaves a cursor.
-    pub(crate) fn clamp_last_cursor(&mut self, text: &str) {
-        if !self.typeahead.own_cursor.last {
+    /// Put cursors inside a character on it: a host can change the text itself,
+    /// in answer to a request or with no word at all, and the edits of two
+    /// cursors can meet on one line.
+    pub(crate) fn keep_cursors_on_characters(&mut self, text: &str) {
+        let cursors = self.state.multi_cursor().selections();
+        let on_character = |at: Offset| text.is_char_boundary(at.get());
+        if cursors
+            .iter()
+            .all(|range| on_character(range.anchor()) && on_character(range.head()))
+        {
             return;
         }
-        let head = self.state.multi_cursor().selections().primary().head();
+        let snap = |at: Offset| {
+            Offset::new(crate::primitives::text_util::snap_to_char_boundary(
+                text,
+                at.get(),
+            ))
+        };
+        let snapped = cursors
+            .clone()
+            .transform(|range| SelectionRange::new(snap(range.anchor()), snap(range.head())))
+            .normalize();
+        self.state.multi_cursor_mut().set_selections(snapped);
+    }
+
+    /// Put the cursors where an undo or redo to `text` leaves a cursor.
+    pub(crate) fn clamp_cursors(&mut self, text: &str) {
         let line_end = self.state.mode() != crate::primitives::Mode::Normal
             || self.state.return_to() != crate::primitives::ReturnTo::None;
-        let at = crate::execution::session_host::clamp_undo_cursor(text, head.get(), line_end);
-        if at != head.get() {
-            self.sync_primary_cursor(at);
-        }
+        let cursors = self.state.multi_cursor().selections().clone();
+        let clamped = cursors.transform(|range| {
+            let at = range.head().get();
+            let at = crate::execution::session_host::clamp_undo_cursor(text, at, line_end);
+            SelectionRange::insert_cursor(Offset::new(at))
+        });
+        self.state
+            .multi_cursor_mut()
+            .set_selections(clamped.normalize());
     }
 
     /// The host writes its cursors now, or has.

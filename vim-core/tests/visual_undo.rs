@@ -54,7 +54,7 @@ fn undo_keeps_visual_on() {
 
 #[test]
 fn undo_in_visual_with_several_cursors_stays_in_the_text() {
-    for (keys, expected) in [("Aabc<Esc>vg-ld", "oneo"), ("Aabc<Esc>Vg-d", "")] {
+    for (keys, expected) in [("Aabc<Esc>vg-ld", "onetwo"), ("Aabc<Esc>Vg-d", "")] {
         let mut session = HostSession::new("one\ntwo").with_auto_handle_defaults(true);
         session.add_cursor(4).unwrap();
         for key in parse_keys_from_string(keys) {
