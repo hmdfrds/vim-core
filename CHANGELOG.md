@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Bug Fixes
+
+- `gv` works after the undo or the redo of a change made before the first
+  Visual area of the buffer. The undo wiped the area. It now stays, on its
+  line, as in Vim's `u_undoredo()`. This is so for a host that moves the tree
+  too, and for changes of several nodes.
+
+### Known Limits
+
+- When an undo or a redo deletes the lines of the last Visual area, `gv`
+  starts in the first column of the line below them. Vim keeps the column.
+
 ## v0.12.0-rc.1
 
 A release candidate. This section lists what has landed since v0.11.0.
