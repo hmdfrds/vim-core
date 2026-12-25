@@ -251,6 +251,10 @@ impl VimEngine {
             for part in register_parts.iter_mut().skip(first_part) {
                 part.own = own;
             }
+            // The cursor above it deleted its text, on a text it did not run on.
+            if let (true, 0, Some(taken)) = (working.is_some() && !rerun, own, cursor_ends.last()) {
+                head = taken.head;
+            }
             if let Some(doc) = working.as_mut() {
                 let edits = all_effects.get(first_effect..).unwrap_or_default();
                 apply_edits(doc, edits);
@@ -258,6 +262,15 @@ impl VimEngine {
                     end.head = offset_after(end.head, edits, text_len, head);
                 }
                 delta = 0;
+            } else {
+                // A cursor above can end on text that goes here, as `D` does.
+                let edits = all_effects.get(first_effect..).unwrap_or_default();
+                let here = Offset::new(byte_delta::shift(head.get(), -delta));
+                for end in &mut cursor_ends {
+                    if deletes(edits, end.head) {
+                        end.head = here;
+                    }
+                }
             }
             cursor_ends.push(CursorEnd {
                 index: sel_idx,
@@ -322,6 +335,13 @@ impl VimEngine {
             .with_cursor_index(index);
         super::super::executor::execute(command.clone(), &exec_ctx)
     }
+}
+
+fn deletes(effects: &[Effect], at: Offset) -> bool {
+    effects.iter().any(|effect| match effect {
+        Effect::Delete { range } => range.start() <= at && at < range.end(),
+        _ => false,
+    })
 }
 
 /// Whether a cursor whose edits on the text before the command are `effects`

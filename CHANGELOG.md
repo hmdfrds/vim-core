@@ -154,6 +154,10 @@
   begin the recursion count again as a typed key does. A macro and a mapping
   that run each other still end with an error.
 
+- `D`, `dw` and `dd` at cursors next to each other leave every cursor on its
+  text. One could end inside a character or past the end. `.` after `cw` at
+  several cursors no longer panics on some text with multi-byte characters.
+
 ### Known Limits
 
 - When an undo or a redo deletes the lines of the last Visual area, `gv`

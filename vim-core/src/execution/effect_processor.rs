@@ -2586,12 +2586,12 @@ pub(crate) fn inject_repeat_global_effects(
                 default_tabstop,
             )
         } else if let Some(text) = doc_text {
-            let ls =
-                crate::commands::helpers::line_start_for_offset(text, insert_pos.min(text.len()));
-            let le =
-                crate::commands::helpers::line_end_for_offset(text, insert_pos.min(text.len()));
-            let prefix = &text[ls..insert_pos.min(text.len())];
-            let suffix = &text[insert_pos.min(text.len())..le];
+            // `insert_pos` can be one of the text after a change the repeat
+            // starts with.
+            let at = text.floor_char_boundary(insert_pos);
+            let ls = crate::commands::helpers::line_start_for_offset(text, at);
+            let le = crate::commands::helpers::line_end_for_offset(text, at);
+            let (prefix, suffix) = (&text[ls..at], &text[at..le]);
             let post_line = format!("{}{}{}", prefix, &*text_clone, suffix);
             let cursor_byte_in_line =
                 prefix.len() + text_clone.len().saturating_sub(last_grapheme_len);

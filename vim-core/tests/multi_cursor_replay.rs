@@ -532,3 +532,35 @@ fn a_cursor_already_at_the_start_does_not_turn_the_merged_area() {
         assert_eq!(marked(&session), "abcdef\n|bcdef");
     }
 }
+
+#[test]
+fn cursors_on_one_of_the_last_lines_end_together_when_it_goes() {
+    for (start, after) in [
+        ("ééé\n\n|gh|i é\nm|n", "ééé\n|"),
+        ("ab\n|c|de\nfg|h", "a|b"),
+    ] {
+        for primary in 0..3 {
+            let mut session = session(start, primary, "");
+            keys(&mut session, "dd");
+            assert_eq!(marked(&session), after, "primary {primary}");
+        }
+    }
+}
+
+#[test]
+fn a_repeated_change_runs_where_the_text_before_had_a_longer_character() {
+    for primary in [0, 1] {
+        let mut session = session("|ab é\n|cd é", primary, "");
+        keys(&mut session, "cwx<Esc>u.");
+        assert_eq!(marked(&session), "|x é\n|x é", "primary {primary}");
+    }
+}
+
+#[test]
+fn a_cursor_on_text_another_one_deletes_goes_with_it() {
+    for primary in [0, 1] {
+        let mut session = session("ab|é|def", primary, "");
+        keys(&mut session, "D");
+        assert_eq!(marked(&session), "a|b", "primary {primary}");
+    }
+}
