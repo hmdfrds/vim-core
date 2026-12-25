@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.12.0-rc.2
+
+A release candidate. This section lists what has landed since v0.12.0-rc.1.
 
 ### New
 
