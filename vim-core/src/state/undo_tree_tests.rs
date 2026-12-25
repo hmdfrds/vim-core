@@ -2393,17 +2393,19 @@ fn task_5_3_redo_swaps_last_visual() {
     tree.mark_edit_at(Offset::new(0));
     tree.end_group(Offset::new(5), 100, None);
 
-    let mut live_lv: Option<crate::primitives::LastVisualInfo> = None;
+    let vi2 = crate::primitives::LastVisualInfo::line_wise(5);
+    let mut live_lv = Some(vi2);
 
     // Undo, then redo.
     tree.undo(&mut marks, &mut live_lv);
+    assert_eq!(live_lv, Some(vi));
 
     let vi3 = crate::primitives::LastVisualInfo::block_wise(2, 4);
     live_lv = Some(vi3);
 
     let step = tree.redo(&mut marks, &mut live_lv).unwrap();
-    // Redo should swap: node gets vi3, live gets whatever node had.
-    assert!(step.last_visual().is_some());
+    assert_eq!(step.last_visual(), Some(vi3));
+    assert_eq!(live_lv, Some(vi2));
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

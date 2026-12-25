@@ -210,6 +210,19 @@ fn undo_and_redo_of_a_host_edit_restore_the_last_visual_area() {
     });
 }
 
+/// The first area of the buffer is set when Visual ends, after the edit in it.
+#[test]
+fn undo_of_a_host_edit_in_visual_keeps_the_area() {
+    let mut s = TestSession::new(TEXT);
+    s.feed("viw");
+    host_edit(&mut s, (19, 19, "# "));
+    s.feed("<Esc>u");
+    assert_eq!(s.text(), "one\ntwo\nthree four\nfive\n");
+    assert_eq!(gv_area(&mut s), WORD);
+    s.feed("<C-r>");
+    assert_eq!(gv_area(&mut s), WORD);
+}
+
 #[test]
 fn undo_and_redo_of_an_edit_in_an_insert_restore_the_last_visual_area() {
     swaps_the_visual_area("completion", 1, |s| {
