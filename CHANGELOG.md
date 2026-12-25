@@ -2,8 +2,20 @@
 
 ## Unreleased
 
+### New
+
+- `VimEngine::set_selection_before_edit(selection)`, for a host that reports
+  an edit made in Visual or Select. Call it right before the edit is reported,
+  with the selection on the text before it. The next host edit uses it once.
+  Without it the undo of the edit brings back the area from before this
+  Visual, as it did. With several cursors the engine knows the selections, and
+  uses the primary one when the host gives none.
+
 ### Bug Fixes
 
+- The undo of a host edit made in Visual or Select brings back the area as it
+  was before the edit, for `gv`, `'<` and `'>`, as the undo of an operator
+  does. With one cursor the host has to give the selection, see above.
 - `gv` works after the undo or the redo of a change made before the first
   Visual area of the buffer. The undo wiped the area. It now stays, on its
   line, as in Vim's `u_undoredo()`. This is so for a host that moves the tree

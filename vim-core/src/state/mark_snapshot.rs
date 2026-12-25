@@ -178,6 +178,12 @@ impl MarkSnapshot {
         }
     }
 
+    /// Set the Visual marks a swap brings back.
+    pub(crate) const fn set_visual(&mut self, start: Offset, end: Offset) {
+        self.visual_start = Some(Mark::new(start));
+        self.visual_end = Some(Mark::new(end));
+    }
+
     /// Forget the Visual marks: a swap then leaves the live ones.
     pub(crate) const fn drop_visual(&mut self) {
         self.visual_start = None;
