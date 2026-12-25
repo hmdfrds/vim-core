@@ -556,7 +556,7 @@ fn a_visual_range_is_judged_with_the_line() {
         &Vector {
             config: "vnoremap x :!echo hi<CR>",
             keys: "Vx",
-            refused: "1,1!echo hi",
+            refused: "'<,'>!echo hi",
         },
         nothing,
     );
@@ -611,6 +611,7 @@ fn a_line_keeps_the_tags_of_every_mapping() {
 fn the_last_line_and_history_keep_the_tag() {
     for keys in [
         "@:",
+        "V@:",
         ":@:<CR>",
         ":<Up><CR>",
         ":<C-r>:<CR>",
@@ -820,8 +821,8 @@ fn a_command_line_runs_only_where_it_is_judged() {
             .sum()
     };
     // Enter, a recalled line, Visual `:`, `execute_ex` and a command
-    // window line (`submit_command_line_text`) run through
-    // `execute_ex_command_line`; `@:` and the end of a `<Cmd>` through
+    // window line (`submit_command_line_text`) and `@:` in Visual run through
+    // `execute_ex_command_line`; other `@:` and the end of a `<Cmd>` through
     // `run_ex_line`; the lines of `:@:` and `:@r` through the one
     // `run_nested_line` that judges them, and `:g` lists, judged with
     // their `:g`, through the other two; each command through
@@ -835,7 +836,7 @@ fn a_command_line_runs_only_where_it_is_judged() {
             count("execute_ex_piece("),
             count("execute_ex_command("),
         ),
-        (3, 3, 3, 1, 3),
+        (4, 3, 3, 1, 3),
         "a command line runs in a new place: judge it"
     );
 }

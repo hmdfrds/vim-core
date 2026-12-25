@@ -3529,8 +3529,10 @@ impl VimEngine {
         count: u32,
         ctx: InputContext<'_, D, Validated>,
     ) -> Response {
+        use super::command_line::command_line_session;
         use crate::commands::ex::effects as ex_effects;
         use crate::errors::VimError;
+        use crate::grammar::ex_parser::VISUAL_RANGE;
 
         // The last command line, stored once it ran (register.c
         // do_execreg()), and not the line that runs this.
@@ -3540,29 +3542,41 @@ impl VimEngine {
             .get(crate::primitives::RegisterName::LAST_COMMAND)
             .map(|content| content.text().to_owned())
             .filter(|text| !text.is_empty());
-        let Some(cmd_str) = last_cmd else {
+        let Some(mut cmd_str) = last_cmd else {
             return Response::with_effects(ex_effects::show_error(VimError::NoPreviousCommandLine));
         };
         self.forget_last_line();
         let mut tags = self.run_tags.command.clone();
         tags.extend(&self.run_tags.last_line(&cmd_str));
 
-        let nested = self.nested(|engine| {
-            engine.run_ex_line(
-                cmd_str.as_str(),
-                ctx,
-                super::ex_line::OnError::Stop,
-                true,
-                None,
-                &tags,
-            )
-        });
-        let output = match nested {
-            Ok(output) => output,
+        // register.c `do_execreg()`: in Visual the `:` it types puts the range
+        // in the line, so the one there goes.
+        let nested = if self.state.mode().is_visual() {
+            if let Some(rest) = cmd_str.strip_prefix(VISUAL_RANGE) {
+                cmd_str = rest.to_owned();
+            }
+            let line = format!("{VISUAL_RANGE}{cmd_str}");
+            let session = command_line_session(None, self.state.mode(), 1);
+            self.nested(|engine| engine.execute_ex_command_line(&line, session, ctx, &tags))
+        } else {
+            self.nested(|engine| {
+                let output = engine.run_ex_line(
+                    cmd_str.as_str(),
+                    ctx,
+                    super::ex_line::OnError::Stop,
+                    true,
+                    None,
+                    &tags,
+                );
+                let mut response = Response::with_effects(output.effects);
+                response.host_requests.extend(output.host_requests);
+                response
+            })
+        };
+        let combined = match nested {
+            Ok(response) => response,
             Err(err) => return Response::with_effects(ex_effects::show_error(err)),
         };
-        let mut combined = Response::with_effects(output.effects);
-        combined.host_requests.extend(output.host_requests);
 
         // For count > 1, inject remaining repetitions into the typeahead buffer.
         // Each repetition is `:cmd<CR>` — the host applies effects between

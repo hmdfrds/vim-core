@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::VimEngine;
 use crate::execution::config::{MappingReach, Opaque, ReachedCommand};
-use crate::grammar::ex_parser::{nest, parse_ex_piece_at};
+use crate::grammar::ex_parser::{nest, parse_ex_piece_at, VISUAL_RANGE};
 use crate::grammar::split_ex_pipeline;
 use crate::grammar::types::{ExCommand, MapModePrefix, Reach};
 use crate::keymap::{
@@ -35,9 +35,6 @@ const MAX_BRANCHES: usize = 64;
 /// a line parsed. It keeps the analysis linear in the right-hand side.
 const WORK_PER_BYTE: usize = 64;
 const MIN_WORK: usize = 1 << 16;
-
-/// The range the engine puts in a command line opened in Visual mode.
-const VISUAL_RANGE: &str = "'<,'>";
 
 /// Stands for what the user typed in a command line before a
 /// command-line mapping runs, which is not known.
@@ -408,7 +405,7 @@ impl<'e> Analysis<'e> {
             CommandLineAction::Cancel => return out.push(normal()),
             CommandLineAction::Commit => {
                 let text = line.state.input().to_owned();
-                self.reached_ex_line(&text, false);
+                self.reached(&text, false);
                 return out.push(normal());
             }
             CommandLineAction::AwaitRegister => {
@@ -567,26 +564,16 @@ impl<'e> Analysis<'e> {
             }
             if let Phase::Line(line) = &branch.phase {
                 let text = line.state.input();
-                self.reached_ex_line(text, true);
+                self.reached(text, true);
                 let cursor = line.state.cursor();
                 for at in [cursor, text.len()] {
                     for c in TYPED_INTO {
                         let mut typed = text.to_owned();
                         typed.insert(at, c);
-                        self.reached_ex_line(&typed, true);
+                        self.reached(&typed, true);
                     }
                 }
             }
-        }
-    }
-
-    /// Note a command line that runs. One opened in Visual mode runs with
-    /// `'<,'>` put before it when it does not start with that.
-    fn reached_ex_line(&mut self, text: &str, open: bool) {
-        self.reached(text, open);
-        let command = text.trim_start();
-        if !command.starts_with(VISUAL_RANGE) {
-            self.reached(&format!("{VISUAL_RANGE}{command}"), open);
         }
     }
 

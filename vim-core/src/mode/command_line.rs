@@ -149,6 +149,8 @@ const fn apply_ctrl_action(ch: char) -> Option<CommandLineAction> {
         'u' => Some(CommandLineAction::Edit(CommandLineEdit::DeleteToStart)),
         'k' => Some(CommandLineAction::Edit(CommandLineEdit::DeleteToEnd)),
         'h' => Some(CommandLineAction::Edit(CommandLineEdit::Backspace)),
+        'b' => Some(CommandLineAction::Edit(CommandLineEdit::MoveToStart)),
+        'e' => Some(CommandLineAction::Edit(CommandLineEdit::MoveToEnd)),
         'r' => Some(CommandLineAction::AwaitRegister),
         'f' => Some(CommandLineAction::OpenCommandWindow),
         'd' => Some(CommandLineAction::Edit(CommandLineEdit::ListCompletions)),

@@ -11,7 +11,7 @@
 
 use crate::VimString;
 
-use super::ex_range::ExRange;
+use super::ex_range::{ExRange, LineSpec};
 use crate::primitives::{AbbrevMode, SubFlags};
 
 /// Sort command options.
@@ -425,8 +425,8 @@ pub enum ExCommand {
     Read {
         /// Path to file to read.
         path: VimString,
-        /// Line to insert after (None = current).
-        after_line: Option<u32>,
+        /// Line to insert after: the last of the range (None = current).
+        after_line: Option<LineSpec>,
     },
     /// Filter range through external command: `:[range]!cmd`
     Filter {
@@ -518,6 +518,9 @@ pub enum ExCommand {
     },
 
     /// Fallback custom ex command forwarded to host.
+    ///
+    /// A range in front of it is dropped: `:3save` and `:save` are the same to
+    /// the host.
     Custom {
         /// Raw command text.
         command: VimString,

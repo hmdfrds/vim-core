@@ -4,6 +4,7 @@
 //! requests for shell-only operations.
 
 use crate::commands::ex::effects as ex_effects;
+use crate::commands::ex::range::resolve_line_spec;
 use crate::commands::ex::types::ExContext;
 use crate::dispatch::dispatch_resolve_ex_range;
 use crate::document::Document;
@@ -423,10 +424,18 @@ pub(crate) fn execute_ex_command<D: Document>(
             } else {
                 path.clone()
             };
+            let after_line = match after_line {
+                None => None,
+                Some(LineSpec::Absolute(line)) => Some(*line),
+                Some(spec) => {
+                    let line = resolve_line_spec(spec, &ex_ctx)?.saturating_add(1);
+                    Some(u32::try_from(line).unwrap_or(u32::MAX))
+                }
+            };
             host_only(HostRequest::ReadFile {
                 meta: sequencer.next_meta(),
                 path: expanded_path,
-                after_line: *after_line,
+                after_line,
             })
         }
         ExCommand::Filter { range, command } => {

@@ -286,6 +286,11 @@ pub(crate) const fn is_pattern_delimiter(byte: Option<u8>) -> bool {
     }
 }
 
+/// Whether the command `text` starts with takes no range (`EX_RANGE`).
+pub(super) fn refuses_range(text: &str) -> bool {
+    find_command(text).is_some_and(|(command, _)| !command.meta().flags.contains(CmdFlags::RANGE))
+}
+
 /// The command `text` starts with and the length of its name, found as
 /// Vim's `find_ex_command()` and `one_letter_cmd()` find it in a legacy
 /// script, with the engine's own commands first, as the parser takes them.
@@ -813,6 +818,65 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The host's own commands have names that are short forms of Vim's, and
+    /// only the host knows whether they take a range.
+    #[test]
+    fn a_range_is_refused_only_for_a_command_of_the_engine() {
+        use super::super::parse_ex_command;
+        use super::super::types::ExCommand;
+        use crate::errors::VimError;
+
+        let mut wrong = Vec::new();
+        let (mut refused, mut given_on) = (0, 0);
+        // `:X` is read as `:x`.
+        for row in COMMANDS.iter().filter(|row| row.name != "X") {
+            if FoundCommand::Vim(row)
+                .meta()
+                .flags
+                .contains(CmdFlags::RANGE)
+            {
+                continue;
+            }
+            for tail in ["", " x", "!"] {
+                let typed = format!("{}{tail}", row.name);
+                // Behind a range Vim reads no modifier.
+                let modifier = super::super::vim_commands::MODIFIERS
+                    .iter()
+                    .any(|&(name, _, _)| name == row.name);
+                let plain = if modifier {
+                    Ok(ExCommand::Custom {
+                        command: typed.trim().into(),
+                    })
+                } else {
+                    parse_ex_command(&typed)
+                };
+                let custom = matches!(plain, Ok(ExCommand::Custom { .. }));
+                for range in ["1,2", "3", "'a,'b"] {
+                    let ranged = parse_ex_command(&format!("{range}{typed}"));
+                    let right = if custom {
+                        ranged == plain
+                    } else {
+                        ranged == Err(VimError::NoRangeAllowed)
+                    };
+                    if !right {
+                        wrong.push(format!(":{range}{typed} is {ranged:?}"));
+                    }
+                }
+                if custom {
+                    given_on += 1;
+                } else {
+                    refused += 1;
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert!(refused > 100 && given_on > 100, "{refused} {given_on}");
+        for typed in ["save", "stop", "cont", "run", "zen", "let x=1"] {
+            let ranged = parse_ex_command(&format!("3{typed}"));
+            assert!(matches!(ranged, Ok(ExCommand::Custom { .. })), ":3{typed}");
+        }
     }
 
     #[test]

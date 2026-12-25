@@ -77,7 +77,7 @@ fn parses_read_after_line_from_absolute_address() {
     assert!(matches!(
         single,
         ExCommand::Read {
-            after_line: Some(5),
+            after_line: Some(LineSpec::Absolute(5)),
             ..
         }
     ));
@@ -86,7 +86,7 @@ fn parses_read_after_line_from_absolute_address() {
     assert!(matches!(
         ranged,
         ExCommand::Read {
-            after_line: Some(7),
+            after_line: Some(LineSpec::Absolute(7)),
             ..
         }
     ));

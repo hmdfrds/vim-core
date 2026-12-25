@@ -607,7 +607,7 @@ mod tests {
             "<C-[>",
         ]);
         expected.extend(sorted(&ESCAPES[..8]));
-        expected.extend("wukhrfd".chars().map(|c| format!("<C-{c}>")));
+        expected.extend("wukhrfdbe".chars().map(|c| format!("<C-{c}>")));
         expected.sort();
         expected.dedup();
         assert_eq!(claimed(&engine), expected);

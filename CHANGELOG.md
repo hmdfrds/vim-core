@@ -14,6 +14,28 @@
   `VimState::marks()` has the columns `gv` needs: after an operator on a
   linewise area `'<` is no longer at column 0 there.
 
+### Breaking Changes
+
+- `VimEngine::execute_ex()` and `submit_command_line_text()` run the line as
+  it stands. Called in Visual they used to put `'<,'>` in front of it: a host
+  that wants the area now writes it.
+- `ExCommand::Read::after_line` is a `LineSpec`, the last line of the range.
+  `HostRequest::ReadFile` still has a line number.
+- `ReachedCommand` no longer lists each line again with `'<,'>` in front of it.
+  A line opened with `:` is still given with and without the range.
+
+### Behaviour Changes
+
+- A count before `:` puts a range in the line, as in Vim: `3:` opens
+  `:.,.+2`, and `3:d` deletes three lines. The count did nothing before.
+- A command of vim-core's that takes no range gives `E481: No range allowed`
+  with one, as in Vim: `:3set ic`, or `:noh` typed over an area. The range was
+  ignored. A mapping used from Visual or with a count starts with `:<C-u>` to
+  avoid it. A command only the host knows, `ExCommand::Custom`, goes to the host
+  as before.
+- A number after a mark or another address is added to it: `:'a2d` is
+  `:'a+2d`. It gave an error or was taken for a part of the command.
+
 ### Bug Fixes
 
 - After `$` in Visual, leaving it no longer puts the cursor past the last
@@ -27,6 +49,20 @@
   start of the area, in the first column after `V`, and the cursor stays there
   when the command does not move it. `:<Esc>` leaves you in Normal mode there.
   It used to go back to Visual.
+- `:<C-u>` in Visual takes the range off. The line runs as it stands on
+  `<CR>`, on the line where the area starts when it has no range. The range was
+  put back in front of it: `:<C-u>d` deleted the whole area, and
+  `:<C-u>1d` gave E14 and `:<C-u>%s/a/b/` changed nothing. This is so for
+  mappings with `:<C-u>` too. The `:` register keeps the line as typed.
+- Text typed before `'<,'>` stays there: `:<Home>silent <End>d` in Visual
+  runs. So does a modifier after the range, as in `:'<,'>silent d`.
+- `@:` in Visual runs the last command line on the area and ends Visual.
+- The `'inccommand'` preview of `:s` shows the lines the command will change
+  when the range has marks, such as `'<,'>`, or a search. It showed only the
+  line of the cursor.
+- `:'<,'>r file` and `:$r file` read below the last line of the range.
+- `<Tab>` completes a command name after a range.
+- `<C-b>` and `<C-e>` go to the start and the end of the command line.
 - With several cursors, the end of Visual moves every cursor on its own line.
   Each steps back from its line break, or not at all, and keeps no selection
   for the next Visual. `:` puts each at the start of its own area. The effects

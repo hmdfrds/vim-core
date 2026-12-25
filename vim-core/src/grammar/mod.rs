@@ -109,6 +109,7 @@ pub use command::{
 };
 pub use command_line_intent::{CommandLineIntent, OperatorSearchIntent};
 pub use ex_parser::{parse_ex_command, parse_ex_command_with_modifiers, split_ex_pipeline};
+pub(crate) use ex_split::skip_range as skip_ex_range;
 pub use input_state::{InputState, InsertLiteralState, MacroAwaitKind};
 pub use parser::Parser;
 pub use result::GrammarResult;
