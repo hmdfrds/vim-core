@@ -1,11 +1,37 @@
 # Changelog
 
-## v0.12.0-rc.2
+## v0.12.0
 
-A release candidate. This section lists what has landed since v0.12.0-rc.1.
+### Breaking Changes
+
+- A change can take several undo nodes: `:m` makes two, and `:undojoin` adds
+  nodes to the change before it. `Effect::Undo` and `Effect::Redo` count
+  changes and list every node in `steps`, so `steps` can be longer than
+  `count`: apply all of them. A host that moves the tree with
+  `UndoTree::undo()` or `redo()` goes on while `UndoStep::goes_on()`.
+- `UndoTree::goto_sequence()` returns the numbers of changes to undo and
+  redo. For a node inside a change it goes to the end of that change.
+- `UndoTree::undo()` no longer chooses the branch `<C-r>` takes. A host that
+  goes to another branch with `goto_sequence()` calls it once, before the
+  steps.
+- `<C-o><Esc>` in Insert ends with `SetMode` Insert and `BeginUndoGroup`, as
+  a finished `<C-o>` command does. It used to end with `SetMode` Normal.
+- `VimEngine::execute_ex()` and `submit_command_line_text()` run the line as
+  it stands. Called in Visual they used to put `'<,'>` in front of it: a host
+  that wants the area now writes it.
+- `ExCommand::Read::after_line` is a `LineSpec`, the last line of the range.
+  `HostRequest::ReadFile` still has a line number.
+- `ReachedCommand` no longer lists each line again with `'<,'>` in front of it.
+  A line opened with `:` is still given with and without the range.
 
 ### New
 
+- `VimEngine::apply_external_edit_for(edit, node)`, for a host whose own undo
+  took back part of the change of `node`. It records what is left as an edit
+  of its own, and the undo of that edit leaves the cursors where the undo of
+  the whole change does.
+- `UndoStep::goes_on()`, `NodeInfo::goes_on()` and `NodeInfo::joined()`, for
+  changes of several nodes.
 - `VimEngine::set_selection_before_edit(selection)`, for a host that reports
   an edit made in Visual or Select. Call it right before the edit is reported,
   with the selection on the text before it. The next host edit uses it once.
@@ -16,18 +42,27 @@ A release candidate. This section lists what has landed since v0.12.0-rc.1.
   `VimState::marks()` has the columns `gv` needs: after an operator on a
   linewise area `'<` is no longer at column 0 there.
 
-### Breaking Changes
-
-- `VimEngine::execute_ex()` and `submit_command_line_text()` run the line as
-  it stands. Called in Visual they used to put `'<,'>` in front of it: a host
-  that wants the area now writes it.
-- `ExCommand::Read::after_line` is a `LineSpec`, the last line of the range.
-  `HostRequest::ReadFile` still has a line number.
-- `ReachedCommand` no longer lists each line again with `'<,'>` in front of it.
-  A line opened with `:` is still given with and without the range.
-
 ### Behaviour Changes
 
+- `:undo N`, `g-`, `g+`, `:earlier` and `:later` go over the whole undo tree,
+  as Vim's `undo_time()` does. Before, `g-` and `:earlier` only went up from
+  the current change, and `:undo N` for a change on another branch ended on
+  the branch it left. `u` and `<C-r>` then stay on the branch used last.
+- `:earlier Nf` and `:later Nf` count writes over the whole tree.
+  `:earlier 1f` with no write goes to the original text.
+- `:redo` is always `<C-r>`.
+- The messages of these commands name the change: `2 changes; after #1`.
+- `:m` is one undo step. The cursor goes back where Vim puts it.
+- `:m` and `:t` keep the cursor's column.
+- `:undojoin` joins the changes that follow on the same command line, in a
+  mapping or in a macro with the last one, until a key is typed. It gives
+  E790 only with a change left to redo. Before, it joined nothing.
+- `<C-o><Esc>`, and a `<C-o>` command that fails or is cut short, go back to
+  Insert or Replace. `<C-c>` leaves it, also after a count, a register or an
+  operator.
+- After an undo or a redo, `'[` and `']` are at the start of the first and the
+  last line changed. A redo deletes the local marks on lines it deletes, and
+  a mark set since then moves with its line.
 - A count before `:` puts a range in the line, as in Vim: `3:` opens
   `:.,.+2`, and `3:d` deletes three lines. The count did nothing before.
 - A command of vim-core's that takes no range gives `E481: No range allowed`
@@ -40,6 +75,17 @@ A release candidate. This section lists what has landed since v0.12.0-rc.1.
 
 ### Bug Fixes
 
+- The undo of an Ex command puts the cursor back where the host had it, also
+  after a mouse click.
+- A host edit has the time given to `set_undo_timestamp()`. It had the count
+  of keys typed so far, so `:earlier 10s` compared seconds with keys. Without
+  a clock it has no time, as a typed change.
+- The undo of a host edit or a batch brings back what `gv` selects. After an
+  edit that ends the group of an Insert, the undo of the text typed next
+  brings back the local marks and what `gv` selects too.
+- `undo_auto_group_ms` waits for its window. The first
+  `tick_undo_auto_group()` closed the group, since seconds were compared with
+  milliseconds. The window starts at the first tick after the last edit.
 - After `$` in Visual, leaving it no longer puts the cursor past the last
   character: `v$<Esc>x` deletes the last character and `v$<Esc>i` inserts
   before it. This is so for `<Esc>`, `<C-c>`, `<C-[>`, the same `v`, `V` or
@@ -89,7 +135,6 @@ A release candidate. This section lists what has landed since v0.12.0-rc.1.
   Visual area of the buffer. The undo wiped the area. It now stays, on its
   line, as in Vim's `u_undoredo()`. This is so for a host that moves the tree
   too, and for changes of several nodes.
-
 - With several cursors, yanks and puts work at each cursor as they do with one.
   `yyp`, `ddp`, `yygp`, `yy]p` and `Vyp` put the text into the middle of
   another line when the lines had different lengths, and with a cursor on the
@@ -116,7 +161,6 @@ A release candidate. This section lists what has landed since v0.12.0-rc.1.
   for `:.!sort`, put the primary cursor.
 - Backward Visual areas that meet, as after `vgg`, stay one backward area. The
   cursor went to its end.
-
 - A command that changes the mappings leaves the keys behind it alone, as
   Vim's `do_map()` does. In `:nnoremap Q :nmap q j<CR>x` the `x` was lost. This
   is so for `:map`, `:unmap`, `:mapclear`, their `<Cmd>` forms, a file sourced
@@ -131,7 +175,6 @@ A release candidate. This section lists what has landed since v0.12.0-rc.1.
 - A `:map` mapping no longer loses a key after 100 uses. The recursion count
   was never set back between typed keys, so every 101st use did nothing, and
   `:%normal` with such a mapping left out every 101st line.
-
 - `:normal` commands that run each other end with `E192: Recursive use of
   :normal too deep` and stop every `:normal` that runs, as `CTRL-C` does in
   Vim. A mapping whose `:normal` ran two more could go on without an end. One
@@ -142,7 +185,6 @@ A release candidate. This section lists what has landed since v0.12.0-rc.1.
 - Requests a host need not answer, such as `SyncCommandLine` and
   `OpenCommandWindow`, no longer stay pending when a key of a `:normal` made
   them. The host never got them, so each stayed in memory.
-
 - `g-` and `g+` in Visual, and `<Cmd>undo<CR>` from a mapping, keep the area
   inside the text. The start stays on its line and column, or goes to the last
   ones there are, and the cursor can be on the end of a line, as in Vim.
@@ -150,12 +192,10 @@ A release candidate. This section lists what has landed since v0.12.0-rc.1.
   one with a host that keeps its selection as offsets. The engine no longer
   goes by such an old selection. A host should still pull in what it draws,
   see `Effect::Undo`.
-
 - `200@q` runs all 200 times when the register uses a `:map` mapping. It
   stopped after 100 mapped keys with E223, since a key from a macro did not
   begin the recursion count again as a typed key does. A macro and a mapping
   that run each other still end with an error.
-
 - After an undo or a redo the cursors are the ones of that change, as many as it
   had. Cursors placed since stayed in the engine at offsets of the other text:
   the next key could edit the wrong place, or panic inside a character.
@@ -170,75 +210,6 @@ A release candidate. This section lists what has landed since v0.12.0-rc.1.
 
 ### Known Limits
 
-- When an undo or a redo deletes the lines of the last Visual area, `gv`
-  starts in the first column of the line below them. Vim keeps the column.
-
-## v0.12.0-rc.1
-
-A release candidate. This section lists what has landed since v0.11.0.
-
-### Breaking Changes
-
-- A change can take several undo nodes: `:m` makes two, and `:undojoin` adds
-  nodes to the change before it. `Effect::Undo` and `Effect::Redo` count
-  changes and list every node in `steps`, so `steps` can be longer than
-  `count`: apply all of them. A host that moves the tree with
-  `UndoTree::undo()` or `redo()` goes on while `UndoStep::goes_on()`.
-- `UndoTree::goto_sequence()` returns the numbers of changes to undo and
-  redo. For a node inside a change it goes to the end of that change.
-- `UndoTree::undo()` no longer chooses the branch `<C-r>` takes. A host that
-  goes to another branch with `goto_sequence()` calls it once, before the
-  steps.
-- `<C-o><Esc>` in Insert ends with `SetMode` Insert and `BeginUndoGroup`, as
-  a finished `<C-o>` command does. It used to end with `SetMode` Normal.
-
-### New
-
-- `VimEngine::apply_external_edit_for(edit, node)`, for a host whose own undo
-  took back part of the change of `node`. It records what is left as an edit
-  of its own, and the undo of that edit leaves the cursors where the undo of
-  the whole change does.
-- `UndoStep::goes_on()`, `NodeInfo::goes_on()` and `NodeInfo::joined()`, for
-  changes of several nodes.
-
-### Behaviour Changes
-
-- `:undo N`, `g-`, `g+`, `:earlier` and `:later` go over the whole undo tree,
-  as Vim's `undo_time()` does. Before, `g-` and `:earlier` only went up from
-  the current change, and `:undo N` for a change on another branch ended on
-  the branch it left. `u` and `<C-r>` then stay on the branch used last.
-- `:earlier Nf` and `:later Nf` count writes over the whole tree.
-  `:earlier 1f` with no write goes to the original text.
-- `:redo` is always `<C-r>`.
-- The messages of these commands name the change: `2 changes; after #1`.
-- `:m` is one undo step. The cursor goes back where Vim puts it.
-- `:m` and `:t` keep the cursor's column.
-- `:undojoin` joins the changes that follow on the same command line, in a
-  mapping or in a macro with the last one, until a key is typed. It gives
-  E790 only with a change left to redo. Before, it joined nothing.
-- `<C-o><Esc>`, and a `<C-o>` command that fails or is cut short, go back to
-  Insert or Replace. `<C-c>` leaves it, also after a count, a register or an
-  operator.
-- After an undo or a redo, `'[` and `']` are at the start of the first and the
-  last line changed. A redo deletes the local marks on lines it deletes, and
-  a mark set since then moves with its line.
-
-### Bug Fixes
-
-- The undo of an Ex command puts the cursor back where the host had it, also
-  after a mouse click.
-- A host edit has the time given to `set_undo_timestamp()`. It had the count
-  of keys typed so far, so `:earlier 10s` compared seconds with keys. Without
-  a clock it has no time, as a typed change.
-- The undo of a host edit or a batch brings back what `gv` selects. After an
-  edit that ends the group of an Insert, the undo of the text typed next
-  brings back the local marks and what `gv` selects too.
-- `undo_auto_group_ms` waits for its window. The first
-  `tick_undo_auto_group()` closed the group, since seconds were compared with
-  milliseconds. The window starts at the first tick after the last edit.
-
-### Known Limits
-
 - Without a clock from the host (`set_undo_timestamp`) no change has a time,
   and `:earlier 10s` stays where it is.
 - A mapping with two changes makes two undo steps. Vim makes one.
@@ -246,6 +217,8 @@ A release candidate. This section lists what has landed since v0.11.0.
 - The messages count changes, where Vim's `u` counts lines.
 - A redone delete keeps global marks on the lines it deletes.
 - `:m` drops the local marks on the lines it moves.
+- When an undo or a redo deletes the lines of the last Visual area, `gv`
+  starts in the first column of the line below them. Vim keeps the column.
 
 ### Tests
 
